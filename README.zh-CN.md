@@ -53,6 +53,8 @@ Tela Workspace 是 [Tela](https://github.com/sfumato-ai/tela) 的非官方 Windo
 
 ## 许可
 
-Tela Workspace 按 [Business Source License 1.1](LICENSE) 公开源码。附加授权允许个人非商业使用、符合条件的非商业教学和研究，以及综合财务规模低于 100 万美元的合规生产使用。托管服务另有限制，具体范围以许可原文为准。本次发布的版本将于 2030 年 12 月 16 日转为 Apache 2.0。
+Tela Workspace 工作台采用 [Apache 2.0 许可证](LICENSE)。
+
+Copyright 2026 mangfufu
 
 工作台独立发布，引擎和模型需另行下载。引擎遵循 [Tela 的许可条款](https://github.com/sfumato-ai/tela/blob/v0.5.22/LICENSE)，模型权重遵循各自的许可条款。

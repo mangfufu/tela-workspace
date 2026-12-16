@@ -53,6 +53,8 @@ The screenshots use a sample project. The comparison shows two resolutions of an
 
 ## License
 
-Tela Workspace is source-available under the [Business Source License 1.1](LICENSE). The additional grant permits personal non-commercial use, eligible academic research and education, and qualifying production use below USD 1 million in total finances. Hosting restrictions apply. This release switches to Apache 2.0 on December 16, 2030.
+Tela Workspace is licensed under the [Apache License, Version 2.0](LICENSE).
+
+Copyright 2026 mangfufu
 
 This is an independent interface. The Tela engine and model weights are separate downloads. [Tela's license](https://github.com/sfumato-ai/tela/blob/v0.5.22/LICENSE) applies to the engine. Each model has its own terms.
