@@ -3,9 +3,14 @@ import re, subprocess
 
 # Tela accepts some core flags (e.g. --video-vae and --spark) that aren't listed
 # in help. Only negotiate optional switches that are advertised by the CLI.
-OPTIONAL=frozenset('metadata preview preview-scale cuda-graph swiglu-quant spark-reblock-reuse gpu-limit ram-budget crf pix-fmt ref-cache qkv-chunk preload-codecs refiner-residency spill-dir'.split())
+OPTIONAL=frozenset('metadata preview preview-scale spectral cuda-graph swiglu-quant spark-reblock-reuse gpu-limit ram-budget crf pix-fmt ref-cache qkv-chunk preload-codecs refiner-residency spill-dir'.split())
 QUANTS={'dit-quant':'dit','text-quant':'text','attn':'attn','attn-dense':'attn-dense',
         'attn-sparse':'attn-sparse','vae-video-enc':'vae-video-enc','vae-video-dec':'vae-video-dec'}
+VERSION=re.compile(r'(?<![\w.])v?(\d+)\.(\d+)\.(\d+)(?![\w.\-+])')
+
+def version_at_least(s,minimum):
+    match=VERSION.search(getattr(s,'VERSION','') or '')
+    return bool(match and tuple(map(int,match.groups()))>=minimum)
 
 def parse_help(text):
     if not re.search(r'\btela(?:\.exe)?\s+render\b',text,re.I) or '--frames' not in text:
@@ -26,12 +31,15 @@ def probe(exe):
 def supports(s,key):
     caps=getattr(s,'CAPS',None)
     if caps is None:
-        # On a failed probe avoid adding metadata for unknown older builds.
-        return key!='metadata' or bool(re.search(r'\b0\.5\.22\b',getattr(s,'VERSION','')))
+        # On a failed probe avoid adding newer flags for unknown older builds.
+        if key=='metadata':return version_at_least(s,(0,5,22))
+        if key in ('spectral','serve-lora'):return version_at_least(s,(0,5,23))
+        return True
     if key in ('step-cache','step-cache-thresh','spark'):
-        # These switches are documented in 0.5.22 but omitted from the short help.
-        return key in caps['flags'] or bool(re.search(r'\b0\.5\.22\b',getattr(s,'VERSION','')))
+        # These switches are documented from 0.5.22 onward even when omitted from short help.
+        return key in caps['flags'] or version_at_least(s,(0,5,22))
     if key in ('resident','port'):return caps['serve']
+    if key=='serve-lora':return caps['serve'] and ('spectral' in caps['flags'] or version_at_least(s,(0,5,23)))
     if key=='preview-scale' and 'preview' not in caps['flags']:return False
     if key in OPTIONAL:return key in caps['flags']
     if key in QUANTS:return 'quant' in caps['flags'] and (not caps['quant'] or QUANTS[key] in caps['quant'])

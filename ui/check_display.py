@@ -40,7 +40,7 @@ def check_monitor(browser,files):
         assert sound.is_visible() and sound.is_disabled() and sound.is_checked()
         original.uncheck()
         assert sound.is_enabled() and sound.is_checked()
-        for key in ['schedule','spark']:
+        for key in ['schedule','spark','spectral']:
             checkbox=page.locator('input[data-key="'+key+'"]')
             if checkbox.is_visible():
                 assert abs(sound.bounding_box()['x']-checkbox.bounding_box()['x'])<1

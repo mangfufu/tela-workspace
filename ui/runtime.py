@@ -111,24 +111,71 @@ def env_for(s,j):
 
 def use_service(j):
     p=j['params'];e=p.get('engine',{})
+    pro=p.get('pro') or {}
     return (e.get('resident')=='serve' and p['mode'] in ('ref','text') and
-        not p.get('pro') and e.get('preview','off')=='off' and not e.get('metadata'))
-def serve(s,j,args,dst,log):
-    global worker,signature
+        set(pro)<={'spectral'} and e.get('preview','off')=='off' and not e.get('metadata'))
+
+def _bare_lora(s,value):
+    if value in ('none','off'):return 'none'
+    parts=value.rsplit(':',2)
+    if len(parts)!=3:return None
+    path=Path(parts[0])
+    try:
+        if path.parent.resolve()!=(s.MODELS/'loras').resolve():return None
+    except OSError:
+        return None
+    if any(ch in path.name for ch in ('/','\\',':')):return None
+    return path.name+':'+parts[1]+':'+parts[2]
+
+def serve_plan(s,j,args):
+    import compat
     opts=j['params']['engine']
     port=int(opts.get('port',8765))
     launch=[args[0],'serve','--listen',f'127.0.0.1:{port}','--allow-local-paths']
     body={'prompt':j['params']['prompt'],'refs':[]}
+    options=[]
+    pairs=[]
     i=2
     while i<len(args)-2:
         k=args[i][2:];i+=1
         if k=='offline':continue
         v=args[i];i+=1
+        pairs.append((k,v))
+    per_request_lora=compat.supports(s,'serve-lora')
+    lora_specs=[]
+    if per_request_lora:
+        for k,v in pairs:
+            if k!='lora':continue
+            spec=_bare_lora(s,v)
+            if spec is None:
+                per_request_lora=False
+                break
+            lora_specs.append(spec)
+    if per_request_lora:
+        # Keep --lora none on startup so default.txt never auto-injects LoRAs and switches stay hot.
+        launch+=['--lora','none']
+        options.append('lora=none')
+        for spec in lora_specs:
+            if spec!='none':options.append('lora='+spec)
+    for k,v in pairs:
         if k=='ref':body['refs'].append(v)
-        elif k in ('size','audio'):body[k]=v
+        elif k in ('size','audio','spectral'):body[k]=v
         elif k in ('seed','frames'):body[k]=int(v)
+        elif per_request_lora and k=='lora':continue
+        elif per_request_lora and k in ('steps','sampler','cfg','shift','knots','spark'):
+            if k=='steps':body['steps']=int(v)
+            elif k=='cfg':body['cfg']=float(v)
+            elif k=='sampler':body['sampler']=v
+            else:options.append(k+'='+v)
         elif k not in ('metadata','preview','prompt'):launch+=['--'+k,v]
     if not body['refs']:del body['refs']
+    if options:body['options']=options
+    return port,launch,body
+
+def serve(s,j,args,dst,log):
+    global worker,signature
+    opts=j['params']['engine']
+    port,launch,body=serve_plan(s,j,args)
     config=(launch,opts.get('cache'),opts.get('offline'),str(s.MODELS))
     url=f'http://127.0.0.1:{port}'
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))

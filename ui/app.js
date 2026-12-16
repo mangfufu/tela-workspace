@@ -787,6 +787,7 @@ function paint(){
  $('#duration').hidden=$('#soundRow').hidden=d.mode==='dub'
  $('#soundRow input').disabled=d.mode==='ref'&&d.forceAudio
  $('[data-key=spark]').closest('label').hidden=cfg.studio.sparkSupported===false
+ $('[data-key=spectral]').closest('label').hidden=cfg.studio.spectralSupported===false
  $('#loraLoad').hidden=$('#strengthrow').hidden=!d.lora
  $('[data-key=loraMode]').value=d.loraMode
  $('#forcedRow').hidden=d.mode!=='ref'
@@ -1096,7 +1097,7 @@ reel.onclick=safe(async e=>{
   if(!srPage.hidden)leaveSuper()
   if(!d.prompt||askUI('用这条记录替换当前草稿？')){
    lastFinish=''
-   set({pro:{},forceAudio:false,loraMode:'branch',...Object.fromEntries(Object.entries(j.params).filter(([k])=>Object.hasOwn(d,k))),view:j.status==='done'&&resultType(j)?file:''},true)
+   set({pro:{},forceAudio:false,spectral:false,loraMode:'branch',...Object.fromEntries(Object.entries(j.params).filter(([k])=>Object.hasOwn(d,k))),view:j.status==='done'&&resultType(j)?file:''},true)
   }
  }else if(b.dataset.detail){
   const res=await api('/api/log/'+j.id)
@@ -1338,7 +1339,7 @@ $$('input[data-key],select[data-key]').forEach(el=>{
  }
 })
 bind('reset',()=>{if(askUI('恢复默认生成参数？保留提示词和素材。'))set({...defaults(),view:d.view,prompt:d.prompt,refs:d.refs,label:d.label},true)})
-function defaults(){const turbo=cfg.defaultRef==='v2turbo';return {mode:'ref',dit:'sing',lora:'pikaref',text:'awq',audio:'a32',video:'v8',cfg:1,strength:1,size:'1024x576',frames:124,steps:6,shift:'6/3',sampler:'lcm',seed:-1,vram:'auto',sound:true,schedule:true,spark:true,forceAudio:false,loraMode:'branch',anchor:39,keepAudio:true,...cfg.installedDefaults,...(turbo?{dit:'sing2',lora:'pikaturbo',steps:4,shift:'12/3',sampler:'euler',schedule:false}:{})}}
+function defaults(){const turbo=cfg.defaultRef==='v2turbo';return {mode:'ref',dit:'sing',lora:'pikaref',text:'awq',audio:'a32',video:'v8',cfg:1,strength:1,size:'1024x576',frames:124,steps:6,shift:'6/3',sampler:'lcm',seed:-1,vram:'auto',sound:true,schedule:true,spark:true,spectral:false,forceAudio:false,loraMode:'branch',anchor:39,keepAudio:true,...cfg.installedDefaults,...(turbo?{dit:'sing2',lora:'pikaturbo',steps:4,shift:'12/3',sampler:'euler',schedule:false}:{})}}
 // The stepping preference belongs to this operator and project. Only the numeric seed is shared.
 const seedModes=[['fixed','固定'],['inc','递增'],['dec','递减'],['random','随机']]
 const seedPreference=()=> 'twSeedMode-'+live.pid

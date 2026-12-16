@@ -77,10 +77,74 @@ def test():
         assert 'text=int8' in build()
         a=build(resident='serve')
         assert a[a.index('--preview')+1]=='linear'
+        # Tela 0.5.23: --spectral, step-cache/spark version-at-least check, latent_upscale_models, and serve per-request LoRA.
+        v0523=compat.parse_help(
+            'usage: tela render --prompt --frames --quant --preview --metadata --gpu-limit --cuda-graph --spectral --spark\n'
+            ' dit=nvfp4|nvfp4a8|int8|bf16|w4a4|w4a8 text=int8|nvfp4|nvfp4a8\ntela serve')
+        weight('latent_upscale_models/minimax_h3_latent_upscaler_v1.safetensors')
+        weight('loras/top_h3_ref2v_lora.safetensors')
+        weight('loras/nested/sub_h3_ref2v_lora.safetensors')
+        files23=s.scan()
+        top_lora=next(k for k,f in files23.items() if f.get('name')=='top_h3_ref2v_lora.safetensors')
+        sub_lora=next(k for k,f in files23.items() if f.get('name')=='sub_h3_ref2v_lora.safetensors')
+        with patch.object(s,'CAPS',v0523),patch.object(s,'VERSION','sfumato tela 0.5.23'):
+            assert compat.supports(s,'spectral') and compat.supports(s,'serve-lora')
+            assert compat.supports(s,'step-cache') and compat.supports(s,'step-cache-thresh') and compat.supports(s,'spark')
+            assert 'minimax_h3_latent_upscaler_v1.safetensors' in s.pro.inventory(s)['latent']
+            spec_draft=dict(draft,mode='text',dit='flnv',lora='',steps=6,sampler='euler',spectral=True,pro={})
+            cmd=s.build(spec_draft,'sample',files23)
+            assert cmd[cmd.index('--spectral')+1]=='on'
+            cmd_fixed=s.build(dict(spec_draft,pro={'spectral':'fixed:0.65@0,1.0@2'}),'sample',files23)
+            assert cmd_fixed[cmd_fixed.index('--spectral')+1]=='fixed:0.65@0,1.0@2'
+            cmd_hw=s.build(dict(spec_draft,pro={'spectral':'fixed:30x52@0,46x80@2'}),'sample',files23)
+            assert cmd_hw[cmd_hw.index('--spectral')+1]=='fixed:30x52@0,46x80@2'
+            cmd_off=s.build(dict(spec_draft,pro={'spectral':'off'}),'sample',files23)
+            assert '--spectral' not in cmd_off
+            for bad_patch in (
+                dict(sampler='res_2s'),
+                dict(pro={'window-frames':'141'}),
+                dict(pro={'guidance':'apg'}),
+                dict(pro={'slg':'7..9'}),
+                dict(pro={'spectral':'fixed:0.65@1,1.0@2'}),
+                dict(pro={'spectral':'fixed:0.8@0,0.6@2'}),
+                dict(pro={'spectral':'fixed:0.65@0,1.0@6'}),
+                dict(pro={'spectral':'on:1.5'}),
+            ):
+                try:s.build(dict(spec_draft,**bad_patch),'sample',files23)
+                except ValueError:pass
+                else:raise AssertionError(f'accepted invalid spectral config: {bad_patch}')
+            import runtime
+            ref_id='a'*32+'.png'
+            (Path(root)/ref_id).write_bytes(b'\x89PNG')
+            with patch.object(s,'IN',Path(root)):
+                job_a=dict(params=dict(draft,mode='ref',dit='refnv',refs=[dict(file=ref_id,type='image')],lora=top_lora,strength=1,loraMode='branch',steps=4,sampler='euler',cfg=1,spectral=True,pro={},engine={'resident':'serve','preview':'off'}))
+                job_b=dict(params=dict(draft,mode='ref',dit='refnv',refs=[dict(file=ref_id,type='image')],lora='',steps=32,sampler='euler',cfg=4.5,spectral=False,pro={'spectral':'fixed:0.65@0,1.0@2'},engine={'resident':'serve','preview':'off'}))
+                assert runtime.use_service(job_a) and runtime.use_service(job_b)
+                _,launch_a,body_a=runtime.serve_plan(s,job_a,s.build(job_a['params'],'a',files23))
+                _,launch_b,body_b=runtime.serve_plan(s,job_b,s.build(job_b['params'],'b',files23))
+                assert launch_a==launch_b and '--lora' in launch_a and launch_a[launch_a.index('--lora')+1]=='none'
+                assert body_a['spectral']=='on' and 'lora=none' in body_a['options'] and any(o.startswith('lora=top_h3_ref2v_lora.safetensors:1:branch') for o in body_a['options'])
+                assert body_b['spectral']=='fixed:0.65@0,1.0@2' and body_b['steps']==32 and 'lora=none' in body_b['options']
+                # Subfolder LoRAs fall back to startup --lora because HTTP bare_model_id forbids path separators.
+                job_sub=dict(params=dict(job_a['params'],lora=sub_lora))
+                _,launch_sub,body_sub=runtime.serve_plan(s,job_sub,s.build(job_sub['params'],'c',files23))
+                assert any('sub_h3_ref2v_lora.safetensors' in a for a in launch_sub) and body_sub['spectral']=='on'
+        # Tela 0.5.22 backward compatibility: --spectral hidden and skipped, serve keeps startup --lora.
+        with patch.object(s,'CAPS',modern),patch.object(s,'VERSION','sfumato tela 0.5.22'),patch.object(s,'IN',Path(root)):
+            assert not compat.supports(s,'spectral') and not compat.supports(s,'serve-lora')
+            assert compat.supports(s,'step-cache') and compat.supports(s,'spark')
+            fields22={row[0]:row[2] for rows in s.pro.settings(s)['groups'].values() for row in rows}
+            assert 'spectral' not in fields22 and 'step-cache' in fields22
+            cmd22=s.build(dict(draft,mode='text',dit='flnv',lora='',steps=6,sampler='res_2s',spectral=True,pro={'spectral':'on'}),'sample',files23)
+            assert '--spectral' not in cmd22
+            import runtime
+            job_22=dict(params=dict(draft,mode='ref',dit='refnv',refs=[dict(file=ref_id,type='image')],lora=top_lora,strength=1,loraMode='branch',steps=4,sampler='euler',cfg=1,spectral=False,pro={},engine={'resident':'serve','preview':'off'}))
+            _,launch_22,body_22=runtime.serve_plan(s,job_22,s.build(job_22['params'],'d',files23))
+            assert any('top_h3_ref2v_lora.safetensors' in a for a in launch_22) and 'options' not in body_22
         draft.update(mode='ref',dit='flnv')
         try:build()
         except ValueError as e:assert '主模型' in str(e)
         else:raise AssertionError('FL model was accepted as Ref2VA')
-    print('PASS: local discovery, NVFP4, custom weights, legacy CLI and preview modes')
+    print('PASS: local discovery, NVFP4, custom weights, Tela 0.5.23 spectral/serve-lora, legacy CLI and preview modes')
 
 if __name__=='__main__':test()

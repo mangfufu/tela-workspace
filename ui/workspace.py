@@ -7,7 +7,7 @@ def blank(name):
     from catalog import scan, reference_plan, installed_defaults
     project=dict(name=name,media=[],rev=0,draft=dict(pro={},mode='ref',dit='sing',lora='pikaref',text='awq',video='v8',audio='a32',
         size='1024x576',frames=124,steps=6,strength=1,cfg=1,shift='6/3',sampler='lcm',seed=-1,vram='auto',sound=True,
-        schedule=True,spark=True,loraMode='branch',forceAudio=False,prompt='',first='',last='',refs=[],source='',upscaleSource='',upscaleModel='relayvsr',**sr.DEFAULTS,anchor=39,keepAudio=True,view='',label=''))
+        schedule=True,spark=True,spectral=False,loraMode='branch',forceAudio=False,prompt='',first='',last='',refs=[],source='',upscaleSource='',upscaleModel='relayvsr',**sr.DEFAULTS,anchor=39,keepAudio=True,view='',label=''))
     files=scan()
     project['draft'].update(installed_defaults(files))
     if reference_plan(files)=='v2turbo':
@@ -15,7 +15,7 @@ def blank(name):
     return project
 labels=dict(mode='模式',dit='主模型',lora='LoRA',size='分辨率',frames='帧数',steps='步数',sampler='采样器',seed='种子',
     prompt='提示词',refs='参考素材',view='监视器',upscaleSource='超清源视频',upscaleModel='超清模型',**sr.LABELS,source='源视频',first='首帧',last='尾帧',strength='LoRA 强度',vram='显存预算',
-    cfg='CFG',sound='声音',label='镜头名',text='文本编码器',video='视频 VAE',audio='音频 VAE',schedule='时间步',anchor='延续帧数',keepAudio='沿用音频',spark='Spark',loraMode='LoRA 加载',forceAudio='沿用原声')
+    cfg='CFG',sound='声音',label='镜头名',text='文本编码器',video='视频 VAE',audio='音频 VAE',schedule='时间步',anchor='延续帧数',keepAudio='沿用音频',spark='Spark',spectral='Spectral',loraMode='LoRA 加载',forceAudio='沿用原声')
 
 def describe(field,value,project):
     def filename(file):
@@ -57,6 +57,7 @@ class Desk:
                 if m['file'] in project.get('hidden',[]) and origins.get(m['file'])=='载入参考':
                     m.setdefault('referenceOnly',True)
             project['draft'].setdefault('pro',{})
+            project['draft'].setdefault('spectral',False)
             project['draft'].setdefault('loraMode','branch')
             project['draft'].setdefault('forceAudio',False)
             project['draft'].setdefault('upscaleSource','')

@@ -360,6 +360,12 @@ async function importSource(file){
   if(k==='sampler'&&cfg.samplers.includes(v))patch.sampler=v
   if(k==='steps'&&Number.isInteger(+v)&&+v>0&&+v<=100)patch.steps=+v
   if(k==='shift'&&['6/3','12/3','3/3'].includes(v))patch.shift=v
+  if(k==='spectral'&&cfg.studio.spectralSupported&&typeof v==='string'){
+   const spec=v.trim(),low=spec.toLowerCase()
+   if(low==='off'){patch.spectral=false;delete x.spectral}
+   else if(low==='on'){patch.spectral=true;delete x.spectral}
+   else if(low.startsWith('on:')||low.startsWith('fixed:')){patch.spectral=true;x.spectral=spec}
+  }
   if(k==='checkpoint'||k==='lora'){
    const f=Object.values(cfg.files).find(f=>f.installed&&f.kind===(k==='checkpoint'?'dit':'lora')&&v?.includes(f.name))
    if(f){patch[f.kind]=f.id;if(f.kind==='dit'&&f.mode)patch.mode=f.mode==='ref'?'ref':'text'}
@@ -395,7 +401,7 @@ async function startFolder(){
  }
  poll()
 }
-const presetKeys='mode dit lora text video audio size frames steps strength cfg shift sampler seed vram sound schedule spark loraMode forceAudio anchor keepAudio'.split(' ')
+const presetKeys='mode dit lora text video audio size frames steps strength cfg shift sampler seed vram sound schedule spark spectral loraMode forceAudio anchor keepAudio'.split(' ')
 const getPresets=()=>JSON.parse(localStorage.twRecipes||'[]')
 const paramsOf=draft=>Object.fromEntries(presetKeys.filter(k=>Object.hasOwn(draft,k)).map(k=>[k,draft[k]]))
 const shortcuts={undoEdit:['撤销草稿','Ctrl+KeyZ'],redoEdit:['重做草稿','Ctrl+KeyY'],play:['播放 / 暂停','Space'],back:['上一帧','ArrowLeft'],next:['下一帧','ArrowRight'],run:['生成','Ctrl+Enter'],focus:['专注视图',''],settings:['工作台设置','']}

@@ -1,4 +1,4 @@
-"""Structured Tela 0.5.22 controls. No user-provided command strings."""
+"""Structured Tela 0.5.22+ controls (including 0.5.23 features). No user-provided command strings."""
 from pathlib import Path
 import compat
 import re, json, os, math, subprocess, copy, time, secrets, threading, shutil
@@ -31,7 +31,8 @@ GROUPS={
  '采样与引导':[
  ('negative','负面提示词','memo','CFG 大于 1 时生效'),('shift','自定义 Shift','shift','视频 / 音频，如 6/3'),
  ('knots','采样节点','csv','逗号分隔，步数 + 1 个值'),('guidance','引导策略','guidance','off / linear / apg / tcfg'),
- ('slg','跳层引导','slg','off 或层号与系数'),('dial','方向向量','@dial','未使用'),('dialPower','向量强度','-10:10:0.05','1')],
+ ('slg','跳层引导','slg','off 或层号与系数'),('spectral','Spectral 调度','spectral','on[:delta[:min_scale]] 或 fixed:0.65@0,1.0@2'),
+ ('dial','方向向量','@dial','未使用'),('dialPower','向量强度','-10:10:0.05','1')],
  '参考与关键帧':[
  ('first','全能参考首帧','image','未指定'),('last','全能参考尾帧','image','未指定'),
  ('pins','锁定参考帧','pins','如 none,0,42'),('keyframe-until','约束结束比例','0:1:0.01','引擎默认'),
@@ -63,8 +64,56 @@ GROUPS={
 GLOBAL=list(GROUPS)[:4]
 FIELDS={k:(g,t,a) for g,rows in GROUPS.items() for k,t,a,h in rows}
 TYPES={'visual':('image','video'),'sound':('audio','video'),'video':('video',),'image':('image',)}
+SPECTRAL_SAMPLERS=('lcm','euler','piflow','res_multistep','dpmpp_2m')
 def need(ok,msg):
     if not ok:raise ValueError(msg)
+def validate_spectral(raw,steps=None):
+    spec=raw.strip()
+    head,sep,rest=spec.partition(':')
+    mode=head.lower()
+    if mode=='off':
+        need(not sep,'Spectral 调度格式无效')
+        return 'off'
+    if mode=='on':
+        if sep:
+            parts=rest.split(':')
+            need(1<=len(parts)<=2 and all(re.fullmatch(r'\d+(?:\.\d+)?',p.strip()) for p in parts),'Spectral 参数格式无效')
+            delta=float(parts[0])
+            need(0<delta<1,'Spectral delta 需在 0 和 1 之间')
+            if len(parts)==2:
+                scale=float(parts[1])
+                need(scale==0 or 0<scale<=1,'Spectral min_scale 需为 0 或 (0, 1]')
+        return spec
+    if mode=='fixed':
+        need(sep and rest.strip(),'Spectral 调度格式无效')
+        items=[]
+        for piece in rest.split(','):
+            part=piece.strip()
+            need('@' in part,'Spectral 调度需包含 @步数')
+            size_text,step_text=part.split('@',1)
+            size_text,step_text=size_text.strip(),step_text.strip()
+            need(re.fullmatch(r'\d+',step_text),'Spectral 调度步数无效')
+            step=int(step_text)
+            match=re.fullmatch(r'(\d+)[xX](\d+)',size_text)
+            if match:
+                h,w=int(match[1]),int(match[2])
+                need(0<h<=512 and 0<w<=512 and h%2==0 and w%2==0,'Spectral 潜空间尺寸需为不超过 512 的正偶数')
+                items.append((step,'hw',h,w))
+            else:
+                need(re.fullmatch(r'\d+(?:\.\d+)?',size_text),'Spectral 调度比例无效')
+                scale=float(size_text)
+                need(0<scale<=1,'Spectral 调度比例需在 (0, 1] 内')
+                items.append((step,'scale',scale,0))
+        items.sort(key=lambda it:it[0])
+        need(items and items[0][0]==0,'Spectral 调度必须从步数 0 开始')
+        for prev,cur in zip(items,items[1:]):
+            need(cur[0]!=prev[0],'Spectral 调度存在重复步数')
+            if prev[1]==cur[1]:
+                need(cur[2]>=prev[2] and cur[3]>=prev[3],'Spectral 调度尺寸不能递减')
+        if steps is not None:
+            need(all(it[0]<steps for it in items),'Spectral 调度步数需小于总步数')
+        return spec
+    raise ValueError('Spectral 调度格式无效')
 def media(s,f,kind):
     for k in TYPES[kind]:
         if isinstance(f,str) and Path(f).suffix in s.kinds[k]:return s.media(f,k)
@@ -85,6 +134,7 @@ def validate(o,glob=False):
             need(re.fullmatch(r'-?\d+(\.\d+)?',v) and float(lo)<=float(v)<=float(hi) and (step!='1' or v.lstrip('-').isdigit()),title+' 超出范围')
         elif a=='folder':need(Path(v).is_absolute() and re.fullmatch('[A-Za-z]:',Path(v).drive) and Path(v).is_dir(),'请选择本机现有目录')
         elif a in TYPES or a.startswith('@'):need(not v.startswith('-') and not v.startswith('@'),title+' 无效')
+        elif a=='spectral':validate_spectral(v)
         elif a!='memo':
             rex=dict(budget=r'auto|[1-9]\d*(?:\.\d+)?(?:gb|mb)',chunk=r'auto|off|[1-9]\d*',shift=r'\d+(?:\.\d+)?/\d+(?:\.\d+)?',
               csv=r'[\d.]+(?:,[\d.]+)+',pins=r'(?:none|\d+)(?:,(?:none|\d+))*',guidance=r'[a-z][a-z0-9_.=,:+-]*',slg=r'[a-z0-9][a-z0-9_.,:=+-]*',
@@ -94,7 +144,7 @@ def validate(o,glob=False):
 def inventory(s):
     found={k:{} for k in ('control','dial','latent','extra','refmod')}
     for k,folder,pattern in [('control','model_patches','h3.*control'),('dial','dials','.'),('dial','loras/dials','.'),
-        ('latent','diffusion_models','latent.*upscal'),('latent','upscale_models','latent.*upscal'),
+        ('latent','latent_upscale_models','latent.*upscal'),('latent','diffusion_models','latent.*upscal'),('latent','upscale_models','latent.*upscal'),
         ('extra','diffusion_models','viggle|ideogram|h3[-_ ]?image'),('refmod','refmods','.')]:
         root=s.MODELS/folder
         for f in root.rglob('*.safetensors'):
@@ -107,8 +157,9 @@ def inventory(s):
     return found
 def settings(s):
     return dict(groups=compat.settings_groups(s,GROUPS),globalGroups=GLOBAL,weights=inventory(s),root=str(s.MODELS),
-                previewSupported=compat.supports(s,'preview'),sparkSupported=compat.supports(s,'spark'),residentSupported=compat.supports(s,'resident'),
-                detected=bool(getattr(s,'CAPS',None)))
+                previewSupported=compat.supports(s,'preview'),sparkSupported=compat.supports(s,'spark'),
+                spectralSupported=compat.supports(s,'spectral'),serveLoraSupported=compat.supports(s,'serve-lora'),
+                residentSupported=compat.supports(s,'resident'),detected=bool(getattr(s,'CAPS',None)))
 def extension(p):
     return {'still':'.png','image':'.png','ideogram':'.png','seed':'.png','relay':'.png','refmod':'.safetensors','wav':'.wav'}.get(p.get('pro',{}).get('tool'),'.mp4')
 def target(p,key):
@@ -210,6 +261,22 @@ def decorate(s,p,key,files,args,dst):
         need(len(vals)==int(p['steps'])+1 and all(1>=a>b>=0 for a,b in zip(vals,vals[1:])),'节点需递减且数量为步数 + 1')
     for k in ('shift','knots','guidance','slg','pins','keyframe-until','ref-tokens','ref-vlm-drop','window-frames','window-overlap','window-rope','window-blend','denoise','diff-diffusion'):
         if k in x:put(k,x[k])
+    spectral=x.get('spectral') or ('on' if p.get('spectral') else '')
+    if spectral and spectral.lower()!='off' and compat.supports(s,'spectral'):
+        validate_spectral(spectral,int(p['steps']))
+        need(p['sampler'] in SPECTRAL_SAMPLERS,'Spectral 仅支持 lcm、euler、piflow、res_multistep、dpmpp_2m 采样器')
+        need(mode not in ('dub','extend'),'Spectral 不支持视频配音或续写模式')
+        need(tool not in ('ideogram','remake','wav'),'Spectral 不支持当前创作工具')
+        need(not x.get('window-frames'),'Spectral 不能与分窗同时开启')
+        need(not (x.get('guidance') and x['guidance'] not in ('off','linear')),'Spectral 不能与自定义引导策略同时开启')
+        need(not (x.get('slg') and x['slg']!='off'),'Spectral 不能与跳层引导同时开启')
+        need(x.get('diff-diffusion')!='on','Spectral 不能与差分扩散同时开启')
+        need(not any(x.get(k) for k in ('canvas','mask')) and x.get('facefix')!='on','Spectral 不能与重绘或面部修复同时开启')
+        need(not x.get('controlnet'),'Spectral 不能与 ControlNet 同时开启')
+        need(not x.get('latent'),'Spectral 不能与潜空间放大同时开启')
+        need(not (x.get('keyframe-until') and float(x['keyframe-until'])>0),'Spectral 不能与约束结束比例同时开启')
+        need(not (x.get('denoise') and float(x['denoise'])<1),'Spectral 需要完整去噪')
+        put('spectral',spectral)
     if x.get('dial'):put('dial',weight('dial')+':'+x.get('dialPower','1'))
     if x.get('latent'):put('latent-upscaler',weight('latent')+':'+x.get('split','6+2')+':size='+x.get('target','1920x1088'))
     if x.get('longFrames'):

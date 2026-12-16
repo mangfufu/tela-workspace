@@ -11,7 +11,7 @@ A local Windows interface for [Tela](https://github.com/sfumato-ai/tela). Organi
 You'll need Windows x64, an NVIDIA GPU and driver compatible with your Tela build, Python 3.10 or newer, and a recent Edge or Chrome. Install `ffmpeg` and `ffprobe` on PATH for video upscaling and audio handling.
 
 1. [Download the workspace](https://github.com/mangfufu/tela-workspace/archive/refs/heads/main.zip) and extract it to a writable folder.
-2. Get the Windows build of [Tela v0.5.22](https://github.com/sfumato-ai/tela/releases/tag/v0.5.22). Extract the complete release into the workspace folder so that `bin/tela.exe` sits under it. Keep the accompanying DLLs. If you already have Tela, set `TELA_HOME` to the folder containing `bin` instead.
+2. Get the Windows build of [Tela v0.5.23](https://github.com/sfumato-ai/tela/releases/tag/v0.5.23) (older releases such as v0.5.22 remain compatible). Extract the complete release into the workspace folder so that `bin/tela.exe` sits under it. Keep the accompanying DLLs. If you already have Tela, set `TELA_HOME` to the folder containing `bin` instead.
 3. Open a terminal in the workspace folder and run `python -m pip install -r requirements.txt`.
 4. Double-click **Tela Workspace.cmd**. Leave the console open. If the browser doesn't open, visit [127.0.0.1:17861](http://127.0.0.1:17861/).
 
@@ -25,7 +25,7 @@ Check **Models → Local models** and click **Rescan** after adding files. **Rec
 
 Place H3 checkpoints in `diffusion_models`. Choose Ref2VA for references or dubbing and FL2VA for text, keyframes or extension. Include `Ref2VA` or `FL2VA` in custom filenames or subfolders. Check the mode yourself if only the H3 architecture is detected. Start with automatic quantization under **Settings → Precision**. NVFP4 video checkpoints require a compatible Blackwell GPU.
 
-The workspace checks Tela's options on startup and skips unsupported optional flags such as `--metadata`. Restart the workspace after changing engine versions.
+The workspace checks Tela's options on startup and hides or skips unsupported optional flags such as `--spectral` and `--metadata`. On Tela v0.5.23+, resident `serve` mode also switches top-level LoRAs, schedules and Spectral Tracing per request without reloading the model. Restart the workspace after changing engine versions.
 
 <details>
 <summary>Performance and memory settings</summary>
@@ -81,4 +81,4 @@ Tela Workspace is licensed under the [Apache License, Version 2.0](LICENSE).
 
 Copyright 2026 mangfufu
 
-This is an independent interface. The Tela engine and model weights are separate downloads. [Tela's license](https://github.com/sfumato-ai/tela/blob/v0.5.22/LICENSE) applies to the engine. Each model has its own terms.
+This is an independent interface. The Tela engine and model weights are separate downloads. [Tela's license](https://github.com/sfumato-ai/tela/blob/v0.5.23/LICENSE) applies to the engine. Each model has its own terms.

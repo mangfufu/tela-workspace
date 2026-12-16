@@ -11,7 +11,7 @@ Tela Workspace 是 [Tela](https://github.com/sfumato-ai/tela) 的非官方 Windo
 准备好 Windows x64、与 Tela 版本匹配的 NVIDIA 显卡及驱动、Python 3.10 或更高版本，以及新版 Edge 或 Chrome。使用视频超清和音轨处理时，请将 `ffmpeg` 和 `ffprobe` 加入 PATH。
 
 1. [下载工作台](https://github.com/mangfufu/tela-workspace/archive/refs/heads/main.zip)，解压到有写入权限的文件夹。
-2. 下载 [Tela v0.5.22 Windows 版](https://github.com/sfumato-ai/tela/releases/tag/v0.5.22)，将完整引擎包解压到工作台目录，确保能找到 `bin/tela.exe` 和配套 DLL。已有 Tela 时，也可以把环境变量 `TELA_HOME` 指向包含 `bin` 的引擎目录。
+2. 下载 [Tela v0.5.23 Windows 版](https://github.com/sfumato-ai/tela/releases/tag/v0.5.23)（同时兼容 v0.5.22 等旧版引擎），将完整引擎包解压到工作台目录，确保能找到 `bin/tela.exe` 和配套 DLL。已有 Tela 时，也可以把环境变量 `TELA_HOME` 指向包含 `bin` 的引擎目录。
 3. 在工作台目录打开终端，运行 `python -m pip install -r requirements.txt`。
 4. 双击 **Tela Workspace.cmd**，使用期间保持终端开启。如果浏览器没有自动打开，访问 [127.0.0.1:17861](http://127.0.0.1:17861/)。
 
@@ -25,7 +25,7 @@ Tela Workspace 是 [Tela](https://github.com/sfumato-ai/tela) 的非官方 Windo
 
 将 H3 主模型放进 `diffusion_models`。全能参考、视频配音选 Ref2VA，文生视频、首尾帧、续写选 FL2VA。自定义权重建议在文件名或子目录中注明 `Ref2VA` 或 `FL2VA`，仅识别出 H3 架构时需自行确认模式。**工作台设置 → 精度** 可调整量化，建议先用自动。NVFP4 主模型需要兼容的 Blackwell 显卡。
 
-工作台启动时读取 Tela 支持的选项。旧版未提供的可选参数（如 `--metadata`）会自动省略。更换引擎版本后重启工作台。
+工作台启动时读取 Tela 支持的选项，旧版未提供的可选参数（如 `--spectral`、`--metadata`）会自动隐藏并省略。在 Tela v0.5.23 及以上版本中，常驻服务支持按请求切换 LoRA、采样参数与 Spectral 追踪而无需重启引擎。更换引擎版本后重启工作台。
 
 <details>
 <summary>查看显存预算和采样缓存设置</summary>
@@ -81,4 +81,4 @@ Tela Workspace 工作台采用 [Apache 2.0 许可证](LICENSE)。
 
 Copyright 2026 mangfufu
 
-工作台独立发布，引擎和模型需另行下载。引擎遵循 [Tela 的许可条款](https://github.com/sfumato-ai/tela/blob/v0.5.22/LICENSE)，模型权重遵循各自的许可条款。
+工作台独立发布，引擎和模型需另行下载。引擎遵循 [Tela 的许可条款](https://github.com/sfumato-ai/tela/blob/v0.5.23/LICENSE)，模型权重遵循各自的许可条款。
