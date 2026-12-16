@@ -351,7 +351,8 @@ def ops(desk,p,who):
             for v in tasks:
                 if v.get('mode') not in s.UPSCALERS and not v.get('prompt','').strip() and v.get('pro',{}).get('shots'):v['prompt']=v['pro']['shots'][0]['prompt']
                 s.build(v,'probe',s.scan(),s.output_dir())
-            for v in tasks:desk.submit({'pid':pid},who,prepared=v)
+            step=p.get('seedStep',0) if a=='batch' else 0
+            for v in tasks:desk.submit({'pid':pid,'seedStep':step},who,prepared=v)
         elif a in ('duplicate','archive'):
             checkrev()
             if a=='archive':
@@ -381,7 +382,7 @@ def ops(desk,p,who):
             else:
                 ids=p['files']
                 need(ids and set(ids)<={m['file'] for m in pr['media']},'素材列表已变化')
-                if a=='hide':pr['hidden']=list(dict.fromkeys(pr.get('hidden',[])+ids))
+                if a=='hide':pr['hidden']=list(dict.fromkeys(ids+pr.get('hidden',[])))
                 else:
                     if target and target not in folders:folders.append(target)
                     loc.update({f:target for f in ids})
@@ -415,7 +416,7 @@ def archive(desk,who,import_name=None):
             linked={m['file'] for m in project['media']}
             extras={v for v in re.findall(r'H3_[0-9a-f_]+\.(?:mp4|wav|png)',json.dumps(project['draft'])) if v not in linked}
             for f in extras:
-                project['media'].append(dict(file=f,name=f,type={'.mp4':'video','.png':'image','.wav':'audio'}[Path(f).suffix]))
+                project['media'].append(dict(file=f,name=f,referenceOnly=True,type={'.mp4':'video','.png':'image','.wav':'audio'}[Path(f).suffix]))
                 project.setdefault('hidden',[]).append(f)
             out=folder/('project_'+datetime.now().strftime('%Y%m%d_%H%M%S')+'_'+secrets.token_hex(3)+'.zip')
             with zipfile.ZipFile(out,'x') as z:

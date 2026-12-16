@@ -1,4 +1,8 @@
 'use strict'
+// Tela stores H3 durations as whole frames. Hundredths of a second round-trip every frame at 24 fps.
+const h3Fps=24
+const toSeconds=frames=>Number((frames/h3Fps).toFixed(2))
+const toFrames=seconds=>Math.round(seconds*h3Fps)
 const resultExt=j=>({still:'.png',image:'.png',ideogram:'.png',relay:'.png',seed:'.png',refmod:'.safetensors',wav:'.wav'}[j?.params?.pro?.tool]||'.mp4')
 const resultFile=j=>j.id+resultExt(j)
 const resultType=j=>({'.png':'image','.wav':'audio','.mp4':'video'}[resultExt(j)])
@@ -32,27 +36,71 @@ function studioRow([key,title,type,hint],obj){
  else if(type==='memo')html='<textarea rows="4" '+attr+' placeholder="'+esc(hint)+'">'+esc(val)+'</textarea>'
  else{
   const [lo,hi,step]=type.split(':')
-  html='<input '+attr+' '+(step?'type="number" min="'+lo+'" max="'+hi+'" step="'+step+'"':'type="text"')+' value="'+esc(val)+'" placeholder="'+esc(hint)+'">'
+  if(key==='longFrames'){
+   title='总时长（秒）'
+   html='<input '+attr+' type="number" min="'+toSeconds(lo)+'" max="'+toSeconds(hi)+'" step="any" value="'+(val===''?'':toSeconds(val))+'" placeholder="'+esc(hint)+'">'
+  }else html='<input '+attr+' '+(step?'type="number" min="'+lo+'" max="'+hi+'" step="'+step+'"':'type="text"')+' value="'+esc(val)+'" placeholder="'+esc(hint)+'">'
   if(type==='folder')html='<div class="opPath">'+html+'<button data-pick="'+key+'" title="选择目录">'+icon('folder')+'</button></div>'
  }
  return '<div class="opRow"><label for="op-'+key+'">'+esc(title)+'</label>'+html+'</div>'
 }
-let lastPreview='',previewUrl=''
+let lastPreview='',mutedSample='',previewJob=''
+const samplingOn=engine=>!!engine?.preview&&engine.preview!=='off'
+function hideSampling(r){
+ mutedSample=r.id
+ drawSampling(r)
+}
+async function toggleSampling(){
+ const r=live.running,button=$('#livePreview')
+ if(r?.pid===live.pid&&(r.preview||samplingOn(jobs.find(j=>j.id===r.id)?.params?.engine))){
+  mutedSample=mutedSample===r.id?'':r.id
+  return drawSampling(r)
+ }
+ const base=live.engine||{}
+ const options={...base,preview:samplingOn(base)?'off':'linear'}
+ button.disabled=true
+ try{
+  await studioAction('engine',{base,options})
+  if(r||live.queue.length)say('下次生成时生效')
+ }finally{button.disabled=false}
+}
 async function drawSampling(r){
- const pic=$('#sampleFrame')
- if(!pic)return
- if(!r?.preview){pic.hidden=true;lastPreview='';return}
+ const pic=$('#sampleFrame'),button=$('#livePreview')
+ const local=r&&r.pid===live.pid
+ const current=local&&(r.preview||samplingOn(jobs.find(j=>j.id===r.id)?.params?.engine))
+ const enabled=current?mutedSample!==r.id:samplingOn(live.engine)
+ button.setAttribute('aria-pressed',String(enabled))
+ if(!local||!enabled||!r.preview||previewJob!==r.id){
+  pic.hidden=true
+  if(lastPreview)pic.removeAttribute('src')
+  lastPreview=''
+  previewJob=local?r.id:''
+ }
+ if(!local||!enabled||!r.preview)return
  const tag=r.id+'-'+r.preview
  if(lastPreview===tag)return
  lastPreview=tag
  try{
-  const res=await fetch('/api/preview',{headers:{'X-Local-UI':key}})
-  if(res.status!==200||lastPreview!==tag)return
-  const blob=await res.blob()
+  const res=await fetch('/api/preview',{headers:{'X-Local-UI':key},cache:'no-store'})
   if(lastPreview!==tag)return
-  if(previewUrl)URL.revokeObjectURL(previewUrl)
-  pic.src=previewUrl=URL.createObjectURL(blob);pic.hidden=false
- }catch{lastPreview=''}
+  if(res.status!==200){lastPreview='';return}
+  // The workspace allows data images, but not blob URLs.
+  const data=await res.blob()
+  const src=await new Promise((resolve,reject)=>{
+   const reader=new FileReader()
+   reader.onload=()=>resolve(reader.result)
+   reader.onerror=reject
+   reader.readAsDataURL(data)
+  })
+  if(lastPreview!==tag)return
+  pic.src=src
+  await pic.decode()
+  if(lastPreview!==tag)return
+  if(pic.hidden)moving()?.pause()
+  pic.hidden=false
+ }catch{
+  if(lastPreview===tag){pic.hidden=true;lastPreview='';say('实时预览加载失败')}
+ }
 }
 const pageTitles={'采样与引导':'采样','参考与关键帧':'关键帧','音轨与续写':'音轨','重绘与修复':'重绘','结构与放大':'结构控制'}
 const studioNav=(groups,sel)=>groups.map(g=>'<button type="button" data-page="'+esc(g)+'" aria-pressed="'+(g===sel)+'">'+esc(pageTitles[g]||g)+'</button>').join('')
@@ -73,7 +121,7 @@ function extras(x){
  '<button data-del="'+i+'" title="移除">'+icon('x')+'</button></div>').join('')+'<button id="opAdd">'+icon('plus')+'添加 LoRA</button>'
 }
 function storyboard(x){
- return (x.shots||[]).map((r,i)=>'<div class="opShot" data-idx="'+i+'"><div class="opPath"><span>'+pad(i+1)+'</span><input type="number" data-val="frames" value="'+esc(r.frames)+'" min="5" max="100000" aria-label="帧数">帧<input type="number" data-val="seed" value="'+esc(r.seed??-1)+'" aria-label="种子">种子<button data-del="'+i+'" title="删除镜头">'+icon('x')+'</button></div><textarea rows="3" data-val="prompt" placeholder="这一镜的提示词">'+esc(r.prompt)+'</textarea></div>').join('')+'<button id="opAdd">'+icon('plus')+'添加镜头</button>'
+ return (x.shots||[]).map((r,i)=>'<div class="opShot" data-idx="'+i+'"><div class="opPath"><span>'+pad(i+1)+'</span><input type="number" data-val="frames" value="'+toSeconds(r.frames)+'" min="'+toSeconds(5)+'" max="'+toSeconds(100000)+'" step="any" aria-label="时长" required>秒<input type="number" data-val="seed" value="'+esc(r.seed??-1)+'" aria-label="种子">种子<button data-del="'+i+'" title="删除镜头">'+icon('x')+'</button></div><textarea rows="3" data-val="prompt" placeholder="这一镜的提示词">'+esc(r.prompt)+'</textarea></div>').join('')+'<button id="opAdd">'+icon('plus')+'添加镜头</button>'
 }
 function referenceRows(x){
  return d.refs.map((r,i)=>{
@@ -146,9 +194,9 @@ async function studioOptions(initial){
   }
   wrap.oninput=e=>{
    const el=e.target,k=el.dataset.pro,f=el.dataset.val,r=el.dataset.ref
-   if(k){if(el.value==='')delete x[k];else x[k]=el.value}
+   if(k){if(el.value==='')delete x[k];else x[k]=k==='longFrames'?String(toFrames(el.value)):el.value}
    if(k==='tool'){delete x.checkpoint;if(!['relay','seed'].includes(x.tool))delete x.picture;if(x.tool!=='seed')delete x.imageScale;render(name);return}
-   if(f)x[list][+el.closest('[data-idx]').dataset.idx][f]=el.type==='number'?Number(el.value):el.value
+   if(f)x[list][+el.closest('[data-idx]').dataset.idx][f]=f==='frames'?toFrames(el.value):el.type==='number'?Number(el.value):el.value
    if(r){
     const file=el.closest('[data-file]').dataset.file
     x.refs??=[]
@@ -166,7 +214,7 @@ async function studioOptions(initial){
    if(['relay','seed'].includes(x.tool)&&!x.picture)throw Error('请选择图片超分源')
    if(x.from)throw Error('请先读取来源参数或清空来源')
    if(x.extraLoras?.some(r=>!r.id))throw Error('请选择附加 LoRA')
-   if(x.shots?.some(r=>!r.prompt.trim()||r.frames<5))throw Error('请填写故事板的提示词和帧数')
+   if(x.shots?.some(r=>!r.prompt.trim()||r.frames<5||r.frames>100000))throw Error('请填写故事板的提示词和有效时长')
    if(x.refs)x.refs=x.refs.filter(r=>d.refs.some(f=>f.file===r.file))
    for(const k of ['extraLoras','refs','shots'])if(!x[k]?.length)delete x[k]
    const a=await api('/api/edit',{pid,rev,changes:{pro:x}})
@@ -203,7 +251,7 @@ async function startFolder(){
 const presetKeys='mode dit lora text video audio size frames steps strength cfg shift sampler seed vram sound schedule spark loraMode forceAudio anchor keepAudio'.split(' ')
 const getPresets=()=>JSON.parse(localStorage.twRecipes||'[]')
 const paramsOf=draft=>Object.fromEntries(presetKeys.filter(k=>Object.hasOwn(draft,k)).map(k=>[k,draft[k]]))
-const shortcuts={undoEdit:['撤销草稿','Ctrl+KeyZ'],redoEdit:['重做草稿','Ctrl+KeyY'],play:['播放 / 暂停','Space'],back:['上一帧','ArrowLeft'],next:['下一帧','ArrowRight'],run:['加入队列','Ctrl+Enter'],focus:['专注视图',''],settings:['工作台设置',''],studioTools:['镜头工具','']}
+const shortcuts={undoEdit:['撤销草稿','Ctrl+KeyZ'],redoEdit:['重做草稿','Ctrl+KeyY'],play:['播放 / 暂停','Space'],back:['上一帧','ArrowLeft'],next:['下一帧','ArrowRight'],run:['生成','Ctrl+Enter'],focus:['专注视图',''],settings:['工作台设置',''],studioTools:['镜头工具','']}
 const hotkey=e=>(e.ctrlKey?'Ctrl+':'')+(e.altKey?'Alt+':'')+(e.shiftKey?'Shift+':'')+e.code
 function runShortcut(e){
  if(dlg.open||e.isComposing||e.metaKey||e.target.closest('textarea,input,select,[contenteditable]')&&!(e.ctrlKey&&e.code==='Enter'))return false
@@ -244,16 +292,17 @@ async function studioManage(page='批量生成'){
   pane.innerHTML=''
   if(name==='批量生成'){
    pane.innerHTML=row('生成次数','<input id="opCount" type="number" value="2" min="1" max="32">')+
-   row('种子',studioSelect([['random','每次随机'],['inc','从当前种子递增'],['same','保持相同']],'random','id="opSeeds"'))+
+   row('种子',studioSelect(seedModes,seedMode(),'id="opSeeds"'))+
    row('比较参数',studioSelect([['','无'],['steps','步数'],['cfg','CFG'],['strength','LoRA 强度'],['sampler','采样器']],'','id="opAxis"'))+
    row('各次取值','<input id="opValues" placeholder="每次一个，用逗号分隔">')+
    '<div class="opFooter">'+button('opQueue','批量加入队列')+'</div>'
    opBind('opQueue',async()=>{
     const n=+$('#opCount').value,k=$('#opAxis').value,seed=$('#opSeeds').value,vals=$('#opValues').value.split(/[,，]/).map(v=>v.trim())
     if(!Number.isInteger(n)||n<1||n>32||k&&(vals.length!==n||vals.some(v=>!v)))throw Error('请检查次数和对应取值')
-    const first=d.seed<0?Math.floor(Math.random()*2e9):d.seed
-    const variants=Array.from({length:n},(_,i)=>({seed:seed==='inc'?first+i:seed==='same'?first:-1,label:pad(i+1)+'-'+cleanLabel(d.label||uiText('批次')),...(k?{[k]:k==='sampler'?vals[i]:Number(vals[i])}:{})}))
-    await commit('batch',{variants});openTab('queue')
+    const first=initialSeed()
+    const variants=Array.from({length:n},(_,i)=>({seed:seedAt(first,seed,i),label:pad(i+1)+'-'+cleanLabel(d.label||uiText('批次')),...(k?{[k]:k==='sampler'?vals[i]:Number(vals[i])}:{})}))
+    await commit('batch',{variants,seedStep:seed===seedMode()?seedStep(seed):0})
+    openTab('queue')
    })
   }
   if(name==='生成预设'){
@@ -305,7 +354,8 @@ async function studioManage(page='批量生成'){
 }
 async function workspaceSettings(){
  await flush()
- const pid=live.pid,base=structuredClone(live.engine||{}),spec=cfg.studio
+ const pid=live.pid,spec=cfg.studio
+ let base=structuredClone(live.engine||{})
  const engineFields=spec.globalGroups.flatMap(group=>spec.groups[group])
  const pages={'性能':[],'精度':[],'预览':[],'路径':[],'输出':[],'服务':[],'界面':[],'快捷键':[]}
  for(const [i,group] of spec.globalGroups.entries()){
@@ -331,11 +381,18 @@ async function workspaceSettings(){
  pages['服务'].push(row('常驻模型','<button id="opFree">释放常驻模型</button>'),row('运行环境','<button id="opDoctor">环境诊断</button>'),'<pre id="diag"></pre>')
  for(const [k,[caption,def]] of Object.entries(shortcuts))pages['快捷键'].push(row(caption,'<input readonly aria-label="'+esc(caption)+'" data-hot="'+k+'" placeholder="按下快捷键" value="'+esc(localStorage['twKey:'+k]??def)+'">'))
  let page='性能'
- panel('工作台设置',Object.keys(pages),page,'<button id="opClear">重置本页</button><div class="fill"></div><button id="opCancel">取消</button><button class="primary" id="opApply">应用</button>')
- const pane=$('#opBody')
+ panel('工作台设置',Object.keys(pages),page,'<button id="opClear">重置本页</button><div class="fill"></div><span id="applied" role="status"></span><button id="opCancel">取消</button><button class="primary" id="opApply">应用</button>')
+ const pane=$('#opBody'),feedback=$('#applied')
+ let feedbackTimer
+ function clearFeedback(){
+  clearTimeout(feedbackTimer)
+  feedback.textContent=''
+ }
+ pane.addEventListener('input',clearFeedback)
+ pane.addEventListener('click',clearFeedback)
  pane.innerHTML=Object.entries(pages).map(([name,rows])=>'<section data-settings="'+name+'" hidden>'+rows.join('')+'</section>').join('')
  function select(name){
-  page=name;activate(name)
+  clearFeedback();page=name;activate(name)
   for(const el of pane.children)el.hidden=el.dataset.settings!==page
   pane.scrollTop=0
  }
@@ -383,11 +440,12 @@ async function workspaceSettings(){
  opBind('opDoctor',async()=>{const diag=$('#diag');diag.textContent='检查中…';const info=await api('/api/doctor');diag.textContent=JSON.stringify(info,null,2)})
  opBind('opFree',async()=>{await studioAction('release');$('#diag').textContent='已释放'})
  opBind('opClear',()=>{
+  clearFeedback()
   for(const el of pane.querySelectorAll('section:not([hidden]) [data-pro]')){
    el.value=el.dataset.default??''
    el.dataset.reset='true'
   }
-  if(page==='界面'){size('');resetPanels(true);$('#binView').value='grid';$('#binOrder').value='new';$('#agentFollow').checked=$('#logFollow').checked=true}
+  if(page==='界面'){size('');resetPanels(true);$('#binView').value='list';$('#binOrder').value='new';$('#agentFollow').checked=$('#logFollow').checked=true}
   if(page==='预览'){volume(100);mute.checked=$('#previewLoop').checked=false}
   if(page==='快捷键')for(const el of hotInputs)el.value=shortcuts[el.dataset.hot][1]
   if(page==='输出')setOutput(cfg.defaultOutputs)
@@ -395,6 +453,8 @@ async function workspaceSettings(){
  })
  opBind('opCancel',closeDlg)
  opBind('opApply',async()=>{
+  clearFeedback()
+  $('#opAlert').hidden=true
   if(live.pid!==pid)throw Error('项目已切换')
   const options={}
   for(const [k] of engineFields){
@@ -410,15 +470,22 @@ async function workspaceSettings(){
    const state=await api('/api/output-folder',{pid,path:output.value.trim(),base:outputBase})
    outputBase=cfg.outputs=state.outputs;setOutput(outputBase);await apply(state)
   }
-  if(changed){await studioAction('engine',{options,base});cfg=await api('/api/state');paint()}
+  if(changed){
+   const saved=await studioAction('engine',{options,base})
+   base=structuredClone(saved.engine)
+   cfg=await api('/api/state')
+   paint()
+  }
+  for(const el of pane.querySelectorAll('[data-reset]'))delete el.dataset.reset
   if(font)localStorage.twSize=font;else delete localStorage.twSize
-  if(layout.getAttribute('aria-pressed')==='true')resetLayout()
+  if(layout.getAttribute('aria-pressed')==='true'){resetLayout();resetPanels(false)}
   setBinView($('#binView').value==='list',$('#binOrder').value==='new')
   setPlayback({volume:Number(vol.value)/100,muted:mute.checked,loop:$('#previewLoop').checked})
   setFollowing($('#agentFollow').checked)
   if($('#logFollow').checked&&localStorage.twLogTail==='0'&&tab==='log')$('#feed').scrollTop=$('#feed').scrollHeight
   localStorage.twLogTail=Number($('#logFollow').checked)
   for(const el of hotInputs)localStorage['twKey:'+el.dataset.hot]=el.value
-  closeDlg()
+  feedback.textContent=uiText('已应用')
+  feedbackTimer=setTimeout(clearFeedback,1700)
  })
 }

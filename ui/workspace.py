@@ -48,7 +48,12 @@ class Desk:
                         self.project['media'].append(dict(type=k,file=f.name,name=f.name[:8]+f.suffix))
         pro.initialize(s,self)
         self.db.pop('manual',None)
-        for project in self.db['projects'].values():
+        for pid,project in self.db['projects'].items():
+            # Recover the origin of older hidden inputs where the event log still records it.
+            origins={e['file']:e['what'] for e in reversed(self.db['events']) if e.get('pid')==pid and e.get('file') and e['what'] in ('载入参考','导入素材','加入素材库')}
+            for m in project['media']:
+                if m['file'] in project.get('hidden',[]) and origins.get(m['file'])=='载入参考':
+                    m.setdefault('referenceOnly',True)
             project['draft'].setdefault('pro',{})
             project['draft'].setdefault('loraMode','branch')
             project['draft'].setdefault('forceAudio',False)
@@ -141,7 +146,7 @@ class Desk:
         s=self.s
         if s.active or self.db['paused'] or not self.queue:return
         j=self.queue.pop(0)
-        j.update(start=time.time(),status='running')
+        j.update(start=time.time(),status='running',started=True)
         s.active=j
         s.persist(j)
         self.record(j['who'],'开始渲染',j['label'],j['pid'],job=j['id'])
@@ -301,6 +306,7 @@ class Desk:
                     self.record(who,'移出素材库',asset.get('name') or asset.get('label') or file)
                 elif op=='restore' and file in hidden:
                     hidden.remove(file)
+                    asset['referenceOnly']=False
                     self.record(who,'加入素材库',asset.get('name') or file,file=file)
             elif path=='bins':
                 folder=p.get('folder','')
@@ -387,13 +393,17 @@ class Desk:
             proj['media'].insert(0,asset)
             if asset.get('folder') and asset['folder'] not in proj.setdefault('folders',[]):
                 proj['folders'].append(asset['folder'])
-            if reference_only:proj.setdefault('hidden',[]).insert(0,asset['file'])
+            if reference_only:
+                asset['referenceOnly']=True
+                proj.setdefault('hidden',[]).insert(0,asset['file'])
             self.record(who,'载入参考' if reference_only else '导入素材',asset['name'],pid,file=asset['file'],folder=asset.get('folder',''))
     def submit(self,p,who,dry=False,upscale=False,prepared=None):
         s=self.s
         with s.lock:
             self.ensure(p,who)
             pid=self.db['current']
+            step=p.get('seedStep',0)
+            s.check(type(step) is int and step in (-1,0,1),'种子模式无效')
             if prepared is not None:
                 p=copy.deepcopy(prepared)
                 upscale=p['mode'] in s.UPSCALERS
@@ -446,8 +456,12 @@ class Desk:
             if not upscale:(s.JOBS/(key+'.txt')).write_text(p['prompt'],encoding='utf8')
             label=str(p.get('label','')).strip()[:80] or p['prompt'].strip().splitlines()[0][:42]
             label=pro.clean_name(label) or key
-            j=dict(id=key,outputName=filename,who=who,params=p,pid=pid,outputDir=str(destination),label=label,start=time.time(),status='queued',cmd=cmd,argv=args)
+            j=dict(id=key,outputName=filename,who=who,params=p,pid=pid,outputDir=str(destination),label=label,start=time.time(),status='queued',started=False,cmd=cmd,argv=args)
             s.persist(j);self.queue.append(j)
+            # Advance only a successfully queued render, under the same revision lock.
+            if step and not upscale and '--seed' in args and self.project['draft']['seed']==p['seed']:
+                self.project['draft']['seed']=(p['seed']+step) % (1<<32)
+                self.project['rev']+=1
             self.record(who,'加入队列',label+'  '+p['size']+('' if upscale else '  '+str(p['steps'])+' 步'),job=key)
             self.dispatch()
             return dict(j)

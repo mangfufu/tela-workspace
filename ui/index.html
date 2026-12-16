@@ -9,26 +9,32 @@
 </header>
 <main>
 <aside class="bin">
+<section class="assetPanel">
 <div class="bar"><strong>素材库</strong><span id="total"></span><div class="fill"></div>
 <button id="newBin" title="新建文件夹"><i data-i="newBin"></i></button>
 <button id="folderIn" title="导入文件夹"><i data-i="folderIn"></i></button>
 <button id="import" title="导入文件"><i data-i="import"></i></button></div>
-<button id="binProject" title="管理项目"><i data-i="layers"></i><span class="cut"></span><i data-i="down"></i></button>
+<div class="projectStrip"><button id="binProject" title="管理项目"><i data-i="layers"></i><span class="cut"></span><i data-i="down"></i></button>
+<button id="removed" title="回收站" disabled><i data-i="trash"></i><span class="count">0</span></button></div>
 <div id="tree" aria-label="素材文件夹"></div>
 <div class="bin-tools"><label class="searchrow"><i data-i="search"></i><input id="search" placeholder="搜索素材" type="search" aria-label="搜索所有文件夹"></label><button id="sort" title="最新在前"><i data-i="sort"></i></button><button id="layout" title="切换列表视图"><i data-i="list"></i></button></div>
 <div id="filters" class="tabs" hidden></div>
 <div id="grid" class="grid"></div>
-<button id="removed" disabled><i data-i="history"></i>移出项<span class="count">0</span></button>
+</section>
+<section class="resultPanel">
+<div class="bar"><strong>生成记录</strong><span id="recordCount" class="count">0</span><div class="fill"></div><button id="clearHistory" title="清除生成记录"><i data-i="clearList"></i></button></div>
+<div id="reel" role="region" aria-label="当前项目生成记录"></div>
+</section>
 </aside>
 <section class="middle">
 <div class="monitor">
-<div class="bar"><span class="mono" id="dims"></span><div class="fill"></div><span id="mediaName"></span><div class="fill"></div><button id="guide" title="构图辅助线"><i data-i="grid"></i></button><button id="fit" title="切换适应或填充"><i data-i="fit"></i></button><div class="sep"></div><button id="focus" title="专注视图"><i data-i="focus"></i></button><button id="fullscreen" title="全屏"><i data-i="expand"></i></button></div>
+<div class="bar"><button id="latestResult" title="最新结果" disabled><i data-i="film"></i><span>最新结果</span></button><button id="livePreview" title="实时预览" aria-pressed="false"><i data-i="activity"></i><span>实时预览</span></button><div class="fill"></div><span id="mediaName"></span><div class="fill"></div><button id="guide" title="构图辅助线"><i data-i="grid"></i></button><button id="fit" title="切换适应或填充"><i data-i="fit"></i></button><button id="focus" title="专注视图"><i data-i="focus"></i></button></div>
 <div id="stage"><img id="sampleFrame" alt="正在采样" hidden><div id="media"></div><div class="lines"></div></div>
 <div class="transport"><span id="pos" class="mono">00:00:00:00</span><input type="range" id="seek" min="0" max="1000" value="0" aria-label="进度"><span id="len" class="mono"></span></div>
-<div class="player"><div class="leftsound"><button id="mute" title="静音"><i data-i="audio"></i></button></div><div class="controls"><button id="back" title="上一帧"><i data-i="back"></i></button><button id="play" title="播放或暂停"><i data-i="play"></i></button><button id="next" title="下一帧"><i data-i="next"></i></button><button id="loop" title="循环"><i data-i="loop"></i></button></div><div class="actions"><button id="upscale" title="发送到超清" hidden><i data-i="upscale"></i></button><button id="use" title="将预览素材加入参考"><i data-i="toRef"></i></button><a id="download" download title="另存素材"><i data-i="download"></i></a></div></div>
+<div class="player"><div class="leftsound"><span class="mono" id="dims"></span><button id="mute" title="静音"><i data-i="audio"></i></button></div><div class="controls"><button id="back" title="上一帧"><i data-i="back"></i></button><button id="play" title="播放或暂停"><i data-i="play"></i></button><button id="next" title="下一帧"><i data-i="next"></i></button><button id="loop" title="循环"><i data-i="loop"></i></button></div><div class="actions"><button id="upscale" title="发送到超清" hidden><i data-i="upscale"></i></button><button id="use" title="将预览素材加入参考"><i data-i="toRef"></i></button><a id="download" download title="另存素材"><i data-i="download"></i></a><button id="fullscreen" title="全屏"><i data-i="expand"></i></button></div></div>
 </div>
 <div class="compose">
-<div class="bar"><div id="modes" class="tabs"></div><div class="fill"></div><button id="editor" title="展开提示词"><i data-i="expand"></i></button></div>
+<div class="bar"><div id="modes" class="tabs"></div><div class="fill"></div><button id="editor" title="展开提示词" aria-expanded="false" aria-controls="prompt"><i data-i="diagonal"></i></button></div>
 <div id="entry"><div id="refs"></div><textarea id="prompt" placeholder="输入提示词…" maxlength="32000" aria-label="提示词"></textarea>
 <div class="minor"><span id="saved"></span><div class="fill"></div><span id="chars"></span><button id="clear" title="清空提示词"><i data-i="trash"></i></button></div></div>
 </div>
@@ -46,8 +52,8 @@
 <div class="size-axis"><label for="widthRange">宽度</label><input id="widthRange" type="range"><input id="widthValue" type="number" aria-label="宽度像素" inputmode="numeric"></div>
 <div class="size-axis"><label for="heightRange">高度</label><input id="heightRange" type="range"><input id="heightValue" type="number" aria-label="高度像素" inputmode="numeric"></div>
 </div>
-<label id="duration">帧数<input type="number" data-key="frames" min="2" max="651"><span id="seconds" class="mono"></span></label>
-<label id="anchorRow">延续帧数<input type="number" data-key="anchor" min="1" max="650"></label>
+<label id="duration">时长<input type="number" data-key="frames" data-seconds min="2" max="651" step="any" required><span class="timeUnit">秒</span><span class="frameInfo"><span id="frameRate"></span><span id="frameCount"></span></span></label>
+<label id="anchorRow">延续时长<input type="number" data-key="anchor" data-seconds min="1" max="650" step="any" required><span class="timeUnit">秒</span></label>
 <label id="audioRow">沿用音频<input type="checkbox" data-key="keepAudio"></label>
 
 <label id="forcedRow">沿用原声<input type="checkbox" data-key="forceAudio"></label>
@@ -55,7 +61,7 @@
 </div>
 <div class="group sampling"><label>采样器<select data-key="sampler"></select></label>
 <label>步数<input type="range" min="1" max="100" data-key="steps"><input type="number" min="1" max="100" data-key="steps"></label>
-<label>种子<input type="number" data-key="seed" min="-1" max="4294967295"><button type="button" id="dice" title="随机种子"><i data-i="dice"></i></button></label></div><details class="group" id="advanced"><summary>高级参数<i data-i="down"></i></summary>
+<label>种子<input type="number" data-key="seed" min="-1" max="4294967295"><select id="seedMode" aria-label="种子模式"><option value="fixed">固定</option><option value="inc">递增</option><option value="dec">递减</option><option value="random">随机</option></select></label></div><details class="group" id="advanced"><summary>高级参数<i data-i="down"></i></summary>
 
 <label id="loraLoad">LoRA 加载<select data-key="loraMode"><option value="branch">Branch</option><option value="fold">Fold</option></select></label>
 <label>CFG<input type="number" data-key="cfg" min="0" max="20" step=".1"></label>
@@ -68,7 +74,7 @@
 <label>音频 VAE<select data-key="audio"></select></label>
 </details>
 </div>
-<div class="submit"><button id="cmd" title="检查命令"><i data-i="terminal"></i></button><button id="run" title="加入队列" class="primary"><i data-i="run"></i>加入队列 <kbd>Ctrl ↵</kbd></button></div>
+<div class="submit"><button id="cmd" title="检查命令"><i data-i="terminal"></i></button><button id="run" title="生成" class="primary"><i data-i="run"></i><span>生成</span> <kbd>Ctrl ↵</kbd></button></div>
 </aside>
 </main>
 <section id="srPage" hidden aria-label="超清">
@@ -97,12 +103,7 @@
 </section>
 <section class="dock">
 <div id="dockGrip" role="separator" aria-label="调整底部面板高度" aria-orientation="horizontal" tabindex="0" title="拖动调整高度，双击还原"></div>
-<div class="bar"><div id="tools" class="tabs"><button data-tab="history" aria-controls="reel" title="生成记录"><i data-i="film"></i><span>生成记录</span><span id="recordCount" class="count">0</span></button><button data-tab="events" title="操作记录"><i data-i="activity"></i><span>操作记录</span></button><button data-tab="queue" title="渲染队列"><i data-i="stack"></i><span>渲染队列</span><span id="qcount" class="count">0</span></button><button data-tab="log" title="运行日志"><i data-i="terminal"></i><span>日志</span></button></div><div id="latest"></div><div class="fill"></div><div id="reelBar" hidden>
-<button id="olderLeft" title="向左翻页"><i data-i="left"></i></button>
-<button id="olderRight" title="向右翻页"><i data-i="right"></i></button>
-<button id="clearHistory" title="清除生成记录"><i data-i="trash"></i><span>清除生成记录</span></button>
-</div><select id="logChoice" aria-label="查看任务日志" hidden></select><button id="follow" title="跟随 Agent 操作"><i data-i="focus"></i></button><button id="logCopy" title="复制日志" hidden><i data-i="ref"></i></button><button id="pause"></button><button id="docksize" title="展开或折叠"><i data-i="up"></i></button></div>
-<div id="reel" role="region" aria-label="当前项目生成记录" hidden></div>
+<div class="bar"><div id="tools" class="tabs"><button data-tab="events" title="操作记录"><i data-i="activity"></i><span>操作记录</span></button><button data-tab="queue" title="渲染队列"><i data-i="stack"></i><span>渲染队列</span><span id="qcount" class="count">0</span></button><button data-tab="log" title="运行日志"><i data-i="terminal"></i><span>日志</span></button></div><div id="latest"></div><div class="fill"></div><select id="logChoice" aria-label="查看任务日志" hidden></select><button id="follow" title="跟随 Agent 操作"><i data-i="focus"></i></button><button id="logCopy" title="复制日志" hidden><i data-i="ref"></i></button><button id="pause"></button><button id="docksize" title="展开或折叠"><i data-i="up"></i></button></div>
 <div id="feed" tabindex="0" aria-label="操作记录、队列与日志"></div></section>
 <footer><span id="online"></span><span id="version"></span><div class="fill"></div><i data-i="chip"></i><span id="device"></span><span id="usage"></span><meter id="meter" min="0" max="100" value="0"></meter><span id="memory"></span></footer>
 <input type="file" id="directory" multiple webkitdirectory hidden>

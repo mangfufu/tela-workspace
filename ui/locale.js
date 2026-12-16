@@ -19,11 +19,20 @@ const englishLabels={
  "搜索所有文件夹": "Search all folders",
  "最新在前": "Newest first",
  "切换列表视图": "List view",
- "移出项": "Removed items",
+ "回收站": "Recycle Bin",
+ "可从回收站恢复": "Restore from the Recycle Bin",
+ "耗时": "Time",
+ "固定": "Fixed",
+ "递增": "Increment",
+ "递减": "Decrement",
+ "种子模式": "Seed mode",
+ "种子模式无效": "Invalid seed mode",
  "构图辅助线": "Guides",
  "切换适应或填充": "Fit or fill",
  "专注视图": "Focus mode",
  "全屏": "Fullscreen",
+ "退出全屏": "Exit fullscreen",
+ "收起提示词": "Collapse prompt",
  "正在采样": "Sampling",
  "进度": "Progress",
  "静音": "Mute",
@@ -52,6 +61,9 @@ const englishLabels={
  "宽度像素": "Width in pixels",
  "高度": "Height",
  "高度像素": "Height in pixels",
+ "时长": "Duration",
+ "延续时长": "Carry over",
+ "总时长（秒）": "Duration (s)",
  "帧数": "Frames",
  "延续帧数": "Carry over",
  "沿用音频": "Reuse audio",
@@ -69,7 +81,8 @@ const englishLabels={
  "视频": "Video",
  "音频": "Audio",
  "检查命令": "Preview command",
- "加入队列": "Queue",
+ "生成": "Generate",
+ "加入队列": "Add to queue",
  "返回工作台": "Back to workspace",
  "原片": "Original",
  "对比": "Compare",
@@ -88,6 +101,10 @@ const englishLabels={
  "拖动调整高度": "Drag to resize",
  "双击还原": "Double-click to reset",
  "生成记录": "History",
+ "最新结果": "Latest result",
+ "实时预览": "Live preview",
+ "下次生成时生效": "Applies to the next render",
+ "实时预览加载失败": "Live preview failed to load",
  "操作记录": "Activity",
  "渲染队列": "Queue",
  "运行日志": "Logs",
@@ -178,7 +195,7 @@ const englishLabels={
  "请选择图片超分源": "Choose an image to upscale",
  "请先读取来源参数或清空来源": "Read or clear the source first",
  "请选择附加": "Choose an extra",
- "请填写故事板的提示词和帧数": "Fill in prompts and frame counts",
+ "请填写故事板的提示词和有效时长": "Enter a prompt and a valid duration for each shot",
  "需要使用本机": "Requires local",
  "或": "or",
  "同步": "Sync",
@@ -922,7 +939,7 @@ function askUI(s){return window.confirm(uiText(s))}
   const old=attr?el.getAttribute(attr):node.nodeValue
   if(!old||!el||!/[一-龥\u00b7\u2022\u2219\u22c5\u2027\u30fb]/.test(old))return
   if(!attr&&(el.closest(raw)||el.closest('#feed[data-log]')&&!['正在读取日志…','暂无日志输出'].includes(old)))return
-  const name=attr?(attr==='title'&&el.matches('.tile,.takeView,.inspectRef,#videoDirectory,.binrow:not([data-bin^="/"])')):el.closest(labels)
+  const name=attr?(attr==='title'&&el.matches('.assetView,.takeView,.inspectRef,#videoDirectory,.binrow:not([data-bin^="/"])')):el.closest(labels)
   const toggleOff=englishUI&&!attr&&el.matches('option[value="off"]')&&old==='关闭'
   const next=toggleOff?'Off':name&&!['未选择素材','未命名镜头'].includes(old)?cleanLabel(old):uiText(cleanLabel(old))
   if(next===old)return

@@ -33,9 +33,10 @@ Open **Models** to check installed files and find download links. A video job ne
 ## Make a clip
 
 1. Open a project from the left panel. Drag in a folder or individual files. Click a thumbnail to preview it, then use **+** to add a reference.
-2. Choose a mode under the viewer. Enter a prompt and select an installed preset. Start with a short clip and adjust the frame count, resolution and memory budget.
-3. Use the terminal icon to check the command. Press **Ctrl+Enter** to queue it. Follow progress in **Queue** or **Logs**.
-4. Open **History** to review a take or reuse its settings. Clearing an entry leaves the file on disk unless you explicitly choose to recycle it.
+2. Choose a mode under the viewer, enter a prompt and select an installed preset. Set the resolution and memory budget. Enter the duration in seconds. The panel shows the corresponding frame count at 24 fps.
+3. Choose a fixed, increasing, decreasing or random seed. Use the terminal icon to check the command. Turn on **Live preview** to see sampling frames.
+4. Click **Generate** or press **Ctrl+Enter**. While a render is running, the button reads **Add to queue**.
+5. The viewer switches to the finished clip automatically. Click **Latest result** to return to it. **History** at the bottom left shows render times and lets you reuse settings. Clearing an entry leaves the file on disk unless you explicitly choose to recycle it.
 
 ## Compare an upscale
 
