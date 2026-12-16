@@ -1,0 +1,86 @@
+"""Shared draft settings and validated CLI switches for the installed INT8 upscalers."""
+import math, re
+
+SEED='seedvr2'
+SEED_WEIGHTS={
+    'seedvr2-3b':'seedvr2_3b_int8_convrot.safetensors',
+    'seedvr2-7b':'seedvr2_7b_sharp_int8_convrot.safetensors',
+}
+def family(mode):
+    return SEED if mode in SEED_WEIGHTS else mode
+
+RELAY='relayvsr'
+def field(key,title,default,group,model='',**opts):
+    return dict(key=key,field='upscale'+key[0].upper()+key[1:],title=title,default=default,group=group,model=model,**opts)
+
+FIELDS=[
+    field('scale','倍率',2,'模型',SEED,min=1,max=8,step=.1,slider=True,unit='×'),
+    field('detail','细节强度',1,'模型',RELAY,min=0,max=1,step=.01,slider=True),
+    field('interval','关键帧间隔',15,'模型',RELAY,min=1,step=1,unit='帧'),
+    field('color','色彩校正','lab','模型',SEED,values={'lab':'LAB','wavelet':'Wavelet','adain':'AdaIN','off':'关闭'}),
+    field('noise','初始噪声',1,'模型',SEED,min=0,max=2,step=.01,slider=True),
+    field('seed','种子',-1,'模型',min=-1,max=4294967295,step=1,hint='-1 随机，输入非负整数固定种子'),
+    field('budget','显存预算','8gb','性能',memory=True),
+    field('batch','每批帧数',17,'性能',SEED,min=1,step=4,automatic=True,hint='自动或 1、5、9、13、17…'),
+    field('overlap','时间重叠',2,'性能',SEED,min=0,step=1,hint='单位为潜空间帧，需小于每批的潜空间帧数'),
+    field('tile','VAE 分块',0,'性能',SEED,min=64,step=16,automatic=True,unit='px',hint='自动或至少 64 像素，16 的倍数'),
+    field('tileOverlap','分块重叠',64,'性能',SEED,min=0,step=8,unit='px',hint='8 的倍数，需小于分块尺寸'),
+    field('ram','内存预算','auto','高级',memory=True),
+    field('graph','CUDA Graph','auto','高级',values={'auto':'自动','on':'开启','off':'关闭'}),
+    field('steps','采样步数',1,'高级',SEED,min=1,step=1,hint='单步模型，增加步数会增加耗时'),
+    field('cfg','CFG',1,'高级',SEED,min=1,step=.1,hint='高于 1 时启用额外的引导计算'),
+    field('crf','编码 CRF',15,'输出',min=0,max=51,step=1,slider=True,hint='数值越低，压缩损失越小'),
+    field('pixFmt','像素格式','yuv420p','输出',values={'yuv420p':'YUV 4:2:0','yuv444p':'YUV 4:4:4'}),
+    field('audio','音轨','copy','输出',values={'copy':'保留原声','mute':'静音'}),
+]
+DEFAULTS={f['field']:f['default'] for f in FIELDS}
+LABELS={f['field']:f['title'] for f in FIELDS}
+
+def budget_arg(v):
+    if v=='auto':return v
+    m=re.fullmatch(r'([0-9]{1,7}(?:\.[0-9]{1,6})?)([mg])i?b',v) if type(v)==str else None
+    if not m:raise ValueError('预算需为 auto、GB 或 MB 数值')
+    mb=round(float(m[1])*(1024 if m[2]=='g' else 1))
+    if not 1<=mb<=1024*1024:raise ValueError('预算超出 Tela 可用范围')
+    return str(mb//1024)+'gb' if mb%1024==0 else str(mb)+'mb'
+
+def validate(f,v):
+    if f.get('memory'):return budget_arg(v)
+    if 'values' in f:
+        if type(v)!=str or v not in f['values']:raise ValueError('请检查'+f['title'])
+    else:
+        if f['step']>=1:
+            valid=type(v)==int and v<=f.get('max',2147483647)
+        else:
+            valid=type(v) in (int,float) and abs(v)<=f.get('max',1e6) and math.isfinite(v)
+        if valid and f.get('automatic') and v==0:return v
+        if not valid or v<f['min'] or not math.isclose((v-f['min'])/f['step'],round((v-f['min'])/f['step']),rel_tol=0,abs_tol=1e-6):
+            raise ValueError('请检查'+f['title']+'的范围和步进')
+    return v
+
+def validate_patch(patch):
+    for f in FIELDS:
+        if f['field'] in patch:validate(f,patch[f['field']])
+
+def params(mode,values,draft=False):
+    p={f['key']:validate(f,values.get(f['field' if draft else 'key'],f['default']))
+       for f in FIELDS if not f['model'] or f['model']==family(mode)}
+    if mode in SEED_WEIGHTS:
+        if p['tile'] and p['tileOverlap']>=p['tile']:raise ValueError('分块重叠需小于 VAE 分块尺寸')
+        if p['batch'] and p['overlap']>=(p['batch']-1)//4+1:raise ValueError('时间重叠过大，请降低重叠或增加每批帧数')
+    else:p['scale']=2
+    return p
+
+def switches(mode,values):
+    p=params(mode,values)
+    if mode in SEED_WEIGHTS:
+        mods=(':quant=int8:color-fix={color}:batch={batch}:overlap={overlap}'
+              ':tile={tile}:tile-overlap={tileOverlap}:noise={noise:g}').format(**p)
+    else:mods=':detail={detail:g}:interval={interval}'.format(**p)
+    args=['--vram-budget',p['budget'],'--crf',str(p['crf']),'--pix-fmt',p['pixFmt'],'--cuda-graph',p['graph']]
+    if p['ram']!='auto':args+=['--ram-budget',p['ram']]
+    if p['seed']!=-1:mods+=':seed='+str(p['seed'])
+    if mode in SEED_WEIGHTS:
+        if p['steps']!=1:args+=['--steps',str(p['steps'])]
+        if p['cfg']!=1:args+=['--cfg',str(p['cfg'])]
+    return mods,args

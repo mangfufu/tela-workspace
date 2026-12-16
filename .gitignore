@@ -1,0 +1,22 @@
+# Local workspace and engine files
+/*
+!/.gitignore
+!/.gitattributes
+!/LICENSE
+!/README*.md
+!/AGENTS.md
+!/requirements.txt
+!/Tela Workspace.cmd
+!/ui/
+!/docs/
+/ui/*
+!/ui/*.py
+!/ui/*.js
+!/ui/*.css
+!/ui/index.html
+/docs/*
+!/docs/images/
+/docs/images/*
+!/docs/images/workspace-*.png
+!/docs/images/compare-*.png
+!/docs/images/settings-*.png

@@ -1,0 +1,61 @@
+.studioShell{display:grid;grid-template-columns:10em minmax(0,1fr);height:min(66vh,600px);line-height:1.35}
+dialog:has(.studioShell){width:min(850px,96vw)}
+#modal:has(.studioShell){padding:0}
+.studioNav{display:flex;flex-direction:column;overflow:auto;background:#202021;padding:10px 6px;gap:2px;border-right:1px solid var(--line)}
+.studioNav button{justify-content:flex-start;padding:0 1em;min-height:2.45em;color:var(--sub)}
+.studioNav button[aria-pressed=true]{background:var(--sel);color:var(--ink)}
+.studioContent{min-width:0;min-height:0;display:flex;flex-direction:column}
+#opBody{padding:1em 1.35em;flex:1;overflow:auto;scrollbar-gutter:stable}
+.opRow{display:grid;grid-template-columns:9.5em minmax(0,1fr);align-items:center;gap:10px;min-height:2.8em;color:var(--sub)}
+.opRow :is(select,input),.opShot textarea{width:100%;color:var(--ink)}
+.studioContent :is(input:not([type=checkbox]),button,select){height:max(2.1em,31px);padding-block:0;line-height:1.25}
+.studioContent button{background:var(--raised);padding-inline:.85em}
+.studioContent button:hover{background:var(--edge)}
+.studioContent .primary{background:#c0cbd0!important;color:#161819}
+.studioContent .primary:hover{background:#e0e5e8}
+.opPath,.opFooter,.opExtra,.opRef,.opAsset{display:flex;gap:.6em;align-items:center;min-width:0}
+.opPath{margin-block:6px;flex-wrap:wrap}
+.opPath :is(input,select),.opExtra select:first-child,.opRef span,.opAsset span:first-of-type{flex:1}
+.opExtra,.opRef,.opShot{margin-bottom:10px}
+.opExtra input,.opRef input:not([type=checkbox]){width:6em}
+.opRef label,.opAsset{cursor:pointer}
+.opAsset{padding:8px 0;border-bottom:1px solid var(--edge)}
+.opAsset span:last-child{color:var(--dim);max-width:40%}
+.opFooter{padding:.8em 1em;border-top:1px solid var(--edge)}
+.opNote,#opAlert{color:var(--sub);overflow-wrap:anywhere}
+#opAlert{padding:.6em 1em;color:#efb6ae}
+.studioContent hr{border:none;border-top:1px solid var(--edge);margin:1em 0}
+#sampleFrame{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#101011;z-index:1}
+.takePicture img{width:100%;height:100%;position:absolute;object-fit:contain}
+#studioTools.on{color:var(--accent);background:var(--sel)}
+#studioTools strong{font-weight:400;font-size:.93em}
+#studioTools{max-width:50%;overflow:hidden}
+@media(max-width:720px){.studioShell{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}.studioNav{flex-direction:row}.opRow{grid-template-columns:1fr;gap:4px;margin-bottom:10px}.opExtra,.opRef{flex-wrap:wrap}}
+
+.prefControls{display:flex;align-items:center;min-width:0;gap:.65em;color:var(--ink)}
+.prefControls label{display:flex;align-items:center;gap:8px;cursor:pointer;white-space:nowrap;margin-right:1em}
+.prefControls input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:#c6c7c9;cursor:pointer}
+.prefControls input:not([type=checkbox]),.prefControls select{flex:1;min-width:0;text-overflow:ellipsis}
+.prefControls output{width:3.4em;white-space:nowrap;text-align:center;font-variant-numeric:tabular-nums}
+#restoreLayout[aria-pressed=true]{background:var(--sel);color:var(--accent)}
+#diag{overflow-wrap:anywhere;white-space:pre-wrap}
+#opBody .prefControls input[type=range]{height:20px}
+#srStage.comparing #srPlayer{height:calc(100% - 42px)}
+#wipe,#wipeView,#wipeTools{position:absolute;inset:0;overflow:hidden}
+#wipeView{bottom:42px;display:grid;place-items:center}
+#wipeArea,#wipeVideo{position:absolute;object-fit:contain;background:#101011}
+#wipeArea{touch-action:none;cursor:ew-resize;user-select:none;background:none}
+#wipeLine{position:absolute;top:0;bottom:0;width:2px;transform:translateX(-50%);background:#fff;box-shadow:0 0 4px #0009;display:grid;place-items:center}
+#wipeLine span{position:absolute;display:grid;place-items:center;width:30px;height:30px;border:1px solid #fffd;color:white;background:#222e;border-radius:50%}
+#wipeLine:focus-visible span{outline:2px solid white;outline-offset:2px}
+#wipeLine svg{width:18px;height:18px;stroke-width:1.6}
+#wipeTools{top:auto;height:42px;background:#222;display:flex;align-items:center;gap:10px;padding:0 10px}
+#wipeSeek{min-width:0;flex:1}
+#wipeTime{font-size:.83em}
+#srName{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#srSwitch{flex-shrink:0}
+html:lang(en) .srField{grid-template-columns:6.7em minmax(0,1fr)}
+html:lang(en) .opRow>span,html:lang(en) .srField>label{overflow-wrap:anywhere}
+#compareFiles{margin-top:.5em}
+#compareFiles select{min-width:0;width:100%}
+#srStage:fullscreen{width:100vw;height:100vh}

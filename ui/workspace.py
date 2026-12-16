@@ -1,0 +1,453 @@
+"""One local, shared workstation. Only validated Tela jobs are executable."""
+import upscale as sr, production as pro, runtime
+import copy,json,time,os,re,subprocess,secrets,threading
+from pathlib import Path
+from datetime import datetime
+def blank(name):
+    from catalog import scan, reference_plan
+    project=dict(name=name,media=[],rev=0,draft=dict(pro={},mode='ref',dit='sing',lora='pikaref',text='awq',video='v8',audio='a32',
+        size='1024x576',frames=124,steps=6,strength=1,cfg=1,shift='6/3',sampler='lcm',seed=-1,vram='12gb',sound=True,
+        schedule=True,spark=True,loraMode='branch',forceAudio=False,prompt='',first='',last='',refs=[],source='',upscaleSource='',upscaleModel='relayvsr',**sr.DEFAULTS,anchor=39,keepAudio=True,view='',label=''))
+    if reference_plan(scan())=='v2turbo':
+        project['draft'].update(dit='sing2',lora='pikaturbo',steps=4,shift='12/3',sampler='euler',schedule=False)
+    return project
+labels=dict(mode='模式',dit='主模型',lora='LoRA',size='分辨率',frames='帧数',steps='步数',sampler='采样器',seed='种子',
+    prompt='提示词',refs='参考素材',view='监视器',upscaleSource='超清源视频',upscaleModel='超清模型',**sr.LABELS,source='源视频',first='首帧',last='尾帧',strength='LoRA 强度',vram='显存预算',
+    cfg='CFG',sound='声音',label='镜头名',text='文本编码器',video='视频 VAE',audio='音频 VAE',schedule='时间步',anchor='延续帧数',keepAudio='沿用音频',spark='Spark',loraMode='LoRA 加载',forceAudio='沿用原声')
+
+def describe(field,value,project):
+    def filename(file):
+        return next((a['name'] for a in project['media'] if a['file']==file),file or '无')
+    if field=='pro':return '、'.join(pro.FIELDS[k][1] if k in pro.FIELDS else dict(shots='分镜',extraLoras='LoRA',refs='参考').get(k,k) for k in value) or '默认'
+    if field=='prompt':return str(len(value))+' 字'
+    if field=='refs':return '、'.join(filename(m['file']) for m in value) or '无'
+    if field in ('view','source','first','last','upscaleSource'):return filename(value)
+    if field=='mode':return dict(ref='全能参考',text='文生视频',frames='首尾帧',dub='视频配音',extend='视频续写').get(value,value)
+    if field in ('dit','lora'):
+        from catalog import lib
+        m=lib.get(value)
+        if m:return m['title']+' '+m['code']
+    if isinstance(value,bool):return '开' if value else '关'
+    return str(value) or '无'
+
+class Desk:
+    def __init__(self,s):
+        self.s=s
+        self.queue=[]
+        self.changes={};self.replaying=False
+        self.counter=0
+        self.gpu={}
+        self.path=s.DATA/'workspace.json'
+        if self.path.exists():
+            self.db=json.loads(self.path.read_text(encoding='utf8'))
+        else:
+            self.db=dict(projects={'local':blank('本地项目')},current='local',events=[],paused=False)
+            for f in sorted(s.IN.iterdir(),key=lambda f:f.stat().st_mtime,reverse=True):
+                for k,suffix in s.kinds.items():
+                    if f.suffix in suffix and re.fullmatch(r'[a-f0-9]{32}\.[a-z0-9]+',f.name):
+                        self.project['media'].append(dict(type=k,file=f.name,name=f.name[:8]+f.suffix))
+        pro.initialize(s,self)
+        self.db.pop('manual',None)
+        for project in self.db['projects'].values():
+            project['draft'].setdefault('pro',{})
+            project['draft'].setdefault('loraMode','branch')
+            project['draft'].setdefault('forceAudio',False)
+            project['draft'].setdefault('upscaleSource','')
+            project['draft'].setdefault('upscaleModel','relayvsr')
+            for k,v in sr.DEFAULTS.items():project['draft'].setdefault(k,v)
+        for j in sorted(s.history(),key=lambda entry:entry.get('start',0)):
+            if j['status']=='queued' and j.get('argv'):
+                try:
+                    s.check(re.fullmatch(r'H3_[0-9a-f_]+',j['id']),'任务编号无效')
+                    j['argv']=s.build(j['params'],j['id'],s.scan(),s.job_dir(j))
+                    j['argv'][-1]=str(s.job_dir(j)/pro.label_file(j))
+                    j['cmd']=subprocess.list2cmdline(j['argv'])
+                    self.queue.append(j)
+                except (ValueError,KeyError,TypeError,OSError):
+                    j.update(status='interrupted',end=time.time());s.persist(j)
+        self.queue.sort(key=lambda j:j.get('position',1e6))
+        if self.queue:self.db['paused']=True
+        self.record('系统','工作台已连接',s.VERSION)
+        threading.Thread(target=self.monitor,daemon=True).start()
+    @property
+    def project(self):return self.db['projects'][self.db['current']]
+    def save(self):
+        t=self.path.with_suffix('.tmp')
+        t.write_text(json.dumps(self.db,ensure_ascii=False),encoding='utf8')
+        t.replace(self.path)
+    def record(self,who,what,detail='',pid=None,**meta):
+        self.counter+=1
+        self.db['events'].insert(0,dict(at=time.time(),pid=pid or self.db['current'],who=who,what=what,detail=detail,**meta))
+        del self.db['events'][250:]
+        self.save()
+    def monitor(self):
+        while True:
+            try:
+                v=subprocess.check_output(['nvidia-smi','--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu','--format=csv,noheader,nounits'],text=True,timeout=5,creationflags=subprocess.CREATE_NO_WINDOW)
+                self.gpu=dict(zip(['load','used','total','temp'],map(lambda x:round(float(x)),v.splitlines()[0].split(','))))
+            except (OSError,ValueError,subprocess.SubprocessError):self.gpu={}
+            time.sleep(3)
+    def history(self,include_cleared=False):
+        # Only the history list is filtered. Logs, previews and draft references
+        # can still resolve the original jobs via the task index.
+        with self.s.lock:
+            hidden={k:set(v) for k,v in self.db.get('clearedHistory',{}).items()}
+            records=[]
+            for job in self.s.history():
+                if self.db['projects'].get(job.get('pid','local'),{}).get('deletedAt'):continue
+                if job['id'] in hidden.get(job.get('pid','local'),()):
+                    if not include_cleared:continue
+                    job['cleared']=True
+                records.append(job)
+            return records
+    def snapshot(self):
+        s=self.s
+        with s.lock:
+            pid=self.db['current']
+            a=s.active
+            running=None
+            if a:
+                log=s.tail(a['id'])
+                stage='载入模型'
+                for code,txt in [('text_encoder prefix','编码提示词'),('dit_stream','采样'),('decode video','解码'),('stages prompt','导出')]:
+                    if code in log:stage=txt
+                if a.get('params',{}).get('mode') in s.UPSCALERS:stage='超分 ×'+str(a['params'].get('scale',2))
+                if stage not in ('导出','解码'):stage=pro.progress(log,a['start']) or stage
+                pct=re.findall(r'serve (\d+)%',log)
+                if pct:stage='常驻渲染 '+pct[-1]+'%'
+                running=dict(preview=runtime.frame[1] if runtime.frame else 0,id=a['id'],start=a['start'],stage=stage,log=log,who=a['who'],label=a['label'],pid=a['pid'])
+            return copy.deepcopy(dict(engine=self.db.get("engine",{}),resident=bool(runtime.worker and runtime.worker.poll() is None),project=self.project,pid=pid,projects={k:v['name'] for k,v in self.db['projects'].items() if not v.get('deletedAt')},
+                archived=[k for k,v in self.db["projects"].items() if v.get("archived")],deletedProjects={k:v['name'] for k,v in self.db['projects'].items() if v.get('deletedAt')},
+                events=[e for e in self.db['events'] if e['pid']==pid][:50],paused=self.db['paused'],
+                running=running,queue=[{k:j[k] for k in ('id','who','label','pid')} for j in self.queue],
+                gpu=self.gpu,seq=self.counter,clock=time.time(),outputs=str(self.db.get('outputDir') or s.OUT),
+                historyRev=len(self.db.get('clearedHistory',{}).get(pid,[]))))
+    def set_output(self,p,who,target):
+        s=self.s
+        with s.lock:
+            self.ensure(p,who)
+            s.check(p.get('base')==str(s.output_dir()),'输出目录已变更，请重新打开设置')
+            previous=self.db.get('outputDir')
+            if target!=s.output_dir():
+                if target==s.OUT:self.db.pop('outputDir',None)
+                else:self.db['outputDir']=str(target)
+                try:self.record(who,'视频输出目录',str(target))
+                except OSError:
+                    if previous:self.db['outputDir']=previous
+                    else:self.db.pop('outputDir',None)
+                    raise
+            return self.snapshot()
+    def dispatch(self):
+        s=self.s
+        if s.active or self.db['paused'] or not self.queue:return
+        j=self.queue.pop(0)
+        j.update(start=time.time(),status='running')
+        s.active=j
+        s.persist(j)
+        self.record(j['who'],'开始渲染',j['label'],j['pid'],job=j['id'])
+        threading.Thread(target=s.run,args=(j,j['argv']),daemon=True).start()
+    def finished(self,j):
+        self.record('Tela',dict(done='渲染完成',error='渲染失败',cancelled='已取消').get(j['status'],'任务结束'),j['label'],j['pid'],job=j['id'])
+        self.dispatch()
+    def ensure(self,p,who):
+        self.s.check(p.get('pid',self.db['current'])==self.db['current'],'项目已切换，请重新操作')
+    def validate_folder(self,name):
+        # A bin is project metadata only. Never resolve it as a filesystem path.
+        self.s.check(isinstance(name,str) and 0<len(name)<=480 and name.count('/')<24
+            and all(0<len(v)<=96 and v.strip() and v not in ('.','..') and not re.search(r'[\\\x00-\x1f]',v) for v in name.split('/')),
+            '文件夹名称或层级无效')
+    def clear_history(self,p,who):
+        s=self.s
+        pid=self.db['current']
+        ids=p.get('ids')
+        recycle=p.get('recycleIds',[])
+        s.check(p.get('pid')==pid and isinstance(ids,list) and ids and
+                all(isinstance(i,str) for i in ids),'请选择当前项目的生成记录')
+        s.check(isinstance(recycle,list) and all(isinstance(i,str) for i in recycle)
+                and set(recycle)<=set(ids),'请选择需要回收的成片')
+        allowed={j['id']:j['status'] for j in s.history() if j.get('pid','local')==pid
+                 and j.get('status') in ('done','error','cancelled','interrupted','missing')}
+        s.check(set(ids)<=allowed.keys(),'任务状态已变化，请刷新生成记录')
+        groups=self.db.setdefault('clearedHistory',{})
+        hidden=set(groups.get(pid,[]))
+        added=set(ids)-hidden
+        requested=set(recycle)
+        s.check(all(allowed[i]=='done' and i in added and re.fullmatch(r'H3_[0-9a-f_]+',i)
+                    for i in requested),'视频状态已变化，请刷新生成记录')
+        result=dict(recycled=0,protected=0,failed=0,cleared=0)
+        if requested:
+            from recycle import recycle_outputs
+            # Protect the actual inputs, including those of queued and running jobs.
+            used=set()
+            for params in ([v['draft'] for v in self.db['projects'].values()]+
+                           [j.get('params',{}) for j in self.queue+([s.active] if s.active else [])]):
+                used.update(params.get(k) for k in ('first','last','source','upscaleSource') if isinstance(params.get(k),str))
+                used.update(f for f in params.get('pro',{}).values() if isinstance(f,str))
+                used.update(r['file'] for r in params.get('refs',[]) if isinstance(r,dict) and isinstance(r.get('file'),str))
+            for other_id,project in self.db['projects'].items():
+                if other_id!=pid:used.update(m['file'] for m in project['media'])
+            names={j['id']:pro.target(j['params'],j['id']) for j in s.history() if j['id'] in requested}
+            targets={}
+            for ident in requested:
+                name=names[ident]
+                if name in used:
+                    result['protected']+=1
+                    continue
+                # Never take a filesystem path from a client or from a job command.
+                path=s.clip_path(name)
+                s.check(path.is_file() and not path.is_symlink() and path.resolve(strict=True)==path.absolute()
+                        and not (path.stat().st_file_attributes & 0x400),'成片路径已变化，操作已停止')
+                targets[ident]=path
+            if targets:
+                try:recycle_outputs(list(targets.values()))
+                except OSError:pass  # A batch may have partially completed. Check each original.
+            removed=set()
+            for ident,path in targets.items():
+                try:path.lstat()
+                except FileNotFoundError:removed.add(ident)
+                except OSError:pass
+            result.update(recycled=len(removed),failed=len(targets)-len(removed))
+            added-=requested-removed
+            if removed:
+                files={names[i] for i in removed}
+                proj=self.project
+                proj['media']=[m for m in proj['media'] if m['file'] not in files]
+                if 'hidden' in proj:proj['hidden']=[f for f in proj['hidden'] if f not in files]
+                for f in files:proj.get('locations',{}).pop(f,None)
+                if proj['draft'].get('view') in files:
+                    proj['draft']['view']=''
+                    proj['rev']+=1
+        if added:
+            groups[pid]=sorted(hidden|added)
+            result['cleared']=len(added)
+            detail=f"已回收 {result['recycled']} 个视频" if result['recycled'] else '文件已保留'
+            self.record(who,'清除生成记录',str(len(added))+' 条 '+detail)
+        return dict(self.snapshot(),clearResult=result)
+    def project_action(self,p,who):
+        s=self.s
+        projects=self.db['projects']
+        current=self.db['current']
+        op=p['act']
+        if op in ('new','rename'):
+            name=p['name'].strip() if isinstance(p.get('name'),str) else ''
+            s.check(0<len(name)<=64,'项目名需要 1–64 个字符')
+        if op=='new':
+            uid=secrets.token_hex(6)
+            projects[uid]=blank(name)
+            self.db['current']=uid
+            self.record(who,'新建项目',name)
+            return
+        target=p.get('target',current if op=='rename' else None)
+        s.check(isinstance(target,str) and target in projects,'项目不存在')
+        project=projects[target]
+        if op=='restore':
+            s.check(project.get('deletedAt'),'项目已恢复')
+            del project['deletedAt']
+            self.record(who,'恢复项目',project['name'])
+            return
+        s.check(not project.get('deletedAt'),'项目已删除，请先恢复')
+        s.check(p.get('expectedName',project['name'])==project['name'],'项目名称已变更，请重新打开项目列表')
+        if op=='switch':
+            self.db['current']=target
+            self.record(who,'切换项目',project['name'])
+        elif op=='rename':
+            project['name']=name
+            self.record(who,'项目更名',name,target)
+        elif op=='delete':
+            s.check(p.get('pid')==current,'请指定当前项目')
+            s.check(not any(j.get('pid','local')==target for j in self.queue+([s.active] if s.active else [])),
+                    '项目还有排队或运行中的任务，请先完成或取消任务')
+            if target==current:
+                next_id=next((k for k,v in projects.items() if k!=target and not v.get('deletedAt')),None)
+                if next_id is None:
+                    next_id=secrets.token_hex(6)
+                    projects[next_id]=blank('未命名项目')
+                self.db['current']=next_id
+            # Keep project identity, draft, asset links, and history intact for restore.
+            project['deletedAt']=time.time()
+            self.record(who,'删除项目',project['name'])
+        else:raise ValueError('操作无效')
+    def action(self,path,p,who):
+        s=self.s
+        with s.lock:
+            self.ensure(p,who)
+            proj=self.project
+            d=proj['draft']
+            pid=self.db['current']
+            if path=='project':
+                self.project_action(p,who)
+            elif path=='clear-history':
+                return self.clear_history(p,who)
+            elif path=='library':
+                file=p.get('file')
+                op=p.get('act')
+                s.check(op in ('remove','restore') and isinstance(file,str) and file,'素材操作无效')
+                asset=next((m for m in proj['media'] if m['file']==file),None)
+                if not asset:
+                    job=next((j for j in s.history() if j.get('pid','local')==pid and j['status']=='done' and pro.target(j['params'],j['id'])==file),None)
+                    if job:
+                        asset=dict(file=file,name=job.get('label') or file,type={'.png':'image','.wav':'audio','.mp4':'video'}[Path(file).suffix],time=time.time())
+                        if op=='restore':
+                            proj['media'].insert(0,asset)
+                            if file not in proj.get('hidden',[]):
+                                self.record(who,'加入素材库',asset['name'],file=file)
+                s.check(asset is not None,'当前项目没有此素材')
+                hidden=proj.setdefault('hidden',[])
+                if op=='remove' and file not in hidden:
+                    hidden.insert(0,file)
+                    if d['view']==file:
+                        d['view']=''
+                        proj['rev']+=1
+                    self.record(who,'移出素材库',asset.get('name') or asset.get('label') or file)
+                elif op=='restore' and file in hidden:
+                    hidden.remove(file)
+                    self.record(who,'加入素材库',asset.get('name') or file,file=file)
+            elif path=='bins':
+                folder=p.get('folder','')
+                file=p.get('file')
+                if folder or not file:self.validate_folder(folder)
+                folders=proj.setdefault('folders',[])
+                if file:
+                    asset=next((m for m in proj['media'] if m['file']==file),None)
+                    s.check(asset is not None,'当前项目没有此素材')
+                    if p.get('displayName'):
+                        name=p['displayName'].strip()
+                        s.check(0<len(name)<=180 and not re.search(r'[\\/\x00-\x1f]',name),'素材名称无效')
+                        asset['name']=name
+                    proj.setdefault('locations',{})[file]=folder
+                if folder and folder not in folders:folders.append(folder)
+                name=next((a['name'] for a in proj['media'] if a['file']==file),'')
+                self.record(who,'移动素材' if file else '新建文件夹',(name+' → ' if file else '')+(folder or '未归档'),folder=folder,file=file)
+            elif path=='edit':
+                patch=p['changes']
+                s.check(type(patch)==dict and all(k in d and (type(v)==type(d[k]) or type(d[k]) in (int,float) and type(v) in (int,float)) for k,v in patch.items()),'草稿参数无效')
+                s.check(len(patch.get('prompt',''))<=32000 and len(patch.get('refs',[]))<=12,'提示词或参考素材超出限制')
+                if 'size' in patch:s.resolution(patch['size'])
+                if 'loraMode' in patch:s.option(patch['loraMode'],['branch','fold'],'LoRA 加载')
+                if 'mode' in patch:s.option(patch['mode'],['ref','frames','extend','text','dub'],'模式')
+                if 'upscaleModel' in patch:s.option(patch['upscaleModel'],s.UPSCALERS,'超清模型')
+                if 'pro' in patch:pro.validate(patch['pro'])
+                sr.validate_patch(patch)
+                if patch.get('upscaleSource'):
+                    clip=patch['upscaleSource']
+                    s.check(isinstance(clip,str) and clip.endswith('.mp4') and (
+                        any(m['file']==clip and m['type']=='video' for m in proj['media']) or
+                        any(j['id']+'.mp4'==clip and j['status']=='done' and j.get('pid','local')==pid for j in self.history(True))
+                    ),'请选择当前项目的 MP4')
+                if 'refs' in patch:
+                    for ref in patch['refs']:s.media(ref['file'],s.option(ref['type'],s.kinds,'素材'))
+                for k in ('view','source','first','last','upscaleSource'):
+                    if patch.get(k):
+                        kind=next((t for t,v in s.kinds.items() if Path(patch[k]).suffix in v),'')
+                        s.check(kind,'素材类型无效')
+                        s.media(patch[k],kind)
+                if p.get('rev')!=proj['rev']:
+                    s.check(all(p.get('base',{}).get(k)==d[k] or v==d[k] for k,v in patch.items()),'同一项刚被其他窗口修改，已保留本次输入')
+                changed=[k for k in patch if d[k]!=patch[k]]
+                if changed:
+                    changes=[]
+                    for k in changed:
+                        old=describe(k,d[k],proj)
+                        new=describe(k,patch[k],proj)
+                        changes.append(labels.get(k,k)+'  '+(old+' → ' if k not in ('refs','view') else '')+new)
+                    if not self.replaying:
+                        undo,redo=self.changes.setdefault(pid,([],[]))
+                        if who=='手动':
+                            undo.append(copy.deepcopy(({k:d[k] for k in changed},{k:patch[k] for k in changed})))
+                            del undo[:-40]
+                        else:undo.clear()
+                        redo.clear()
+                    d.update(patch);proj['rev']+=1
+                    prev=next(iter(self.db['events']),None)
+                    if who=='手动' and changed==['prompt'] and prev and prev['pid']==pid and prev['who']==who and prev['what']=='编辑提示词' and time.time()-prev['at']<8:self.db['events'].pop(0)
+                    self.record(who,'编辑提示词' if changed==['prompt'] else '调整工作台','  '.join(changes),fields=changed,rev=proj['rev'])
+            elif path=='pause':
+                self.db['paused']=bool(p['value'])
+                self.record(who,'暂停队列' if self.db['paused'] else '继续队列')
+                self.dispatch()
+            elif path=='cancel':
+                if s.active and p['id']==s.active['id']:
+                    s.active['cancel']=True
+                    if s.process and s.process.poll() is None:s.process.terminate()
+                else:
+                    j=next((j for j in self.queue if j['id']==p['id']),None)
+                    s.check(j is not None,'任务已结束')
+                    self.queue.remove(j);j.update(status='cancelled',end=time.time());s.persist(j)
+                    self.record(who,'移出队列',j['label'],j['pid'])
+            elif path=='note':
+                s.check(who!='手动','需要客户端名称')
+                s.check(0<len(str(p['text']).strip())<=2000,'操作记录需为 1–2000 字')
+                self.record(who,'操作',str(p['text']))
+            else:raise ValueError('无效操作')
+            return self.snapshot()
+    def uploaded(self,pid,who,asset,reference_only=False):
+        with self.s.lock:
+            asset['time']=time.time()
+            proj=self.db['projects'][pid]
+            proj['media'].insert(0,asset)
+            if asset.get('folder') and asset['folder'] not in proj.setdefault('folders',[]):
+                proj['folders'].append(asset['folder'])
+            if reference_only:proj.setdefault('hidden',[]).insert(0,asset['file'])
+            self.record(who,'载入参考' if reference_only else '导入素材',asset['name'],pid,file=asset['file'],folder=asset.get('folder',''))
+    def submit(self,p,who,dry=False,upscale=False,prepared=None):
+        s=self.s
+        with s.lock:
+            self.ensure(p,who)
+            pid=self.db['current']
+            if prepared is not None:
+                p=copy.deepcopy(prepared)
+                upscale=p['mode'] in s.UPSCALERS
+            elif upscale:
+                s.check(p.get('pid')==pid and p.get('rev')==self.project['rev'],'预览已变更，请重新选择视频')
+                file=self.project['draft'].get('upscaleSource')
+                s.check(file and file==p.get('source'),'请先发送视频到超清页')
+                chosen=next((m for m in self.project['media'] if m['file']==file and m['type']=='video'),None)
+                if not chosen:
+                    chosen=next((j for j in self.history(True) if j.get('pid','local')==pid and
+                                 j['status']=='done' and j['id']+'.mp4'==file),None)
+                s.check(chosen is not None,'请选择当前项目的视频')
+                draft=self.project['draft']
+                p=s.upscale_params(file,chosen.get('name') or chosen.get('label') or file,draft)
+            elif 'rev' in p:
+                s.check(p['rev']==self.project['rev'],'画面参数有更新，请检查后再提交')
+                p=copy.deepcopy(self.project['draft'])
+                p.pop('upscaleSource',None)
+                p.pop('upscaleModel',None)
+                for k in sr.DEFAULTS:p.pop(k,None)
+            else:s.check(dry,'请通过共享草稿提交并提供版本号')
+            s.check(upscale or p.get('mode') not in s.UPSCALERS,'请通过超分入口提交')
+            if not upscale:
+                p['engine']=copy.deepcopy(self.db.get('engine',{}))
+                tool=p.get('pro',{}).get('tool')
+                if not p.get('prompt','').strip() and (tool in ('relay','seed','refmod') or p.get('pro',{}).get('shots')):
+                    p['prompt']=p['pro']['shots'][0]['prompt'] if p['pro'].get('shots') else tool
+            if isinstance(p.get('label'),str):p['label']=pro.clean_name(p['label'])
+            if not upscale and p['seed']==-1:p['seed']=secrets.randbelow(2147483647)
+            key=datetime.now().strftime('H3_%Y%m%d_%H%M%S_')+secrets.token_hex(3)
+            destination=s.output_dir()
+            s.check(s.checked_output(str(destination),True)==destination,'请重新选择视频输出目录')
+            args=s.build(p,key,{} if upscale else s.scan(),destination)
+            filename=pro.output_name(p,key,self.project['name'])
+            args[-1]=str(destination/filename)
+            cmd=subprocess.list2cmdline(args)
+            if dry and upscale:
+                self.record(who,'检查超分',p['label']+' '+p['size'])
+                return dict(cmd=cmd,size=p['size'],source=p['source'])
+            if dry:
+                preview=s.DATA/'command-preview.txt'
+                preview.write_text(p['prompt'],encoding='utf8')
+                if '--prompt' in args:args[args.index('--prompt')+1]='@'+str(preview)
+                pro.supporting(s,p,'command-preview')
+                args=[a.replace(key+'.shots.json','command-preview.shots.json').replace(key+'.neg.txt','command-preview.neg.txt') for a in args]
+                self.record(who,'检查命令',p.get('label') or p.get('size',''))
+                return dict(cmd=subprocess.list2cmdline(args))
+            s.check(len(self.queue)<50,'队列已满')
+            if not upscale:pro.supporting(s,p,key)
+            if not upscale:(s.JOBS/(key+'.txt')).write_text(p['prompt'],encoding='utf8')
+            label=str(p.get('label','')).strip()[:80] or p['prompt'].strip().splitlines()[0][:42]
+            label=pro.clean_name(label) or key
+            j=dict(id=key,outputName=filename,who=who,params=p,pid=pid,outputDir=str(destination),label=label,start=time.time(),status='queued',cmd=cmd,argv=args)
+            s.persist(j);self.queue.append(j)
+            self.record(who,'加入队列',label+'  '+p['size']+('' if upscale else '  '+str(p['steps'])+' 步'),job=key)
+            self.dispatch()
+            return dict(j)

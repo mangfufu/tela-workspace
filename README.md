@@ -1,0 +1,58 @@
+# Tela Workspace
+
+English | [简体中文](README.zh-CN.md)
+
+A local Windows interface for [Tela](https://github.com/sfumato-ai/tela). Organize references by shot, generate MiniMax H3 clips, and compare an upscale with its source. The browser and the optional command-line client share one draft and queue.
+
+![Workspace with project folders, a clip preview, reference images and render history](docs/images/workspace-en.png)
+
+## Get started
+
+You'll need Windows x64, an NVIDIA GPU and driver compatible with your Tela build, Python 3.10 or newer, and a recent Edge or Chrome. Install `ffmpeg` and `ffprobe` on PATH for video upscaling and audio handling.
+
+1. [Download the workspace](https://github.com/mangfufu/tela-workspace/archive/refs/heads/main.zip) and extract it to a writable folder.
+2. Get the Windows build of [Tela v0.5.22](https://github.com/sfumato-ai/tela/releases/tag/v0.5.22). Extract the complete release into the workspace folder so that `bin/tela.exe` sits under it. Keep the accompanying DLLs. If you already have Tela, set `TELA_HOME` to the folder containing `bin` instead.
+3. Open a terminal in the workspace folder and run `python -m pip install -r requirements.txt`.
+4. Double-click **Tela Workspace.cmd**. Leave the console open. If the browser doesn't open, visit [127.0.0.1:17861](http://127.0.0.1:17861/).
+
+The interface follows your browser language. Chinese locales use Simplified Chinese. Other locales use English.
+
+## Connect your models
+
+In **Settings → Paths**, choose the model folder containing `diffusion_models`, `text_encoders`, `vae` and `loras`. An existing ComfyUI model folder works without running ComfyUI. By default the workspace scans `models/` or the folder set in `TELA_UI_MODELS`.
+
+Open **Models** to check installed files and find download links. A video job needs a matching checkpoint, text encoder, video VAE and audio VAE. Some presets also need a LoRA. Use Ref2VA for references or dubbing, and FL2VA for text, keyframes or extension. Keep the original model filenames so the catalog can identify them.
+
+<details>
+<summary>Performance and memory settings</summary>
+
+![Settings showing VRAM, RAM and sampling cache controls](docs/images/settings-en.png)
+
+</details>
+
+## Make a clip
+
+1. Open a project from the left panel. Drag in a folder or individual files. Click a thumbnail to preview it, then use **+** to add a reference.
+2. Choose a mode under the viewer. Enter a prompt and select an installed preset. Start with a short clip and adjust the frame count, resolution and memory budget.
+3. Use the terminal icon to check the command. Press **Ctrl+Enter** to queue it. Follow progress in **Queue** or **Logs**.
+4. Open **History** to review a take or reuse its settings. Clearing an entry leaves the file on disk unless you explicitly choose to recycle it.
+
+## Compare an upscale
+
+Send an MP4 to **Upscale**. Choose RelayVSR for fixed 2× scaling or a supported SeedVR2 model for adjustable scaling. Each needs its own weights and decoder. When the job finishes, choose **Compare** and drag the divider. The source stays on the left. You can also select another project video on the right.
+
+![Synchronized comparison with a draggable divider](docs/images/compare-zh.png)
+
+The screenshots use a sample project. The comparison shows two resolutions of an illustration to demonstrate the controls. It is not a model benchmark.
+
+## Files and automation
+
+- Renders go to `outputs/videos/` by default. Change this in **Settings → Output**. Existing files stay where they are.
+- Keep `local-ui/` to retain projects, imported media, jobs and logs. Check prompts and media before sharing a project export.
+- To follow another client in **Activity**, see the [local client guide](AGENTS.md). The server listens on loopback. Keep it private.
+
+## License
+
+Tela Workspace is source-available under the [Business Source License 1.1](LICENSE). The additional grant permits personal non-commercial use, eligible academic research and education, and qualifying production use below USD 1 million in total finances. Hosting restrictions apply. This release switches to Apache 2.0 on December 16, 2030.
+
+This is an independent interface. The Tela engine and model weights are separate downloads. [Tela's license](https://github.com/sfumato-ai/tela/blob/v0.5.22/LICENSE) applies to the engine. Each model has its own terms.
