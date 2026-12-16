@@ -14,20 +14,121 @@ def check_monitor(browser,files):
     draft.update(prompt='Studio test',view=files[0],refs=[dict(file=files[0],type='video')],seed=0)
     with browser.new_page(locale='zh-CN',viewport={'width':1366,'height':768}) as page:
         page.set_default_timeout(6000)
+        no_updates={'workspace':{'status':'current'},'engine':{'status':'current'}}
+        update_result=no_updates
+        page.route('**/api/updates',lambda route:route.fulfill(json=update_result))
         page.goto(s.URL)
         page.wait_for_function("()=>moving()?.readyState>=2")
+        assert page.locator('#import + #leftPanel').count()==1
+        assert page.locator('#shotReset + #rightPanel').count()==1
+        for close, expand, side in [('#leftPanel','#openLeftPanel','#librarySidebar'),('#rightPanel','#openRightPanel','#parameterSidebar')]:
+            page.click(close)
+            assert page.locator(side).is_hidden()
+            handle=page.locator(expand)
+            assert handle.is_visible()
+            page.mouse.move(0 if close=='#leftPanel' else 1365,400)
+            handle.focus()
+            page.keyboard.press('Enter')
+            assert page.locator(side).is_visible()
         assert page.locator('.assetPanel').bounding_box()['height']==page.locator('.resultPanel').bounding_box()['height']
         assert page.locator('.assetView + .mediaActions .add').first.is_visible()
+        sound=page.locator('#soundRow input')
+        original=page.locator('#forcedRow input')
+        assert sound.is_checked() and sound.is_enabled()
+        assert abs(sound.bounding_box()['x']-original.bounding_box()['x'])<1
+        original.check()
+        assert sound.is_visible() and sound.is_disabled() and sound.is_checked()
+        original.uncheck()
+        assert sound.is_enabled() and sound.is_checked()
+        for key in ['schedule','spark']:
+            checkbox=page.locator('input[data-key="'+key+'"]')
+            if checkbox.is_visible():
+                assert abs(sound.bounding_box()['x']-checkbox.bounding_box()['x'])<1
+        page.wait_for_function('()=>!live.project.draft.forceAudio && !writing && !Object.keys(pending).length')
+        assert page.locator('#playerVolume').is_visible()
+        slider=page.locator('#playerVolume').bounding_box()
+        mute_button=page.locator('#mute').bounding_box()
+        assert mute_button['x']+mute_button['width']<=slider['x']
+        assert slider['x']+slider['width']<=page.locator('.controls').bounding_box()['x']
+        page.locator('#playerVolume').press('Home')
+        page.wait_for_function('()=>moving().volume===0')
+        page.click('#mute')
+        assert page.evaluate('moving().volume===1&&!moving().muted')
+        page.locator('#playerVolume').fill('37')
+        page.wait_for_function('()=>moving().volume===.37&&srPlayer.volume===.37')
+        page.click('#mute')
+        assert page.evaluate('moving().muted')
+        page.click('#mute')
+        assert page.evaluate('!moving().muted&&moving().volume===.37')
+        page.click('#settings')
+        page.click('[data-page="预览"]')
+        assert page.input_value('#previewVolume')=='37'
+        page.click('[data-page="更新"]')
+        update_result={
+            'workspace':{'installed':'abc123','latest':'main','status':'current','url':'https://github.com/mangfufu/tela-workspace/commits/main/'},
+            'engine':{'installed':'0.5.22','latest':'v0.5.23','status':'update','url':'https://github.com/sfumato-ai/tela/releases/tag/v0.5.23'},
+        }
+        page.click('#checkUpdates')
+        page.wait_for_selector('#updateResults a')
+        assert page.locator('#updateResults .updateItem').count()==2
+        assert '新版引擎的功能可能尚未适配' in page.inner_text('#updateResults')
+        update_result=no_updates
+        page.click('#close')
         page.click('#editor')
         assert page.locator('#editor').get_attribute('aria-expanded')=='true'
         page.click('#editor')
+        with patch.object(s,'open_folder') as opener:
+            with page.expect_response('**/api/folder'):
+                page.click('#openOutput')
+            opener.assert_called_once_with('outputs')
+        page.click('#fit')
+        assert page.get_attribute('#fit','aria-pressed')=='true'
+        page.click('#play')
+        page.wait_for_function('()=>!moving().paused && moving().currentTime>0')
+        def gesture():
+            area=page.locator('#stage').bounding_box()
+            x,y=area['x']+area['width']/2+15,area['y']+area['height']/2
+            page.mouse.move(x,y)
+            page.mouse.wheel(0,-240)
+            page.wait_for_function('()=>!document.querySelector("#zoomReset").hidden')
+            matrix='()=>new DOMMatrix(getComputedStyle(moving()).transform).toFloat64Array().join(",")'
+            def values():return list(map(float,page.evaluate(matrix).split(',')))
+            before=values()
+            assert before[0]>1 and abs(before[12]-15*(1-before[0]))<2
+            page.mouse.down()
+            page.mouse.move(x+45,y-18,steps=5)
+            page.mouse.up()
+            after=values()
+            assert abs(after[12]-before[12]-45)<2 and abs(after[13]-before[13]+18)<2
+            page.mouse.wheel(0,120)
+            page.wait_for_function('s=>new DOMMatrix(getComputedStyle(moving()).transform).a<s',arg=after[0])
+            page.mouse.dblclick(x,y)
+            assert page.locator('#zoomReset').is_hidden() and page.evaluate('!moving().paused')
+        gesture()
         page.click('#fullscreen')
         page.wait_for_function("()=>document.fullscreenElement?.matches('.monitor')")
         assert page.locator('#play').is_visible() and page.locator('#seek').is_visible()
+        assert page.locator('#fit').is_visible()
+        gesture()
+        page.click('#play')
+        page.click('#fit')
         page.click('#fullscreen')
         page.wait_for_function("()=>!document.fullscreenElement")
-        page.click('#livePreview')
-        page.wait_for_function("()=>live.engine.preview==='linear'")
+        page.click('#catalog')
+        page.click('#local')
+        assert page.locator('#models a').count()==0
+        assert 'Demo-H3-Ref2VA' in page.inner_text('#models')
+        page.click('#all')
+        page.fill('#query','nvfp4')
+        assert 'minimax-h3-ref2va-nvfp4' in page.inner_text('#models')
+        assert 'Demo-H3-Ref2VA' not in page.inner_text('#models')
+        assert page.locator('#models a[href*="MiniMax-H3-NVFP4"]').count()>=3
+        page.click('#close')
+        assert page.locator('[data-key=dit] option[value=refnv]').count()==1
+        assert page.locator('[data-key=dit] option[value=flnv]').count()==0
+        assert page.locator('[data-key=dit] option[value=userdemo]').count()==1
+        assert page.locator('#livePreview').is_hidden()
+        assert not page.locator('#latestResult').count()
         duration=page.locator('#duration input')
         assert page.evaluate("()=>Array.from({length:651},(_,i)=>i+1).every(n=>toFrames(toSeconds(n))===n)")
         assert float(duration.input_value())==round(draft['frames']/24,2)
@@ -45,6 +146,7 @@ def check_monitor(browser,files):
         assert '--preview linear' in page.locator('dialog pre').inner_text() and draft['seed']==0
         page.click('#close')
         def check_run(label):
+            assert abs(page.locator('#run').bounding_box()['width']-page.locator('#openOutput').bounding_box()['width'])<=1
             assert page.locator('#run span').inner_text()==label
             assert page.locator('#run').get_attribute('title')==label
             assert page.locator('#run kbd').text_content()=='Ctrl ↵'
@@ -60,10 +162,19 @@ def check_monitor(browser,files):
             s.persist(job)
             s.desk.record('Demo','Render',job=job['id'])
             runtime.capture(io.BytesIO(b'\x1b_Gf=24,s=1,v=1;YWJj\x1b\\'),io.BytesIO(),job['id'])
+        page.wait_for_function('()=>live.running?.preview===1 && live.running.previewEnabled')
         page.wait_for_selector('#sampleFrame')
+        page.locator('.assetView').first.click()
+        page.wait_for_selector('#mediaViewer video[controls]')
+        assert page.locator('#sampleFrame').is_visible()
+        page.mouse.click(5,5)
+        page.wait_for_selector('#mediaViewer',state='hidden')
+        assert page.locator('#sampleFrame').is_visible()
+        assert not s.desk.db['engine'].get('preview')
         check_run('加入队列')
         assert page.locator('#sampleFrame').evaluate('img=>img.naturalWidth')==1
         with s.lock:
+            job['outputName']='Studio sample_'+job['id']+'.mp4'
             shutil.copyfile(s.IN/files[1],s.OUT/s.pro.label_file(job))
             job.update(end=job['start']+81,status='done')
             runtime.frame=s.active=None
@@ -72,13 +183,84 @@ def check_monitor(browser,files):
         page.wait_for_function("()=>showing===newestResult && !!newestResult && moving()?.readyState>=2")
         check_run('生成')
         assert duration.input_value()=='5.5'
+        assert page.locator('#download').get_attribute('title')=='另存为'
+        page.evaluate("""()=>{window.showSaveFilePicker=async ({suggestedName})=>{
+            window.testName=suggestedName;window.testBytes=0
+            return {createWritable:async()=>new WritableStream({write(b){window.testBytes+=b.length}})}
+        }}""")
+        page.click('#download')
+        page.wait_for_function('n=>window.testBytes===n',arg=(s.IN/files[1]).stat().st_size)
+        assert page.evaluate('window.testName')==job['outputName']
+        page.evaluate('()=>{window.showSaveFilePicker=undefined}')
+        with page.expect_download() as download:
+            page.click('#download')
+        assert download.value.suggested_filename==job['outputName']
+        assert download.value.path().read_bytes()==(s.IN/files[1]).read_bytes()
         assert draft['view']==files[0] and page.locator('.takeTime').inner_text().endswith('01:21')
         page.reload()
         page.wait_for_function('()=>!!live && !!showing && showing===newestResult')
-        page.click('.assetView')
-        page.wait_for_function('()=>showing!==newestResult')
-        page.click('#latestResult')
-        page.wait_for_function('()=>showing===newestResult && !writing && !Object.keys(pending).length')
+        assert page.evaluate('moving().volume===.37')
+        page.locator('.assetView').first.click()
+        page.wait_for_function("()=>showing!==newestResult && moving()?.readyState>=2")
+        assert page.locator('#mediaViewer').is_hidden()
+        page.locator('.takeView[data-show]').first.click()
+        page.wait_for_function("()=>showing===newestResult && moving()?.readyState>=2")
+        assert page.locator('#mediaViewer').is_hidden()
+        assert page.locator('#download').get_attribute('download')==job['outputName']
+        page.click('#binProject')
+        assert page.locator('#projectList').bounding_box()['y']<page.locator('#new').bounding_box()['y']
+        page.click('[data-delete-project="local"]')
+        page.click('#confirmProjectDelete')
+        page.click('#projectTrash')
+        page.click('[data-purge-project="local"]')
+        page.click('#cancelProjectDelete')
+        page.click('[data-purge-project="local"]')
+        current=s.desk.db['current']
+        old=s.desk.db['projects']['local']
+        request=dict(pid=current,target='local',act='purge',expectedName=old['name'],deletedAt=old['deletedAt'],confirm=True)
+        for invalid in ({'confirm':False},{'deletedAt':0},{'target':current},{'expectedName':'other'}):
+            try:s.desk.action('project',{**request,**invalid},'Test')
+            except ValueError:pass
+            else:raise AssertionError('Unsafe project removal')
+        page.click('#confirmProjectDelete')
+        page.wait_for_selector('#new')
+        assert 'local' not in s.desk.db['projects'] and not s.desk.history(True)
+        assert (s.OUT/s.pro.label_file(job)).is_file() and (s.IN/files[0]).is_file()
+        page.reload()
+        page.wait_for_function('()=>!!live && !live.deletedProjects.local && !live.projects.local')
+
+def check_startup_updates(browser):
+    with browser.new_page(locale='en-US',viewport={'width':1366,'height':768}) as page:
+        upstream={
+            'workspace':dict(status='update',release='11111111',latest='11111111',url='https://github.com/mangfufu/tela-workspace'),
+            'engine':dict(status='update',release='v0.5.23',latest='v0.5.23',url='https://github.com/sfumato-ai/tela/releases/tag/v0.5.23'),
+        }
+        page.route('**/api/updates',lambda route:route.fulfill(json=upstream))
+        page.goto(s.URL)
+        notice=page.locator('#startupUpdate')
+        notice.get_by_text('Tela Workspace 11111111').wait_for()
+        page.click('[data-update=skip]')
+        notice.get_by_text('Tela Engine v0.5.23').wait_for()
+        assert 'may still need WebUI support' in notice.inner_text()
+        assert page.locator('[data-update=now]').get_attribute('href').endswith('/v0.5.23')
+        page.click('[data-update=later]')
+        notice.wait_for(state='hidden')
+        page.reload()
+        notice.get_by_text('Tela Engine v0.5.23').wait_for()
+        assert '11111111' not in notice.inner_text()
+        page.click('[data-update=skip]')
+        notice.wait_for(state='hidden')
+        upstream['engine'].update(release='v0.5.24',latest='v0.5.24',
+                                  url='https://github.com/sfumato-ai/tela/releases/tag/v0.5.24')
+        page.reload()
+        notice.get_by_text('Tela Engine v0.5.24').wait_for()
+        page.context.route('https://github.com/**',lambda route:route.fulfill(body='Demo GitHub page'))
+        with page.expect_popup() as popup:
+            page.click('[data-update=now]')
+        popup.value.wait_for_load_state()
+        assert popup.value.url.endswith('/v0.5.24')
+        popup.value.close()
+        notice.wait_for(state='hidden')
 
 def test():
  with tempfile.TemporaryDirectory() as root,patch.object(Desk,'monitor',lambda self:None):
@@ -98,6 +280,7 @@ def test():
         b=pw.chromium.launch(channel='msedge',headless=True,args=['--disable-gpu'])
         for lang in ['en-US','zh-CN']:
             p=b.new_page(locale=lang,viewport={'width':1366,'height':768})
+            p.route('**/api/updates',lambda route:route.fulfill(json={}))
             errors=[]
             p.on('pageerror',lambda e:(errors.append(str(e)),print('ERROR',e)))
             p.set_default_timeout(4500)
@@ -109,7 +292,9 @@ def test():
                 assert set(found)<=set(['本地项目']),found[:20]
             assert p.locator('#studioManage').get_attribute('title')==('Workspace tools' if lang.startswith('en') else '工作台工具')
             p.click('#settings');inspect()
-            assert p.locator('.studioNav button').count()==8
+            assert p.locator('.studioNav button').count()==9
+            assert 'nvfp4a8' in p.locator('#op-dit-quant option').evaluate_all('nodes=>nodes.map(n=>n.value)')
+            assert p.locator('#op-text-quant').input_value()==''
             graph=p.locator('#op-cuda-graph')
             assert graph.locator('option').all_text_contents()==(['Auto','On','Off'] if lang.startswith('en') else ['自动','开启','关闭'])
             assert graph.input_value()=='auto'
@@ -123,7 +308,7 @@ def test():
             def apply_settings():
                 p.click('#opApply')
                 p.wait_for_function("()=>!document.querySelector('#opApply').disabled && !!document.querySelector('#applied').textContent")
-                assert p.locator('dialog').is_visible()
+                assert p.locator('#workspaceDialog').is_visible()
             scroll=p.locator('#opBody').evaluate('el=>{el.scrollTop=el.scrollHeight;return el.scrollTop}')
             apply_settings()
             assert p.locator('#opBody').evaluate('el=>el.scrollTop')==scroll
@@ -153,25 +338,66 @@ def test():
             assert p.locator('.studioNav button').count()==4
             for btn in p.locator('.studioNav button').all():btn.click();inspect()
             p.click('#close')
-            p.click('#studioTools')
-            for btn in p.locator('.studioNav button').all():btn.click();inspect()
-            p.click('[data-page="长视频"]')
-            p.fill('#op-longFrames','45.5')
-            p.click('[data-page="故事板"]')
-            p.click('#opAdd')
-            p.fill('[data-val=frames]','2.5')
-            p.click('[data-page="长视频"]')
-            assert p.input_value('#op-longFrames')=='45.5'
-            p.click('[data-page="故事板"]')
-            assert p.input_value('[data-val=frames]')=='2.5'
+            assert p.evaluate("""()=>['width','height'].every(k=>['Range','Value'].every(s=>document.getElementById(k+s).step==='32'))
+                && snapSize('1280 × 720')==='1280x736' && snapSize('1280x768')==='1280x768'
+                && cfg.sizes.every(x=>snapSize(x)===x)""")
+            p.fill('#heightValue','720')
+            p.locator('#heightValue').press('Enter')
+            p.wait_for_function("()=>d.size.endsWith('x736')")
+            p.locator('#heightRange').press('ArrowRight')
+            p.wait_for_function("()=>d.size.endsWith('x768')")
+            p.select_option('#sizePreset','1024x576')
+            p.wait_for_function("()=>live.project.draft.size==='1024x576' && !writing && !Object.keys(pending).length")
+            run_y=p.locator('#run').bounding_box()['y']
+            p.click('#shotTab')
+            assert p.locator('#shotPanel').is_visible() and p.locator('#genPanel').is_hidden()
+            assert p.locator('#run').bounding_box()['y']==run_y
+            p.fill('#shot-longFrames','45.5')
+            p.fill('#shot-window-frames','141')
+            p.locator('#shot-window-frames').press('Tab')
+            p.wait_for_function("()=>live.project.draft.pro.longFrames==='1092' && live.project.draft.pro['window-frames']==='141'")
             inspect()
-            p.click('#close')
+            p.click('#opAdd')
+            p.fill('[data-val=prompt]','The train pulls away')
+            p.fill('[data-val=frames]','2.5')
+            p.locator('[data-val=frames]').press('Tab')
+            p.wait_for_function("()=>live.project.draft.pro.shots?.[0].frames===60")
+            p.click('#referenceTab')
+            assert p.locator('#referencePanel [data-section="逐项参考"]').is_visible()
+            p.click('#toolsTab')
+            p.fill('#shot-target','1920x1080')
+            p.locator('#shot-target').press('Tab')
+            assert p.input_value('#shot-target')=='1920x1088'
+            p.wait_for_function("()=>live.project.draft.pro.target==='1920x1088'")
+            p.once('dialog',lambda dialog:dialog.accept())
+            p.click('#shotReset')
+            p.wait_for_function("()=>!d.pro.target && !!d.pro.shots")
+            p.click('#shotTab')
+            assert p.input_value('[data-val=frames]')=='2.5'
+            assert p.input_value('[data-val=prompt]')=='The train pulls away'
+            for tab in ['shot','reference','tools']:
+                p.click('#'+tab+'Tab')
+                assert p.locator('#'+tab+'Panel').evaluate('el=>el.scrollWidth<=el.clientWidth')
+                assert not p.locator('dialog[open],.inspector details,.inspector [data-editor]').count()
+                inspect()
+            p.click('#shotTab')
+            p.once('dialog',lambda dialog:dialog.accept())
+            p.click('#shotReset')
+            p.wait_for_function('()=>!Object.keys(live.project.draft.pro).length')
+            p.click('#genTab')
             p.evaluate('f=>openSuper(f)',files[0])
             p.wait_for_function('()=>srPlayer.readyState>=2')
             p.evaluate("()=>document.getElementById('srCompare').click()")
             p.select_option('#wipeSelect',files[1])
             p.wait_for_function('()=>wipeVideo.readyState>=2')
             inspect()
+            assert p.locator('#wipeVolume').is_visible()
+            p.locator('#wipeVolume').fill('42')
+            assert p.evaluate("srPlayer.volume===.42&&wipeVideo.muted")
+            p.click('#wipeMute')
+            assert p.evaluate('srPlayer.muted')
+            p.click('#wipeMute')
+            assert p.evaluate('!srPlayer.muted&&srPlayer.volume===.42')
             area=p.locator('#wipeArea').bounding_box()
             assert abs(area['width']/area['height']-9/16)<.01,area
             p.mouse.move(area['x']+.5*area['width'],area['y']+50);p.mouse.down()
@@ -192,14 +418,20 @@ def test():
             p.click('#srResult');p.wait_for_function('()=>srPlayer.readyState>=2')
             p.click('#srCompare')
             p.wait_for_function('()=>!wipePanel.hidden && wipeVideo.readyState>=2 && srActive===srSource && wipeFile===srOutput')
-            p.click('#srBack')
+            assert p.locator('.brand + .sep + #srOpen').count()==1
+            assert p.locator('#srOpen').inner_text()==('Back' if lang=='en-US' else '返回')
+            p.click('#srOpen')
+            assert p.locator('#srOpen').inner_text()==('Upscale' if lang=='en-US' else '超分高清')
             assert p.evaluate("wipeVideo.paused && !wipeVideo.hasAttribute('src')")
             assert not errors,errors
             p.close()
         fileset=s.scan()
         for f in fileset.values():
             if not f['installed']:f.update(installed=True,path=f['name'])
+        fileset['userdemo']=dict(id='userdemo',installed=True,kind='dit',mode='ref',code='NVFP4',title='Demo-H3-Ref2VA',
+                                  name='Demo-H3-Ref2VA-nvfp4.safetensors',gb=12.83)
         with patch.object(s,'scan',lambda:fileset):
+            check_startup_updates(b)
             check_monitor(b,files)
         b.close()
     srv.shutdown();srv.server_close()

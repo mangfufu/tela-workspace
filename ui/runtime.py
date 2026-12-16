@@ -1,9 +1,12 @@
 """Local Tela process bridge. Keep binary preview packets out of job logs."""
 import subprocess,os,re,base64,io,time,atexit,secrets,json,urllib.request,urllib.error,shutil,socket
 from pathlib import Path
+from collections import deque
+from hashlib import blake2s
 worker=None
 signature=None
 frame=None
+recent_frames=deque(maxlen=16)
 def stop():
     global worker,signature
     if worker and worker.poll() is None:
@@ -17,6 +20,56 @@ def capture(pipe,log,key):
     global frame
     from PIL import Image
     pending=b'';chunks=[];w=h=0;seq=0
+    recent_frames.clear()
+    seen=deque(maxlen=128)
+    def publish(rgb,width,height):
+        nonlocal seq
+        global frame
+        digest=blake2s(rgb,digest_size=16).digest()
+        if digest in seen:return
+        seen.append(digest)
+        buf=io.BytesIO()
+        Image.frombytes('RGB',(width,height),rgb).save(buf,'JPEG',quality=95)
+        seq+=1
+        packet=(key,seq,buf.getvalue())
+        if len(packet[2])<=262144:recent_frames.append(packet)
+        frame=packet
+    # Redirected Windows consoles can emit RGB half-block rows instead of Kitty packets.
+    cell=re.compile(rb'\x1b\[38;2;(\d{1,3};\d{1,3};\d{1,3})m\x1b\[48;2;(\d{1,3};\d{1,3};\d{1,3})m\xe2\x96\x80')
+    cursor=re.compile(rb'\x1b\[(\d+)A')
+    height=12;labels=[]
+    line=b'';rows=[];previous=None;kitty=False
+    def write_text(data,final=False):
+        nonlocal line,rows,previous,height
+        lines=(line+data).split(b'\n')
+        line=b'' if final else lines.pop()
+        if len(line)>131072:
+            log.write(line);line=b'';rows=[]
+        for index,raw in enumerate(lines):
+            pixels=cell.findall(raw)
+            if pixels:
+                start=cursor.search(raw)
+                if start or (rows and len(rows[0])!=len(pixels)):
+                    rows=[];labels.clear()
+                    if start:height=int(start[1][:4])
+                labels.append(raw[-340:])
+                rows.append(pixels)
+                raw=cell.sub(b'',raw)
+                if len(rows)>512:rows=[];labels.clear();continue
+                # Each cell encodes the upper and lower pixel of the preview.
+                if not kitty and len(rows)==height and len(pixels)<=2048:
+                    # Ignore the dark checkerboard shown before the first sampling result.
+                    checker=len({v for row in rows for pair in row for v in pair})<=2 and len(pixels)>=16
+                    if not checker and rows!=previous and any(b'step ' in x or b'decode ' in x for x in labels):
+                        try:
+                            rgb=bytes(int(v) for row in rows for half in zip(*row) for color in half for v in color.split(b';'))
+                            publish(rgb,len(pixels),2*height)
+                            previous=rows
+                        except (ValueError,OSError):pass
+                    rows=[];labels.clear()
+            elif rows:rows=[];labels.clear()
+            log.write(raw if final and index==len(lines)-1 else raw+b'\n')
+        log.flush()
     while True:
         block=pipe.read1(65536)
         if not block:break
@@ -24,9 +77,9 @@ def capture(pipe,log,key):
         while pending:
             i=pending.find(b'\x1b_G')
             if i<0:
-                if len(pending)>2:log.write(pending[:-2]);log.flush();pending=pending[-2:]
+                if len(pending)>2:write_text(pending[:-2]);pending=pending[-2:]
                 break
-            log.write(pending[:i]);pending=pending[i:]
+            write_text(pending[:i]);pending=pending[i:]
             end=pending.find(b'\x1b\\')
             if end<0:
                 if len(pending)>65536:pending=b'';chunks=[]
@@ -42,12 +95,11 @@ def capture(pipe,log,key):
                 if meta.get(b'm')!=b'1' and 0<w*h<=2048**2:
                     pixels=base64.b64decode(b''.join(chunks),validate=True)
                     if len(pixels)==3*w*h:
-                        buf=io.BytesIO()
-                        Image.frombytes('RGB',(w,h),pixels).save(buf,'JPEG',quality=88)
-                        seq+=1;frame=(key,seq,buf.getvalue())
+                        kitty=True
+                        publish(pixels,w,h)
                     chunks=[]
             except (ValueError,KeyError,OSError):chunks=[]
-    log.write(pending);log.flush()
+    write_text(pending,True)
 
 def env_for(s,j):
     opt=j['params'].get('engine',{})

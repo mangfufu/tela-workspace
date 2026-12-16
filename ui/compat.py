@@ -1,0 +1,64 @@
+"""Detect optional features from the installed Tela binary, independent of version strings."""
+import re, subprocess
+
+# Tela accepts some core flags (e.g. --video-vae and --spark) that aren't listed
+# in help. Only negotiate optional switches that are advertised by the CLI.
+OPTIONAL=frozenset('metadata preview preview-scale cuda-graph swiglu-quant spark-reblock-reuse gpu-limit ram-budget crf pix-fmt ref-cache qkv-chunk preload-codecs refiner-residency spill-dir'.split())
+QUANTS={'dit-quant':'dit','text-quant':'text','attn':'attn','attn-dense':'attn-dense',
+        'attn-sparse':'attn-sparse','vae-video-enc':'vae-video-enc','vae-video-dec':'vae-video-dec'}
+
+def parse_help(text):
+    if not re.search(r'\btela(?:\.exe)?\s+render\b',text,re.I) or '--frames' not in text:
+        return None
+    flags=set(re.findall(r'--([a-z][a-z0-9-]*)',text))
+    quant={k:v.split('|') for k,v in re.findall(
+        r'(?:^|\s)(dit|text|attn(?:-dense|-sparse)?|vae-video-(?:enc|dec))=([a-z0-9:]+(?:\|[a-z0-9:]+)*)',text)}
+    return dict(flags=flags,quant=quant,serve=bool(re.search(r'\btela(?:\.exe)?\s+serve\b',text,re.I)))
+
+def probe(exe):
+    try:
+        result=subprocess.run([str(exe),'--help'],cwd=exe.parent.parent,stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,timeout=8,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        return parse_help(result.stdout.decode('utf8','replace'))
+    except (OSError,subprocess.TimeoutExpired):
+        return None
+
+def supports(s,key):
+    caps=getattr(s,'CAPS',None)
+    if caps is None:
+        # On a failed probe avoid adding metadata for unknown older builds.
+        return key!='metadata' or bool(re.search(r'\b0\.5\.22\b',getattr(s,'VERSION','')))
+    if key in ('step-cache','step-cache-thresh','spark'):
+        # These switches are documented in 0.5.22 but omitted from the short help.
+        return key in caps['flags'] or bool(re.search(r'\b0\.5\.22\b',getattr(s,'VERSION','')))
+    if key in ('resident','port'):return caps['serve']
+    if key=='preview-scale' and 'preview' not in caps['flags']:return False
+    if key in OPTIONAL:return key in caps['flags']
+    if key in QUANTS:return 'quant' in caps['flags'] and (not caps['quant'] or QUANTS[key] in caps['quant'])
+    return True
+
+def options(s,key,choices):
+    if not supports(s,key):return []
+    caps=getattr(s,'CAPS',None)
+    known=caps['quant'].get(QUANTS.get(key)) if caps else None
+    return [v for v in choices if not known or v in known]
+
+def settings_groups(s,groups):
+    result={}
+    for name,rows in groups.items():
+        result[name]=[]
+        for key,title,kind,hint in rows:
+            if not supports(s,key):continue
+            if key in QUANTS:
+                choices=options(s,key,kind.split('|'))
+                if not choices:continue
+                # The UI distinguishes an enum from a text field using "|".
+                if len(choices)==1:choices.insert(0,'')
+                kind='|'.join(choices)
+            result[name].append((key,title,kind,hint))
+    return result
+
+def quant_arg(s,args,part,value):
+    if not value:return
+    key={'text':'text-quant','dit':'dit-quant'}.get(part,part)
+    if options(s,key,[value]):args.extend(['--quant',part+'='+value])

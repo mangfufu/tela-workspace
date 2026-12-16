@@ -20,7 +20,7 @@ FIELDS=[
     field('color','色彩校正','lab','模型',SEED,values={'lab':'LAB','wavelet':'Wavelet','adain':'AdaIN','off':'关闭'}),
     field('noise','初始噪声',1,'模型',SEED,min=0,max=2,step=.01,slider=True),
     field('seed','种子',-1,'模型',min=-1,max=4294967295,step=1,hint='-1 随机，输入非负整数固定种子'),
-    field('budget','显存预算','8gb','性能',memory=True),
+    field('budget','显存预算','auto','性能',memory=True),
     field('batch','每批帧数',17,'性能',SEED,min=1,step=4,automatic=True,hint='自动或 1、5、9、13、17…'),
     field('overlap','时间重叠',2,'性能',SEED,min=0,step=1,hint='单位为潜空间帧，需小于每批的潜空间帧数'),
     field('tile','VAE 分块',0,'性能',SEED,min=64,step=16,automatic=True,unit='px',hint='自动或至少 64 像素，16 的倍数'),

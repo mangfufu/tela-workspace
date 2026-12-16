@@ -21,7 +21,11 @@ The interface follows your browser language. Chinese locales use Simplified Chin
 
 In **Settings → Paths**, choose the model folder containing `diffusion_models`, `text_encoders`, `vae` and `loras`. An existing ComfyUI model folder works without running ComfyUI. By default the workspace scans `models/` or the folder set in `TELA_UI_MODELS`.
 
-Open **Models** to check installed files and find download links. A video job needs a matching checkpoint, text encoder, video VAE and audio VAE. Some presets also need a LoRA. Use Ref2VA for references or dubbing, and FL2VA for text, keyframes or extension. Keep the original model filenames so the catalog can identify them.
+Check **Models → Local models** and click **Rescan** after adding files. **Recommended** provides download links. A video job needs a checkpoint, text encoder, video VAE and audio VAE. Some presets also need a LoRA.
+
+Place H3 checkpoints in `diffusion_models`. Choose Ref2VA for references or dubbing and FL2VA for text, keyframes or extension. Include `Ref2VA` or `FL2VA` in custom filenames or subfolders. Check the mode yourself if only the H3 architecture is detected. Start with automatic quantization under **Settings → Precision**. NVFP4 video checkpoints require a compatible Blackwell GPU.
+
+The workspace checks Tela's options on startup and skips unsupported optional flags such as `--metadata`. Restart the workspace after changing engine versions.
 
 <details>
 <summary>Performance and memory settings</summary>
@@ -30,13 +34,32 @@ Open **Models** to check installed files and find download links. A video job ne
 
 </details>
 
+## Updates
+
+At startup, the workspace checks GitHub for WebUI and Tela Engine updates. **Update now** opens the workspace download or the engine release page. **Remind me later** shows the notice again on the next launch. **Skip this version** hides it until a newer version appears. You can still check either project in **Settings → Updates**.
+
+The engine and the WebUI release independently. Some new engine features may need a later WebUI release. Older engines continue to use the options they support.
+
+<details>
+<summary>Startup update notice</summary>
+
+![Engine update notice in the sample workspace](docs/images/updates-en.png)
+
+</details>
+
 ## Make a clip
 
 1. Open a project from the left panel. Drag in a folder or individual files. Click a thumbnail to preview it, then use **+** to add a reference.
 2. Choose a mode under the viewer, enter a prompt and select an installed preset. Set the resolution and memory budget. Enter the duration in seconds. The panel shows the corresponding frame count at 24 fps.
-3. Choose a fixed, increasing, decreasing or random seed. Use the terminal icon to check the command. Turn on **Live preview** to see sampling frames.
+3. Choose a fixed, increasing, decreasing or random seed. Use the terminal icon to check the command. Choose a LoRA under **Parameters**. The next selector lists the remaining compatible weights. Edit the storyboard, reference settings and other tools in the right panel.
 4. Click **Generate** or press **Ctrl+Enter**. While a render is running, the button reads **Add to queue**.
-5. The viewer switches to the finished clip automatically. Click **Latest result** to return to it. **History** at the bottom left shows render times and lets you reuse settings. Clearing an entry leaves the file on disk unless you explicitly choose to recycle it.
+5. Click an asset or a finished clip in **History** to view it in the main monitor. While generating, those clicks open an overlay with browser media controls. Click outside or press Esc to close it.
+
+Click the magnifier to enter **Inspect mode**. Scroll to zoom at the pointer, drag to pan, and double-click or click the zoom percentage to reset. These controls work during playback and in full screen. **Save as** saves a copy using the browser’s download settings if a file picker is unavailable.
+
+Open **Deleted** below the project list to restore or permanently delete a project. Permanent deletion removes the project, its draft and its history from the workspace. Media, output files and render logs stay on disk.
+
+Live preview opens automatically when the engine sends sampling frames. Video generation uses a lightweight preview by default. Explicitly disabling the preview in engine settings suppresses the stream.
 
 ## Compare an upscale
 

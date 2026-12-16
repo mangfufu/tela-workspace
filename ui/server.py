@@ -1,11 +1,11 @@
 """Single-user local Tela UI, Python 3.10+, no pip dependencies."""
-import struct, ctypes, upscale, production as pro, runtime
+import struct, ctypes, upscale, production as pro, runtime, compat, updates
 import hashlib, json, math, mimetypes, os, re, secrets, shutil, socket, subprocess
 import sys, tempfile, threading, time, traceback, urllib.parse, webbrowser
 from datetime import datetime
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from catalog import ENGINE, MODELS, ROOTS, PLANS, scan, reference_plan
+from catalog import ENGINE, MODELS, ROOTS, PLANS, scan, reference_plan, installed_defaults
 
 HERE=Path(__file__).resolve().parent
 HOME=HERE.parent
@@ -19,7 +19,8 @@ URL=f'http://127.0.0.1:{PORT}'
 TOKEN=secrets.token_hex(24)
 desk=None
 VERSION=GPU=''
-SIZES=['1024x576','1280x768','1344x768','1536x864','1152x480','768x768','576x1024']
+CAPS=None
+SIZES=['1024x576','1280x704','1280x736','1280x768','1344x768','1536x864','1152x480','768x768','576x1024']
 SIZE_STEP=32
 SAMPLERS=['piflow','euler','lcm','res_multistep','res_2s','er_sde','euler_ancestral','dpmpp_2m','dpmpp_2m_sde','dpmpp_3m_sde']
 KNOTS={'pikaref':(6,'1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0'),
@@ -157,25 +158,25 @@ def build(p,job,files,destination=None):
     te=pick('text','text')
     vae=pick('video','video')['path']
     av=pick('audio','audio')['path']
-    check(dit['mode']==('ref' if mode in ('ref','dub') else 'fl') or tool in ('image','ideogram','still'),'主模型与生成模式不匹配')
+    family='ref' if mode in ('ref','dub') else 'fl'
+    check(dit['mode'] in ('',family) or tool in ('image','ideogram','still'),'主模型与生成模式不匹配')
     check(isinstance(p.get('prompt'),str) and 0<len(p['prompt'].strip())<=32000,'请输入提示词')
     steps=number(p['steps'],1,100,'步数',True)
     args=[str(EXE),'render','--checkpoint',dit['path'],'--text-encoder',te['path'],
-          '--quant','text='+dict(awq='nvfp4',te4='w4a8',te8='int8')[p['text']],
           '--video-vae',vae,'--video-vae-decode',vae,'--audio-vae',av,
           '--size',resolution(p['size']),'--frames',number(p['frames'],2,651,'帧数',True),
           '--seed',number(p['seed'],-1,4294967295,'种子',True),'--steps',steps,
           '--sampler',option(p['sampler'],SAMPLERS,'采样器'),'--cfg',number(p['cfg'],0,20,'CFG'),
           '--shift',option(p['shift'],['6/3','12/3','3/3'],'Shift'),
           '--vram-budget',option(p['vram'],['auto','6gb','8gb','10gb','12gb','13gb','14gb','16gb'],'显存'),
-          '--spark','on' if p.get('spark') else 'off','--audio','forced' if mode=='ref' and p.get('forceAudio') else 'generate' if p.get('sound') else 'none',
-          '--preview','off']
+          '--audio','forced' if mode=='ref' and p.get('forceAudio') else 'generate' if p.get('sound') else 'none']
+    if compat.supports(sys.modules[__name__],'spark'):args+=['--spark','on' if p.get('spark') else 'off']
     if p.get('lora'):
         l=pick('lora','lora')
-        check(not l['mode'] or l['mode']==dit['mode'],'LoRA 不匹配')
+        check(not l['mode'] or l['mode']==family,'LoRA 不匹配')
         check(not (p['lora']=='flowfl' and mode!='text'),'AnyFlow T2VA 仅用于文生视频')
         lora_mode=option(p.get('loraMode','branch'),('branch','fold'),'LoRA 加载方式')
-        check(lora_mode!='fold' or 'int8' in dit['name'].lower(),'Fold 仅对 INT8 主模型开放')
+        check(lora_mode!='fold' or (dit.get('quant')=='int8' or 'int8' in dit['name'].lower()),'Fold 仅对 INT8 主模型开放')
         args+=['--lora',l['path']+':'+number(p['strength'],-2,2,'LoRA 强度')+':'+lora_mode]
         k=KNOTS.get(p['lora'])
         if k and p.get('schedule') and int(steps)==k[0]: args+=['--knots',k[1]]
@@ -243,8 +244,8 @@ def run(j,args):
                 dst=folder/pro.label_file(j)
                 check(Path(args[-1])==dst and dst.parent==folder and not dst.exists(),'输出目标已存在或路径不匹配')
                 runtime.frame=None
-                service=runtime.use_service(j)
                 preview='--preview' in args and args[args.index('--preview')+1]!='off'
+                service=not preview and runtime.use_service(j) and compat.supports(sys.modules[__name__],'resident')
                 if not service:
                     runtime.stop()
                     # Resolve upscaler modifiers relative to the model library, even on a different drive.
@@ -309,7 +310,7 @@ def state():
             for mode,title in UPSCALERS.items()}
     # Preserve details for historical probes without exposing unsupported weights.
     models['seedvr2-7b-tiny']=dict(name='SeedVR2 7B INT8 TinyVAE 测试',family=upscale.SEED,installed=False)
-    return dict(studio=pro.settings(sys.modules[__name__]),upscalers=models,upscaleFields=upscale.FIELDS,ramGiB=ram,files=files,defaultRef=reference_plan(files),plans=PLANS,sizes=SIZES,sizeStep=SIZE_STEP,samplers=SAMPLERS,version=VERSION,gpu=GPU,
+    return dict(studio=pro.settings(sys.modules[__name__]),upscalers=models,upscaleFields=upscale.FIELDS,ramGiB=ram,files=files,installedDefaults=installed_defaults(files),defaultRef=reference_plan(files),plans=PLANS,sizes=SIZES,sizeStep=SIZE_STEP,samplers=SAMPLERS,version=VERSION,gpu=GPU,
                 folders={k:str(MODELS/v) for k,v in ROOTS.items()},outputs=str(output_dir()),defaultOutputs=str(OUT))
 def open_folder(key):
     if key=='outputs':folder=output_dir()
@@ -374,8 +375,17 @@ class Handler(BaseHTTPRequestHandler):
         if not post:
             if path=='/api/preview':
                 frame=runtime.frame
-                if frame:return self.send(frame[2],'image/jpeg')
+                if frame:
+                    query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                    requested=query.get('frame',[''])[0]
+                    if requested.isdigit() and len(requested)<=9:
+                        for packet in runtime.recent_frames.copy():
+                            if packet[0]==frame[0] and packet[1]==int(requested):
+                                frame=packet
+                                break
+                    return self.send(frame[2],'image/jpeg')
                 return self.send(b'','image/jpeg',204)
+            if path=='/api/updates':return self.send(updates.check(HOME,VERSION))
             if path=='/api/doctor':
                 result=subprocess.run([str(EXE),'doctor','--json','--models',str(MODELS)],capture_output=True,timeout=65,creationflags=subprocess.CREATE_NO_WINDOW)
                 return self.send(json.loads(result.stdout))
@@ -453,6 +463,7 @@ if __name__=='__main__':
         sys.exit('Tela missing. Extract the Windows release here (bin/tela.exe) or set TELA_HOME. See README.md.')
     for folder in [OUT,IN,JOBS]:folder.mkdir(exist_ok=True,parents=True)
     VERSION=subprocess.check_output([EXE,'--version'],cwd=ENGINE,text=True,stderr=subprocess.STDOUT).split(' (')[0].strip()
+    CAPS=compat.probe(EXE)
     try:GPU=subprocess.check_output(['nvidia-smi','--query-gpu=name','--format=csv,noheader'],text=True,timeout=6).splitlines()[0].replace('NVIDIA GeForce ','')
     except Exception:GPU='本机 GPU'
     try:server=LocalServer(('127.0.0.1',PORT),Handler)

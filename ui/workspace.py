@@ -4,11 +4,13 @@ import copy,json,time,os,re,subprocess,secrets,threading
 from pathlib import Path
 from datetime import datetime
 def blank(name):
-    from catalog import scan, reference_plan
+    from catalog import scan, reference_plan, installed_defaults
     project=dict(name=name,media=[],rev=0,draft=dict(pro={},mode='ref',dit='sing',lora='pikaref',text='awq',video='v8',audio='a32',
-        size='1024x576',frames=124,steps=6,strength=1,cfg=1,shift='6/3',sampler='lcm',seed=-1,vram='12gb',sound=True,
+        size='1024x576',frames=124,steps=6,strength=1,cfg=1,shift='6/3',sampler='lcm',seed=-1,vram='auto',sound=True,
         schedule=True,spark=True,loraMode='branch',forceAudio=False,prompt='',first='',last='',refs=[],source='',upscaleSource='',upscaleModel='relayvsr',**sr.DEFAULTS,anchor=39,keepAudio=True,view='',label=''))
-    if reference_plan(scan())=='v2turbo':
+    files=scan()
+    project['draft'].update(installed_defaults(files))
+    if reference_plan(files)=='v2turbo':
         project['draft'].update(dit='sing2',lora='pikaturbo',steps=4,shift='12/3',sampler='euler',schedule=False)
     return project
 labels=dict(mode='模式',dit='主模型',lora='LoRA',size='分辨率',frames='帧数',steps='步数',sampler='采样器',seed='种子',
@@ -99,7 +101,8 @@ class Desk:
             hidden={k:set(v) for k,v in self.db.get('clearedHistory',{}).items()}
             records=[]
             for job in self.s.history():
-                if self.db['projects'].get(job.get('pid','local'),{}).get('deletedAt'):continue
+                owner=self.db['projects'].get(job.get('pid','local'))
+                if owner is None or owner.get('deletedAt'):continue
                 if job['id'] in hidden.get(job.get('pid','local'),()):
                     if not include_cleared:continue
                     job['cleared']=True
@@ -120,8 +123,13 @@ class Desk:
                 if stage not in ('导出','解码'):stage=pro.progress(log,a['start']) or stage
                 pct=re.findall(r'serve (\d+)%',log)
                 if pct:stage='常驻渲染 '+pct[-1]+'%'
-                running=dict(preview=runtime.frame[1] if runtime.frame else 0,id=a['id'],start=a['start'],stage=stage,log=log,who=a['who'],label=a['label'],pid=a['pid'])
+                packet=runtime.frame
+                seq=packet[1] if packet and packet[0]==a['id'] else 0
+                argv=a.get('argv',[])
+                enabled='--preview' in argv and argv[argv.index('--preview')+1]!='off'
+                running=dict(preview=seq,previewEnabled=enabled,id=a['id'],start=a['start'],stage=stage,log=log,who=a['who'],label=a['label'],pid=a['pid'])
             return copy.deepcopy(dict(engine=self.db.get("engine",{}),resident=bool(runtime.worker and runtime.worker.poll() is None),project=self.project,pid=pid,projects={k:v['name'] for k,v in self.db['projects'].items() if not v.get('deletedAt')},
+                deletedTimes={k:v['deletedAt'] for k,v in self.db['projects'].items() if v.get('deletedAt')},
                 archived=[k for k,v in self.db["projects"].items() if v.get("archived")],deletedProjects={k:v['name'] for k,v in self.db['projects'].items() if v.get('deletedAt')},
                 events=[e for e in self.db['events'] if e['pid']==pid][:50],paused=self.db['paused'],
                 running=running,queue=[{k:j[k] for k in ('id','who','label','pid')} for j in self.queue],
@@ -245,6 +253,25 @@ class Desk:
         target=p.get('target',current if op=='rename' else None)
         s.check(isinstance(target,str) and target in projects,'项目不存在')
         project=projects[target]
+        if op in ('delete','purge'):
+            s.check(p.get('pid')==current,'请指定当前项目')
+            s.check(not any(j.get('pid','local')==target for j in self.queue+([s.active] if s.active else [])),
+                    '项目还有排队或运行中的任务，请先完成或取消任务')
+        if op=='purge':
+            s.check(p.get('confirm') is True and target!=current and project.get('deletedAt')
+                    and p.get('deletedAt')==project['deletedAt'] and p.get('expectedName')==project['name'],
+                    '请重新确认要彻底删除的项目')
+            # Only remove workspace data. Media and render logs can still be referenced elsewhere.
+            previous=copy.deepcopy(self.db)
+            del projects[target]
+            self.db.get('clearedHistory',{}).pop(target,None)
+            self.db['events']=[event for event in self.db['events'] if event.get('pid')!=target]
+            try:self.record(who,'彻底删除项目')
+            except OSError:
+                self.db=previous
+                raise
+            self.changes.pop(target,None)
+            return
         if op=='restore':
             s.check(project.get('deletedAt'),'项目已恢复')
             del project['deletedAt']
@@ -259,9 +286,6 @@ class Desk:
             project['name']=name
             self.record(who,'项目更名',name,target)
         elif op=='delete':
-            s.check(p.get('pid')==current,'请指定当前项目')
-            s.check(not any(j.get('pid','local')==target for j in self.queue+([s.active] if s.active else [])),
-                    '项目还有排队或运行中的任务，请先完成或取消任务')
             if target==current:
                 next_id=next((k for k,v in projects.items() if k!=target and not v.get('deletedAt')),None)
                 if next_id is None:

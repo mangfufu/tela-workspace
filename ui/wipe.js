@@ -45,7 +45,7 @@ function playWipe(){
 }
 function wipeControls(){
  $('#wipePlay').innerHTML=icon(srPlayer.paused?'play':'pause')
- $('#wipeMute').innerHTML=icon(srPlayer.muted?'silent':'audio')
+ syncVolumeControls()
 }
 function closeWipe(){
  $('#compareFiles').hidden=true
@@ -115,7 +115,6 @@ srPlayer.addEventListener('pause',()=>{wipeVideo.pause();syncWipe(true)})
 for(const ev of ['play','pause','volumechange'])srPlayer.addEventListener(ev,wipeControls)
 $('#wipeFull').innerHTML=icon('expand')
 $('#wipeFull').onclick=()=>document.fullscreenElement?document.exitFullscreen():wipeStage.requestFullscreen()
-$('#wipeMute').onclick=()=>{srPlayer.muted=!srPlayer.muted}
 $('#wipePlay').onclick=()=>{
  if(!srPlayer.paused)return srPlayer.pause()
  if(srPlayer.currentTime>=wipeLength())srPlayer.currentTime=0

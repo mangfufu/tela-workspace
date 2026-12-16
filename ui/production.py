@@ -1,12 +1,13 @@
 """Structured Tela 0.5.22 controls. No user-provided command strings."""
 from pathlib import Path
+import compat
 import re, json, os, math, subprocess, copy, time, secrets, threading, shutil
 from datetime import datetime
 
 # group => key, caption, editor / allowed values, hint
 GROUPS={
  '性能与显存':[
- ('vram','显存预算','budget','沿用右栏，如 12gb 或 11520mb'),
+ ('vram','显存预算','budget','留空沿用参数，默认自动'),
  ('ram-budget','内存预算','budget','auto / 32gb'),('gpu-limit','GPU 上限 %','10:100:1','100'),
  ('device','GPU 编号','0:31:1','0'),('cuda-graph','CUDA Graph','auto|on|off','auto'),
  ('swiglu-quant','SwiGLU 量化','on|off','引擎默认'),('spark-reblock-reuse','Spark 块复用','on|off','引擎默认'),
@@ -14,10 +15,12 @@ GROUPS={
  ('ref-cache','参考缓存','off|auto|dna','off'),('qkv-chunk','QKV 分块','chunk','auto / off / 正整数'),
  ('preload-codecs','预载编解码器','on|off','引擎默认'),('refiner-residency','精修模型驻留','auto|host','auto')],
  '精度与预览':[
+ ('dit-quant','主模型量化','int8|w4a8|w4a4|nvfp4|nvfp4a8|bf16','自动'),
+ ('text-quant','文本编码器量化','int8|int4|w4a8|w4a16|nvfp4|nvfp4a8|bf16','自动'),
  ('decoder','解码 VAE','@video','沿用视频 VAE'),('vae-video-dec','解码精度','int8|fp16|int8:bf16|int4','引擎默认'),
  ('vae-video-enc','编码精度','int8|fp16','引擎默认'),('attn','注意力精度','fp4|fp8|int8','引擎默认'),
  ('attn-dense','稠密注意力','f16|fp4|fp8|int8','引擎默认'),('attn-sparse','稀疏注意力','fp4|fp8|int8','引擎默认'),
- ('preview','采样画面','off|linear|on|vae','关闭'),('preview-scale','预览缩放','0.5:4:0.1','1')],
+ ('preview','采样画面','off|linear|on|vae','自动'),('preview-scale','预览缩放','0.5:4:0.1','1')],
  '路径与输出':[
  ('models','模型根目录','folder','models/'),('cache','缓存目录','folder','引擎默认'),
  ('spill-dir','临时文件目录','folder','引擎默认'),('offline','离线模式','on|off','引擎默认'),
@@ -92,7 +95,7 @@ def inventory(s):
     found={k:{} for k in ('control','dial','latent','extra','refmod')}
     for k,folder,pattern in [('control','model_patches','h3.*control'),('dial','dials','.'),('dial','loras/dials','.'),
         ('latent','diffusion_models','latent.*upscal'),('latent','upscale_models','latent.*upscal'),
-        ('extra','diffusion_models','viggle|ideogram|h3.image'),('refmod','refmods','.')]:
+        ('extra','diffusion_models','viggle|ideogram|h3[-_ ]?image'),('refmod','refmods','.')]:
         root=s.MODELS/folder
         for f in root.rglob('*.safetensors'):
             if f.is_file() and f.resolve().is_relative_to(root.resolve()) and re.search(pattern,f.name,re.I):
@@ -103,7 +106,9 @@ def inventory(s):
                 found['refmod'][job['id']+'.safetensors']=str(s.job_dir(job)/label_file(job))
     return found
 def settings(s):
-    return dict(groups=GROUPS,globalGroups=GLOBAL,weights=inventory(s),root=str(s.MODELS))
+    return dict(groups=compat.settings_groups(s,GROUPS),globalGroups=GLOBAL,weights=inventory(s),root=str(s.MODELS),
+                previewSupported=compat.supports(s,'preview'),sparkSupported=compat.supports(s,'spark'),residentSupported=compat.supports(s,'resident'),
+                detected=bool(getattr(s,'CAPS',None)))
 def extension(p):
     return {'still':'.png','image':'.png','ideogram':'.png','seed':'.png','relay':'.png','refmod':'.safetensors','wav':'.wav'}.get(p.get('pro',{}).get('tool'),'.mp4')
 def target(p,key):
@@ -122,7 +127,8 @@ def output_name(p,key,project):
 
 
 def decorate(s,p,key,files,args,dst):
-    x=validate(p.get('pro',{}));e=validate(p.get('engine',{}),True)
+    x=validate(p.get('pro',{}))
+    e={k:v for k,v in validate(p.get('engine',{}),True).items() if compat.supports(s,k)}
     tool=x.get('tool','');mode=p['mode']
     def put(flag,v):
         flag='--'+flag
@@ -156,7 +162,7 @@ def decorate(s,p,key,files,args,dst):
         return finish()
     if tool in ('image','ideogram','remake'):
         w=weight('checkpoint')
-        need(re.search(dict(image='h3.image',ideogram='ideogram',remake='viggle')[tool],Path(w).name,re.I),'专用底模与任务不匹配')
+        need(re.search(dict(image='h3[-_ ]?image',ideogram='ideogram',remake='viggle')[tool],Path(w).name,re.I),'专用底模与任务不匹配')
         if tool=='ideogram':
             args=[str(s.EXE),'render','--checkpoint',w,'--size',p['size'],'--seed',str(p['seed']),'--steps',str(p['steps']),'--sampler',p['sampler'],'--cfg',str(p['cfg'])]
             for r in p['refs']:args+=['--ref',media(s,r['file'],'image')]
@@ -176,14 +182,26 @@ def decorate(s,p,key,files,args,dst):
     if x.get('shift') and '--knots' in args and not x.get('knots'):
         i=args.index('--knots');del args[i:i+2]
     if e.get('vram'):put('vram-budget',e['vram'])
-    for k in ('ram-budget','gpu-limit','device','cuda-graph','swiglu-quant','spark-reblock-reuse','step-cache','step-cache-thresh','ref-cache','qkv-chunk','preload-codecs','refiner-residency','preview','preview-scale','spill-dir','crf','pix-fmt'):
+    if compat.supports(s,'preview') and tool not in ('ideogram','image','still','wav'):
+        preview=e.get('preview','linear')
+        put('preview',preview)
+        if preview!='off' and 'preview-scale' in e and compat.supports(s,'preview-scale'):put('preview-scale',e['preview-scale'])
+    for k in ('ram-budget','gpu-limit','device','cuda-graph','swiglu-quant','spark-reblock-reuse','step-cache','step-cache-thresh','ref-cache','qkv-chunk','preload-codecs','refiner-residency','spill-dir','crf','pix-fmt'):
         if k in e:put(k,e[k])
     if e.get('offline')=='on':args.append('--offline')
     if e.get('decoder') and tool!='ideogram':put('video-vae-decode',model(e['decoder'],'video'))
-    if e.get('vae-video-dec')=='fp16':
-        need(e.get('decoder',p['video'])=='v16','FP16 解码需要选择 FP16 视频 VAE')
+    if e.get('vae-video-dec')=='fp16' and compat.options(s,'vae-video-dec',['fp16']):
+        decoder=files.get(e.get('decoder',p['video']),{})
+        need(decoder.get('id')=='v16' or decoder.get('quant')=='fp16','FP16 解码需要选择 FP16 视频 VAE')
+    if tool!='ideogram':
+        te=files[p['text']]
+        text_default=te.get('quant') or {'awq':'nvfp4','te4':'w4a8','te8':'int8'}.get(p['text'],'')
+        if text_default not in FIELDS['text-quant'][2].split('|'):text_default=''
+        text=e.get('text-quant')
+        compat.quant_arg(s,args,'text',text if text and compat.options(s,'text-quant',[text]) else text_default)
+        if e.get('dit-quant'):compat.quant_arg(s,args,'dit',e['dit-quant'])
     for k in ('vae-video-enc','vae-video-dec','attn','attn-dense','attn-sparse'):
-        if k in e:args+=['--quant',k+'='+e[k]]
+        if k in e:compat.quant_arg(s,args,k,e[k])
     if x.get('negative'):
         need(float(p['cfg'])>1,'负面提示词需要 CFG 大于 1')
         put('prompt-neg','@'+str(s.JOBS/(key+'.neg.txt')))
@@ -205,7 +223,10 @@ def decorate(s,p,key,files,args,dst):
             i=args.index('--lora');del args[i:i+2]
         for r in x['extraLoras']:
             path=model(r['id'],'lora')
-            need(not files[r['id']].get('mode') or files[r['id']]['mode']==files[p['dit']]['mode'],'附加 LoRA 与底模不匹配')
+            need(not files[r['id']].get('mode') or files[r['id']]['mode']==('ref' if mode in ('ref','dub') else 'fl'),'LoRA 与底模不匹配')
+            if r['load']=='fold':
+                dit=files[p['dit']]
+                need(dit.get('quant')=='int8' or 'int8' in dit['name'].lower(),'Fold 仅对 INT8 主模型开放')
             args+=['--lora',path+':'+s.number(r['strength'],-2,2,'LoRA 强度')+':'+s.option(r['load'],['fold','branch','ref'],'加载方式')]
     if mode=='ref':
         if x.get('refmod'):put('refmod',weight('refmod')+':'+x.get('retention','1')+':'+x.get('copies','1'))
@@ -250,7 +271,7 @@ def decorate(s,p,key,files,args,dst):
             if 'seed' in shot:s.number(shot['seed'],-1,4294967295,'镜头种子',True)
             if 'cfg' in shot:s.number(shot['cfg'],0,20,'镜头 CFG')
         put('shots','@'+str(s.JOBS/(key+'.shots.json')))
-    put('metadata',e.get('metadata','sidecar'))
+    if compat.supports(s,'metadata'):put('metadata',e.get('metadata','sidecar'))
     put('prompt','@'+str(s.JOBS/(key+'.txt')))
     return finish()
 def supporting(s,p,key):
@@ -395,6 +416,20 @@ def ops(desk,p,who):
         else:raise ValueError('未知操作')
         return desk.snapshot()
 def progress(log,start):
+    # The terminal reports time spent in the engine, excluding model loading.
+    lines=re.findall(r'(?im)^[ \t]*(step|decode|loading|encode)[ \t]+([^\r\n]*)',log)
+    if lines:
+        stage,detail=lines[-1]
+        if stage.lower()=='decode':return '解码'
+        if stage.lower()=='step':
+            match=re.match(r'(\d+)\s*/\s*(\d+)',detail)
+            if match:
+                progress_label=f'采样 {match[1]}/{match[2]}'
+                eta=re.search(r'(\d+(?:\.\d+)?) s\s*/\s*~(\d+(?:\.\d+)?) s',detail)
+                if eta:
+                    remaining=round(float(eta[2])-float(eta[1]))
+                    if remaining>0:return f'{progress_label}  约 {remaining} 秒'
+                return progress_label
     found=re.findall(r'(?i)(?:step|sample|denoise)[^\n\r\d]{0,18}(\d+)\s*/\s*(\d+)',log)
     if not found:return ''
     n,total=map(int,found[-1])
