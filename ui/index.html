@@ -7,20 +7,22 @@
 <div class="sep" aria-hidden="true"></div>
 <button id="srOpen" type="button" aria-controls="srPage" aria-pressed="false"><span>超分高清</span><i data-i="right"></i></button>
 <nav><button id="catalog" title="模型库"><i data-i="cube"></i></button><button id="studioManage" title="工作台工具" aria-label="工作台工具"><i data-i="layers"></i></button></nav>
-<div class="fill"></div><button id="ownership" title="Agent 协作"></button><div class="sep"></div><button id="settings" title="工作台设置"><i data-i="settings"></i></button>
+<div class="fill"></div><button id="ownership" title="Agent 协作"></button><button id="binProject" title="切换项目" aria-haspopup="dialog" aria-controls="workspaceDialog" aria-expanded="false"><i data-i="folder"></i><span class="cut"></span><i data-i="down"></i></button><div class="sep"></div><button id="settings" title="工作台设置"><i data-i="settings"></i></button>
 </header>
 <main>
 <aside class="bin" id="librarySidebar">
 <section class="assetPanel">
 <div class="bar"><strong>素材库</strong><span id="total"></span><div class="fill"></div>
-<button id="newBin" title="新建文件夹"><i data-i="newBin"></i></button>
-<button id="folderIn" title="导入文件夹"><i data-i="folderIn"></i></button>
-<button id="import" title="导入文件"><i data-i="import"></i></button>
+<button id="openAssetsDir" title="打开素材文件夹"><i data-i="folder"></i></button>
+<button id="sort" title="最新在前"><i data-i="sort"></i></button>
+<button id="layout" title="切换列表视图"><i data-i="list"></i></button>
+<button id="removed" title="回收站" disabled><i data-i="trash"></i><span class="count">0</span></button>
+<button id="import" title="导入素材" aria-haspopup="menu" aria-expanded="false"><i data-i="plus"></i></button>
 <button id="leftPanel" type="button" title="收起素材库" aria-label="收起素材库" aria-controls="librarySidebar"><i data-i="leftPanel"></i></button></div>
-<div class="projectStrip"><button id="binProject" title="管理项目"><i data-i="layers"></i><span class="cut"></span><i data-i="down"></i></button>
-<button id="removed" title="回收站" disabled><i data-i="trash"></i><span class="count">0</span></button></div>
+<div id="importMenu" class="popMenu" role="menu" hidden></div>
+<div class="projectStrip">
+<label class="searchrow"><i data-i="search"></i><input id="search" placeholder="搜索素材" type="search" aria-label="搜索所有文件夹"></label></div>
 <div id="tree" aria-label="素材文件夹"></div>
-<div class="bin-tools"><label class="searchrow"><i data-i="search"></i><input id="search" placeholder="搜索素材" type="search" aria-label="搜索所有文件夹"></label><button id="sort" title="最新在前"><i data-i="sort"></i></button><button id="layout" title="切换列表视图"><i data-i="list"></i></button></div>
 <div id="filters" class="tabs" hidden></div>
 <div id="grid" class="grid"></div>
 </section>

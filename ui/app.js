@@ -39,7 +39,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const modenames={ref:'全能参考',text:'文生视频',frames:'首尾帧',extend:'视频续写',dub:'视频配音'},kinds={all:'全部',image:'图片',video:'视频',audio:'音频'}
 const stat={running:'渲染中',queued:'等待',cancelled:'已取消',error:'失败',done:'已完成',missing:'文件缺失',interrupted:'已中断'}
 let cfg,live,d={},jobs=[],pool=[],mediaIndex=new Map(),showing='',filter='all',sortNew=localStorage.twSortNew!=='0',tab='queue',tick=0,clock=0,pending={},writing=false,delay,notification,conflict=false,uploadSlot='',lastFinish='',listMode=localStorage.twList!=='0',targetSeq=0
-let following=localStorage.twFollow!=='0', lastEvent=0, jobStamp='', logKey='', logText=''
+let following=localStorage.twFollow!=='0', lastEvent=0, jobStamp='', mediaStamp='', logKey='', logText=''
 const api=async(path,p,file)=>{
  const r=await fetch(path,{method:p?'POST':'GET',headers:{'X-Local-UI':key,...(file?{'X-Project':live.pid,'X-Name':encodeURIComponent(file.name),'X-Folder':encodeURIComponent(p.folder||''),'X-Reference-Only':p.referenceOnly?'1':'0'}:{'Content-Type':'application/json'})},body:file||(p?JSON.stringify(p):undefined)})
  if(r.status===403)throw Error('服务已重启，请刷新工作台')
@@ -100,12 +100,13 @@ async function apply(a,force){
  const viewChanged=switched||a.project.draft.view!==d.view
  const done=live?.running&&a.running?.id!==live.running.id?live.running.id:''
  const stamp=JSON.stringify([a.pid,a.historyRev,a.running?.id,a.queue.map(j=>j.id),a.events.find(e=>e.job)?.at])
- const update=changed||stamp!==jobStamp||a.seq!==live.seq
+ const mStamp=JSON.stringify([a.pid,a.project.folders,a.project.hidden,a.project.locations,a.project.media.map(m=>[m.file,m.name,m.folder,m.diskPath])])
+ const update=changed||stamp!==jobStamp||mStamp!==mediaStamp||a.seq!==live.seq
  const incomingJobs=force||stamp!==jobStamp?await api('/api/tasks'):jobs
  if(update&&done)cfg=await api('/api/state')
  if(writing||Object.keys(pending).length||conflict||a.seq<(live?.seq||0))return
  if(a.seq<targetSeq&&!force)return
- jobs=incomingJobs;jobStamp=stamp
+ jobs=incomingJobs;jobStamp=stamp;mediaStamp=mStamp
  const incoming=live?a.events.filter(e=>e.at>lastEvent&&isAgent(e.who)):[]
  lastEvent=Math.max(lastEvent,a.events[0]?.at||0)
  targetSeq=a.seq
@@ -157,6 +158,8 @@ function syncBar(){
  $('#online').className=''
  $('#online').textContent=r?r.stage+'  '+elapsed(a.clock-r.start):a.paused?'队列已暂停':a.resident?'模型常驻':'服务在线'
  $('#binProject span').textContent=a.project.name
+ $('#binProject').classList.toggle('projectWarning',!!a.projectWarning)
+ $('#binProject').title=a.projectWarning||uiText('切换项目')
  const agent=a.events.find(e=>isAgent(e.who))
  const active=r&&isAgent(r.who)?r.who:agent&&a.clock-agent.at<25?agent.who:''
  const agentLabel=active||'Agent'
@@ -286,6 +289,11 @@ function drawFeed(){
  if(feed.rendered!==html||feed.querySelector('pre')){feed.rendered=html;feed.innerHTML=html}
 }
 function thumb(a){return a.type==='video'?'<video preload="metadata" muted src="'+url(a)+'#t=0.2"></video>':a.type==='image'?'<img loading="lazy" alt="" src="'+url(a)+'">':icon('audio')}
+const projectCategories=['角色','场景']
+function binLabel(path){
+ const root=path.split('/')[0]
+ return projectCategories.includes(root)?uiText(root)+path.slice(root.length):path
+}
 const defaultBins={'/refs':'当前参考','/root':'未归档'}
 function activeAssets(){
  const files=d.mode==='ref'?d.refs.map(r=>r.file):d.mode==='frames'?[d.first,d.last]:d.mode==='text'?[]:[d.source]
@@ -328,8 +336,8 @@ function tree(){
  const markup=keys.map(k=>{
    const custom=!k.startsWith('/'),depth=custom?k.split('/').length-1:0
    if(custom&&[...folded].some(parent=>k.startsWith(parent+'/')))return ''
-   const name=custom?k.split('/').pop():defaultBins[k]
-   return '<button class="binrow '+(selectedBin===k?'chosen':'')+'" data-bin="'+esc(k)+'" title="'+esc(custom?k:name)+'" style="--depth:'+Math.min(5,depth)+'" aria-pressed="'+(selectedBin===k)+'">'+
+   const name=custom?binLabel(k).split('/').pop():defaultBins[k]
+   return '<button class="binrow '+(selectedBin===k?'chosen':'')+'" data-bin="'+esc(k)+'" title="'+esc(custom?binLabel(k):name)+'" style="--depth:'+Math.min(5,depth)+'" aria-pressed="'+(selectedBin===k)+'">'+
     '<span class="twist '+(folded.has(k)?'folded':'')+'">'+(branch.has(k)?icon('down'):'')+'</span>'+icon(k==='/refs'?'ref':'folder')+'<span class="cut">'+esc(name)+'</span><small>'+counts.get(k)+'</small></button>'
  }).join('')
  if($('#tree').dataset.markup!==markup){$('#tree').innerHTML=markup;$('#tree').dataset.markup=markup}
@@ -345,9 +353,9 @@ $('#tree').onclick=e=>{
 }
 $('#search').onkeydown=e=>{if(e.key==='Escape'){$('#search').value='';grid()}}
 function pathChoices(selected=''){
- return '<select id="parentBin" aria-label="目标目录"><option value="">项目根目录</option>'+paths.map(k=>'<option '+(selected===k?'selected':'')+' value="'+esc(k)+'">'+esc(k)+'</option>').join('')+'</select>'
+ return '<select id="parentBin" aria-label="目标目录"><option value="">项目根目录</option>'+paths.map(k=>'<option '+(selected===k?'selected':'')+' value="'+esc(k)+'">'+esc(binLabel(k))+'</option>').join('')+'</select>'
 }
-bind('newBin',()=>{
+function openNewBin(){
  modal('新建文件夹','<div class="row">'+pathChoices(selectedBin)+'</div><div class="row"><input id="binName" maxlength="96" placeholder="文件夹名称"><button class="primary" id="createBin">创建</button></div>',true)
  bind('createBin',async()=>{
    const s=$('#binName').value.trim(),parent=$('#parentBin').value
@@ -356,7 +364,8 @@ bind('newBin',()=>{
    await act('bins',{folder});closeDlg();selectBin(folder)
  })
  $('#binName').focus();$('#binName').onkeydown=e=>{if(e.key==='Enter')$('#createBin').click()}
-})
+}
+function openFolderImport(){$('#directory').value='';$('#directory').click()}
 function removedMedia(){
  const media=new Map(live.project.media.map(m=>[m.file,m]))
  return (live.project.hidden||[]).map(f=>media.get(f)).filter(m=>m&&!m.referenceOnly)
@@ -408,7 +417,6 @@ $('#grid').oncontextmenu=e=>{
  bind('removeAsset',async()=>{closeDlg();await removeTile(key)})
  bind('moveBin',async()=>{const folder=$('#parentBin').value;await act('bins',{folder,file:key,displayName:$('#displayName').value});closeDlg();selectBin(binFor(item(key)))})
 }
-bind('folderIn',()=>{$('#directory').value='';$('#directory').click()})
 $('#directory').onchange=safe(e=>upload([...e.target.files],'',''))
 async function droppedFiles(entries){
  const result=[]
@@ -429,7 +437,7 @@ async function droppedFiles(entries){
 function grid(){
  tree()
  const q=$('#search').value.trim().toLowerCase()
- const matches=q?pool.filter(a=>(a.name+' '+(defaultBins[binFor(a)]||binFor(a))).toLowerCase().includes(q)):
+ const matches=q?pool.filter(a=>(a.name+' '+(defaultBins[binFor(a)]||binLabel(binFor(a)))).toLowerCase().includes(q)):
    selectedBin==='/refs'?activeAssets():pool.filter(a=>binFor(a)===selectedBin||binFor(a).startsWith(selectedBin+'/'))
  const types=new Set(matches.map(a=>a.type))
  $('#filters').hidden=types.size<2
@@ -643,7 +651,8 @@ function add(a,slot=''){
  else if(a.type==='video')set({source:a.file},true)
  else say('请使用视频素材')
 }
-function browse(slot=''){uploadSlot=slot;$('#files').value='';$('#files').click()}
+let uploadTarget=null
+function browse(slot='',target=null){uploadSlot=slot;uploadTarget=target;$('#files').value='';$('#files').click()}
 async function upload(files,slot,target=selectedBin){
  if(slot||target.startsWith('/'))target=''
  const types=$('#files').accept.split(',')
@@ -810,30 +819,52 @@ function modal(title,html,small=false){
  $('#title').textContent=title
  dlg.classList.toggle('small',small)
  $('#modal').innerHTML=html
+ $('#binProject').setAttribute('aria-expanded',String(!!$('#projectList')))
  if(!dlg.open)dlg.showModal()
  dlg.scrollTop=0
 }
 function closeDlg(){dlg.close()}
 bind('close',closeDlg)
-dlg.onclose=()=>{$('#removedPreview')?.replaceChildren();if(conflict)setTimeout(resolveConflict,0)}
+dlg.onclose=()=>{$('#binProject').setAttribute('aria-expanded','false');$('#removedPreview')?.replaceChildren();if(conflict)setTimeout(resolveConflict,0)}
+function positionProjects(){
+ const anchor=$('#binProject').getBoundingClientRect()
+ dlg.style.setProperty('--projectTop',anchor.bottom+5+'px')
+ dlg.style.setProperty('--projectRight',Math.max(8,Math.min(innerWidth-anchor.right,innerWidth-368))+'px')
+}
+window.addEventListener('resize',()=>{if(dlg.open&&$('#projectList'))positionProjects()})
+dlg.addEventListener('click',e=>{
+ if(e.target!==dlg||!$('#projectList'))return
+ const b=dlg.getBoundingClientRect()
+ if(e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom)closeDlg()
+})
 bind('binProject',()=>showProjects())
 function showProjects(deleted=false){
  const pid=live.pid,trash=live.deletedProjects||{},deletedTimes=live.deletedTimes||{}
  const list=deleted?trash:live.projects
  const toolbar=deleted?'<button id="projectBack">'+icon('left')+'项目列表</button>':
-  '<button id="new">'+icon('plus')+'新建项目</button><div class="fill"></div>'+
+  '<button id="new">'+icon('plus')+'新建项目</button><button id="openProject">'+icon('folderIn')+'打开已有项目</button><div class="fill"></div>'+
   (Object.keys(trash).length?'<button id="projectTrash">'+icon('trash')+'已删除</button>':'')
  const rows=Object.entries(list).map(([id,name])=>{
   const label=esc(name),target=esc(id)
-  if(deleted)return '<div class="projectRow">'+icon('folder')+'<span class="cut" title="'+label+'">'+label+'</span><button data-restore-project="'+target+'">恢复</button><button class="purgeProject" data-purge-project="'+target+'">彻底删除</button></div>'
+  const folder='<button data-project-folder="'+target+'" title="打开项目文件夹" aria-label="'+esc(uiText('打开项目文件夹'))+' '+label+'">'+icon('folder')+'</button>'
+  if(deleted)return '<div class="projectRow">'+folder+'<span class="cut" title="'+label+'">'+label+'</span><button data-restore-project="'+target+'">恢复</button><button class="purgeProject" data-purge-project="'+target+'">彻底删除</button></div>'
   const selected=id===pid
-  return '<div class="projectRow'+(selected?' currentProject':'')+'">'+icon('folder')+
-    '<button class="projectName" data-rename="'+target+'" title="单击重命名"><span class="cut">'+label+'</span>'+icon('pencil')+'</button>'+
-    (selected?'<span class="currentMark">'+(live.archived?.includes(id)?'已归档':'当前项目')+'</span>':'<button data-pid="'+target+'">'+(live.archived?.includes(id)?'打开归档':'打开')+'</button>')+
-    '<button class="deleteProject" title="删除项目" aria-label="删除项目 '+label+'" data-delete-project="'+target+'">'+icon('trash')+'</button></div>'
+  const archived=live.archived?.includes(id)
+  return '<div class="projectRow'+(selected?' currentProject':'')+'">'+
+    '<button class="projectName" data-pid="'+target+'" '+(selected?'aria-current="true"':'')+' title="'+label+'">'+
+    '<span class="projectTick">'+(selected?icon('check'):'')+'</span><span class="cut">'+label+'</span>'+
+    (archived?'<span class="currentMark">已归档</span>':'')+'</button>'+
+    folder+
+    '<button data-rename="'+target+'" title="重命名" aria-label="'+esc(uiText('重命名'))+' '+label+'">'+icon('pencil')+'</button>'+
+    '<button class="deleteProject" title="移除项目" aria-label="'+esc(uiText('移除项目'))+' '+label+'" data-delete-project="'+target+'">'+icon('x')+'</button></div>'
  }).join('')
- modal(deleted?'已删除的项目':'项目','<div id="projectList">'+rows+'</div><div id="projectError" role="alert" hidden></div><div class="projectTools">'+toolbar+'</div>',true)
+ positionProjects()
+ modal(deleted?'已删除的项目':'项目','<div id="projectList">'+rows+'</div>'+
+  (!deleted&&live.projectWarning?'<div class="projectNotice" role="alert">'+esc(live.projectWarning)+'</div>':'')+
+  '<div id="projectError" role="alert" hidden></div><div class="projectTools">'+toolbar+'</div>',true)
  const listBox=$('#projectList'),error=$('#projectError')
+ dlg.setAttribute('aria-labelledby','title')
+ ;(listBox.querySelector('[aria-current]')||listBox.querySelector('button')||$('#projectBack'))?.focus()
  let saving=false,edit=null
  async function change(values,onSuccess){
   if(saving)return
@@ -843,7 +874,13 @@ function showProjects(deleted=false){
    if(values.act==='new'||values.act==='switch'){
     filter='all';$('#search').value='';lastFinish=''
    }
-   await act('project',{pid,...values})
+   if(values.act==='open'){
+    await flush()
+    const snapshot=await api('/api/project-open',{pid})
+    if(snapshot.cancelled)return
+    filter='all';$('#search').value='';lastFinish=''
+    await apply(snapshot,true)
+   }else await act('project',{pid,...values})
    if(dlg.open&&listBox.isConnected)onSuccess()
   }catch(e){
    error.hidden=false;error.textContent=e.message
@@ -885,46 +922,86 @@ function showProjects(deleted=false){
   }
   input.focus();input.select()
  }
- function askDelete(target,permanent=false){
+ async function askDelete(target,permanent=false){
   const name=list[target]
   const pending=live.queue.some(j=>j.pid===target)||live.running?.pid===target
   if(pending){error.hidden=false;error.textContent='请先完成或取消此项目的渲染任务。';return}
   const next=target!==pid?'':Object.keys(list).length===1?'将自动创建一个空白项目。':'将自动切换到其他项目。'
-  const title=permanent?'彻底删除':'删除项目'
-  const info=permanent?'项目、草稿和生成记录无法恢复。素材和成片文件将保留。':'项目可在「已删除」中恢复，所有文件都会保留。'+next
-  modal(title,'<div class="clearNote">'+(permanent?'彻底删除':'删除')+'「'+esc(name)+'」？</div><p id="clearInfo">'+info+'</p>'+
+  const title=permanent?'彻底删除':'移除项目'
+  let keep='仅清除工作台索引，保留本地项目，可再次打开。'
+  let details='',summary
+  if(permanent){
+   saving=true
+   error.hidden=true
+   listBox.setAttribute('aria-busy','true')
+   try{
+    summary=await api('/api/project-info',{pid,target})
+   }catch(e){
+    error.textContent=e.message;error.hidden=false;return
+   }finally{saving=false;listBox.removeAttribute('aria-busy')}
+   if(!dlg.open||!listBox.isConnected)return
+   if(summary.counted===false)keep='仅清除工作台索引，不删除本地文件。'
+   const rows=[['项目素材',summary.assets],['项目成片',summary.outputs],['其他文件',summary.other]].map(([label,{count,bytes}])=>{
+    if(summary.counted===false)return '<tr><th scope="row">'+label+'</th><td>—</td><td>—</td></tr>'
+    const unit=Math.min(4,Math.floor(Math.log2(Math.max(1,bytes))/10))
+    const size=Number((bytes/1024**unit).toFixed(2))+' '+['B','KB','MB','GB','TB'][unit]
+    return '<tr><th scope="row">'+label+'</th><td>'+count+'</td><td>'+size+'</td></tr>'
+   }).join('')
+   details='<div class="projectPath" data-raw>'+esc(summary.path||'—')+'</div>'+
+    '<table class="projectFiles"><thead><tr><th>类型</th><th>文件数</th><th>文件大小</th></tr></thead><tbody>'+rows+'</tbody></table>'+
+    '<label class="projectRecycle"><input type="checkbox" id="recycleFolder" '+(summary.canRecycle?'':'disabled')+'>同时将项目文件夹移至系统回收站</label>'+
+    (!summary.canRecycle&&summary.reason?'<div class="projectNotice">'+esc(summary.reason)+'</div>':'')
+  }
+  const info=permanent?keep:uiText('文件将保留，可从「已删除」恢复。')+(next?' '+uiText(next):'')
+  modal(title,'<div class="clearNote" data-raw>'+esc(name)+'</div>'+details+'<p id="clearInfo" aria-live="polite">'+info+'</p>'+
+   '<div class="projectNotice" id="deleteError" role="alert" hidden></div>'+
    '<div class="row"><div class="fill"></div><button id="cancelProjectDelete">取消</button><button id="confirmProjectDelete" class="danger">'+title+'</button></div>',true)
-  $('#cancelProjectDelete').focus()
+  const recycle=$('#recycleFolder'),confirm=$('#confirmProjectDelete'),cancel=$('#cancelProjectDelete')
+  if(recycle)recycle.onchange=()=>{$('#clearInfo').textContent=recycle.checked?'文件夹内的所有文件都将移至回收站。':keep}
+  cancel.focus()
   bind('cancelProjectDelete',()=>showProjects(permanent))
   bind('confirmProjectDelete',async()=>{
-   $('#confirmProjectDelete').disabled=true
+   confirm.disabled=cancel.disabled=true
+   if(recycle)recycle.disabled=true
    try{
     if(target===pid){filter='all';$('#search').value='';lastFinish=''}
-    const action=permanent?{act:'purge',confirm:true,deletedAt:deletedTimes[target]}:{act:'delete'}
+    const action=permanent?{act:'purge',confirm:true,deletedAt:deletedTimes[target],recycleFolder:recycle.checked,token:summary.token}:{act:'delete'}
     await act('project',{pid,...action,target,expectedName:name})
     if(permanent){
      sessionStorage.removeItem('twMonitor-'+target)
      localStorage.removeItem('twSeedMode-'+target)
     }
-    if($('#confirmProjectDelete')&&dlg.open)showProjects(permanent&&Object.keys(live.deletedProjects||{}).length>0)
+    if(confirm.isConnected&&dlg.open)showProjects(permanent&&Object.keys(live.deletedProjects||{}).length>0)
    }catch(e){
-    if($('#confirmProjectDelete')){
-     $('#clearInfo').textContent=e.message
-     $('#confirmProjectDelete').disabled=false
-    }
+    if(confirm.isConnected&&dlg.open){
+     $('#deleteError').textContent=e.message
+     $('#deleteError').hidden=false
+     confirm.disabled=cancel.disabled=false
+     if(recycle)recycle.disabled=!summary.canRecycle
+    }else say(e.message)
    }
   })
  }
  if(deleted)bind('projectBack',()=>showProjects())
  else{
   bind('new',()=>startEdit())
+  bind('openProject',()=>change({act:'open'},closeDlg))
   if($('#projectTrash'))bind('projectTrash',()=>showProjects(true))
  }
  listBox.onclick=e=>{
   const b=e.target.closest('button')
   if(!b||saving)return
-  const {rename,pid:target,deleteProject,restoreProject,purgeProject}=b.dataset
+  const {rename,pid:target,deleteProject,restoreProject,purgeProject,projectFolder}=b.dataset
+  if(projectFolder){
+   saving=true
+   error.hidden=true
+   api('/api/folder',{id:'project',pid:projectFolder}).then(()=>{
+    if(dlg.open&&listBox.isConnected&&!edit)closeDlg()
+   }).catch(e=>{error.textContent=e.message;error.hidden=false}).finally(()=>{saving=false})
+   return
+  }
   if(rename)startEdit(rename)
+  if(target===pid)return closeDlg()
   if(target)change({act:'switch',target},closeDlg)
   if(deleteProject)askDelete(deleteProject)
   if(purgeProject)askDelete(purgeProject,true)
@@ -1255,7 +1332,39 @@ $('#tools').onclick=e=>{
  const b=e.target.closest('[data-tab]');if(!b)return
  openTab(b.dataset.tab)
 }
-bind('import',()=>browse())
+function closeImportMenu(){
+ const m=$('#importMenu')
+ if(!m||m.hidden)return
+ m.hidden=true
+ $('#import').setAttribute('aria-expanded','false')
+}
+function toggleImportMenu(){
+ const m=$('#importMenu')
+ if(!m.hidden)return closeImportMenu()
+ const categories=[...projectCategories,...paths.filter(k=>!projectCategories.includes(k))]
+ const rows=categories.map(c=>'<button type="button" role="menuitem" data-import-to="'+esc(c)+'">'+icon('plus')+'<span data-raw>'+esc(uiText('导入到')+' '+binLabel(c))+'</span></button>')
+ rows.push('<button type="button" role="menuitem" data-import-to="">'+icon('import')+'<span>'+esc(uiText('导入到项目根目录'))+'</span></button>')
+ rows.push('<hr>')
+ rows.push('<button type="button" role="menuitem" data-import-act="folder">'+icon('folderIn')+'<span>'+esc(uiText('导入整个文件夹'))+'</span></button>')
+ rows.push('<button type="button" role="menuitem" data-import-act="newbin">'+icon('newBin')+'<span>'+esc(uiText('新建分类文件夹'))+'</span></button>')
+ m.innerHTML=rows.join('')
+ m.hidden=false
+ $('#import').setAttribute('aria-expanded','true')
+}
+bind('import',toggleImportMenu)
+bind('openAssetsDir',()=>api('/api/folder',{id:'assets'}))
+$('#importMenu').onclick=safe(async e=>{
+ const b=e.target.closest('button')
+ if(!b)return
+ closeImportMenu()
+ if('importTo' in b.dataset)return browse('',b.dataset.importTo)
+ const a=b.dataset.importAct
+ if(a==='folder')return openFolderImport()
+ if(a==='newbin')return openNewBin()
+})
+document.addEventListener('pointerdown',e=>{
+ if(!$('#importMenu').hidden&&!e.target.closest('#importMenu,#import'))closeImportMenu()
+})
 function setBinView(list,newest){
  listMode=list;sortNew=newest
  localStorage.twList=Number(listMode);localStorage.twSortNew=Number(sortNew)
@@ -1265,7 +1374,7 @@ bind('sort',()=>setBinView(listMode,!sortNew))
 bind('layout',()=>setBinView(!listMode,sortNew))
 $('#filters').onclick=e=>{let b=e.target.closest("[data-filter]");if(b){filter=b.dataset.filter;grid()}}
 $('#search').oninput=grid
-$('#files').onchange=safe(e=>upload([...e.target.files],uploadSlot))
+$('#files').onchange=safe(e=>{const target=uploadTarget;uploadTarget=null;return upload([...e.target.files],uploadSlot,target??selectedBin)})
 $('#grid').onclick=e=>{
  let a=e.target.closest('[data-file]')
  if(a){if(e.target.closest('.remove-tile'))return safe(removeTile)(a.dataset.file);if(e.target.closest('.add'))add(item(a.dataset.file));else if(e.target.closest('.assetView'))viewMedia(a.dataset.file)}

@@ -10,7 +10,7 @@ if __name__=='__main__':
     window.withdraw()
     window.attributes('-topmost',True)
     try:
-        chosen=filedialog.askdirectory(parent=window,title='选择视频输出目录',mustexist=True,
+        chosen=filedialog.askdirectory(parent=window,title=sys.argv[2] if len(sys.argv)>2 else '选择视频输出目录',mustexist=True,
             initialdir=str(base if base.is_dir() else Path.home()))
         if chosen:sys.stdout.buffer.write(str(Path(chosen)).encode('utf8'))
     finally:

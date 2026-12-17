@@ -1,0 +1,186 @@
+"""Temporary projects only. The Windows recycle call is always mocked."""
+import json, tempfile, unittest
+from pathlib import Path
+from unittest.mock import patch
+import server as s
+from workspace import Desk
+
+class ProjectTests(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root=Path(temp.name).resolve()
+        for mock in (patch.object(Desk,'monitor',lambda self:None),
+                     patch.multiple(s,HOME=self.root,OUT=self.root/'projects',DATA=None,IN=None,JOBS=None,desk=None)):
+            mock.start()
+            self.addCleanup(mock.stop)
+        s.OUT.mkdir()
+        self.install('one')
+
+    def install(self,name):
+        s.desk=None
+        s.DATA=self.root/name
+        s.IN=s.DATA/'inputs'
+        s.JOBS=s.DATA/'jobs'
+        s.IN.mkdir(parents=True)
+        s.JOBS.mkdir()
+        s.desk=Desk(s)
+        self.d=s.desk
+
+    def action(self,act,**params):
+        return self.d.action('project',dict(pid=self.d.db['current'],act=act,**params),'Test')
+
+    def open(self,path):
+        with patch.object(s,'pick_output',return_value=dict(path=str(path))):
+            return self.d.documents.open(dict(pid=self.d.db['current']),'Test')
+
+    def sample(self):
+        d=self.d
+        (d.assets_dir()/'角色'/'cat.png').write_bytes(b'cat')
+        d.sync_project_folder(force=True)
+        key=d.project['media'][0]['file']
+        d.action('edit',dict(rev=0,changes=dict(prompt='cat',first=key)),'Test')
+        (d.outputs_dir()/'H3_123.mp4').write_bytes(b'clip')
+        for ident,status in [('H3_123','done'),('H3_345','queued')]:
+            s.persist(dict(id=ident,pid='local',status=status,label='Cat',params=dict(prompt='cat'),
+                           argv=['ignored'],cmd='ignored',outputDir=str(d.outputs_dir())))
+        d.save()
+        return d.project_dir()
+
+    def remove(self,target='local'):
+        snap=self.action('delete',target=target)
+        return dict(target=target,expectedName=snap['deletedProjects'][target],deletedAt=snap['deletedTimes'][target],confirm=True)
+
+    def test_move_and_new_install(self):
+        path=self.sample()
+        raw=(path/'project.tela').read_text('utf8')
+        self.assertNotIn('argv',raw)
+        self.assertNotIn(str(self.root).replace('\\','\\\\'),raw)
+        moved=path.rename(self.root/'moved')
+        self.d.snapshot()
+        self.assertFalse(path.exists())
+        self.assertEqual(self.open(moved)['pid'],'local')
+        self.install('two')
+        self.assertTrue(self.open('')['cancelled'])
+        self.assertNotEqual(self.open(moved)['pid'],'local')
+        self.assertEqual(s.resolve_input(self.d.project['draft']['first']).read_bytes(),b'cat')
+        self.assertEqual(s.clip_path('H3_123.mp4').read_bytes(),b'clip')
+        self.assertEqual({j['status'] for j in self.d.history()},{'done','interrupted'})
+        self.assertFalse(self.d.queue)
+
+    def test_detach_duplicate(self):
+        path=self.sample()
+        d=self.d
+        s.pro.ops(d,dict(act='duplicate',rev=1),'Test')
+        self.assertNotEqual(path,d.project_dir())
+        self.assertTrue(s.resolve_input(d.project['draft']['first']).is_relative_to(d.project_dir()))
+        params=self.remove()
+        with patch.object(s.os,'startfile',create=True) as start:
+            s.open_folder('project','local')
+            start.assert_called_once_with(path)
+        self.action('purge',**params)
+        self.assertTrue((path/'project.tela').exists())
+        opened=self.open(path)
+        self.assertEqual(opened['project']['draft']['prompt'],'cat')
+        self.assertEqual(len(self.d.history()),2)
+
+    @patch('recycle.recycle_outputs')
+    def test_recycle(self,recycle):
+        path=self.sample()
+        params=self.remove()
+        d=self.d
+        info=lambda:d.documents.info(dict(pid=d.db['current'],target='local'))
+        self.assertTrue(info()['canRecycle'],info())
+        self.assertEqual(info()['assets'],dict(count=1,bytes=3))
+        self.assertEqual(info()['outputs'],dict(count=1,bytes=4))
+        token=info()['token']
+        (path/'other.txt').write_bytes(b'new')
+        with self.assertRaises(ValueError):self.action('purge',**params,recycleFolder=True,token=token)
+        d.queue.append(dict(pid='local'))
+        self.assertFalse(info()['canRecycle'])
+        d.queue.clear()
+        d.project['draft']['view']='H3_123.mp4'
+        self.assertFalse(info()['canRecycle'])
+        d.project['draft']['view']=''
+        recycle.assert_not_called()
+        recycle.side_effect=lambda paths:paths[0].rename(self.root/'mock-bin')
+        self.action('purge',**params,recycleFolder=True,token=info()['token'])
+        recycle.assert_called_once_with([path])
+        self.assertNotIn('local',d.db['projects'])
+
+    def test_legacy_and_collision(self):
+        path=self.sample()
+        # Simulate a pre-manifest local workspace, including a reference-only input.
+        file=path/'project.tela'
+        file.unlink()
+        db=self.d.db
+        project=self.d.project
+        project.pop('documentId')
+        project.pop('directoryKey')
+        ref='a'*32+'.png'
+        (s.IN/ref).write_bytes(b'legacy')
+        project['media'].append(dict(file=ref,name='ref.png',type='image',referenceOnly=True))
+        project['hidden']=[ref]
+        self.d.path.write_text(json.dumps(db),'utf8')
+        s.desk=None
+        self.d=s.desk=Desk(s)
+        self.assertTrue(file.is_file())
+        self.assertTrue(s.resolve_input(ref).is_relative_to(path))
+        self.assertEqual(len(json.loads(file.read_bytes())['history']),2)
+        self.action('new',name=project['name'])
+        self.assertNotEqual(path,self.d.project_dir())
+        legacy=s.HOME/'outputs'/'videos'
+        legacy.mkdir(parents=True)
+        (legacy/'H3_456.mp4').write_bytes(b'old')
+        self.assertEqual(s.clip_path('H3_456.mp4'),legacy/'H3_456.mp4')
+
+    def test_replaced_directory(self):
+        path=self.sample()
+        self.remove()
+        moved=path.rename(self.root/'moved')
+        path.mkdir()
+        (path/'project.tela').write_bytes((moved/'project.tela').read_bytes())
+        info=self.d.documents.info(dict(pid=self.d.db['current'],target='local'))
+        self.assertFalse(info['canRecycle'])
+
+    def test_cleared_privacy(self):
+        base=self.sample()
+        self.d.db['clearedHistory']={'local':['H3_123','H3_345']}
+        self.d.project['draft']['view']='H3_123.mp4'
+        self.d.save()
+        jobs=json.loads((base/'project.tela').read_bytes())['history']
+        self.assertEqual([j['id'] for j in jobs],['H3_123'])
+        self.assertNotIn('prompt',jobs[0]['params'])
+        self.install('two')
+        self.open(base)
+        self.assertFalse(self.d.history())
+        self.assertEqual(s.clip_path('H3_123.mp4').read_bytes(),b'clip')
+
+    def test_subfolder(self):
+        base=self.sample()
+        dest=base/'成片'/'Test'
+        dest.mkdir()
+        (dest.parent/'H3_123.mp4').rename(dest/'H3_123.mp4')
+        job=next(j for j in s.history() if j['id']=='H3_123')
+        s.persist(dict(job,status='done',outputDir=str(dest),outputSubdir='Test'))
+        self.d.save()
+        self.action('rename',name='New')
+        self.assertEqual(s.clip_path('H3_123.mp4').read_bytes(),b'clip')
+        moved=self.d.project_dir().rename(self.root/'moved')
+        self.install('two')
+        self.open(moved)
+        self.assertEqual(s.clip_path('H3_123.mp4'),moved/'成片'/'Test'/'H3_123.mp4')
+        data=json.loads((moved/'project.tela').read_bytes())
+        data['history'][0]['outputSubdir']='../other'
+        (moved/'project.tela').write_text(json.dumps(data),'utf8')
+        with self.assertRaises(ValueError):self.open(moved)
+
+    def test_invalid(self):
+        path=self.sample()
+        file=path/'project.tela'
+        obj=json.loads(file.read_bytes())
+        obj['project']['media'][0]['diskPath']='../a.png'
+        file.write_text(json.dumps(obj),'utf8')
+        with self.assertRaises(ValueError):self.open(path)
+
+if __name__=='__main__':unittest.main()

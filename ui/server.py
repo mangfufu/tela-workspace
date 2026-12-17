@@ -10,7 +10,7 @@ from catalog import ENGINE, MODELS, ROOTS, PLANS, scan, reference_plan, installe
 HERE=Path(__file__).resolve().parent
 HOME=HERE.parent
 EXE=ENGINE/'bin'/'tela.exe'
-OUT=HOME/'outputs'/'videos'
+OUT=HOME/'projects'
 DATA=HOME/'local-ui'
 IN=DATA/'inputs'
 JOBS=DATA/'jobs'
@@ -65,14 +65,16 @@ def checked_output(raw,probe=False):
 
 # File locations belong to individual jobs. Never use today's preference for old clips.
 def job_dir(j):
-    return Path(j.get('outputDir') or OUT)
+    if j.get('outputDir'):return Path(j['outputDir'])
+    legacy=HOME/'outputs'/'videos'
+    return legacy if (legacy/pro.label_file(j)).is_file() else OUT
 
 def clip_path(name):
     check(isinstance(name,str) and re.fullmatch(r'H3_[0-9a-f_]+\.(?:mp4|png|wav|safetensors)',name),'输出编号无效')
     key=name[:-4]
     with lock:
         meta=JOBS/(key+'.json')
-        if not meta.is_file():return OUT/name
+        if not meta.is_file():return job_dir(dict(outputName=name))/name
         j=json.loads(meta.read_text(encoding='utf8'))
         check(j['id']==key,'生成记录不匹配')
         root=job_dir(j)
@@ -83,14 +85,25 @@ def clip_path(name):
         return root/filename
 
 picker_lock=threading.Lock()
-def pick_output():
+def pick_output(title='选择视频输出目录'):
     check(picker_lock.acquire(blocking=False),'文件夹选择窗口已打开')
     try:
-        result=subprocess.run([sys.executable,'-I','-B',str(HERE/'pick_folder.py'),str(output_dir())],
+        result=subprocess.run([sys.executable,'-I','-B',str(HERE/'pick_folder.py'),str(output_dir()),title],
             capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW)
         check(result.returncode==0,'无法打开选择窗口，请直接输入路径')
         return dict(path=result.stdout.decode('utf8').strip())
     finally:picker_lock.release()
+
+def resolve_input(name):
+    if not isinstance(name,str) or not re.fullmatch(r'[a-f0-9]{32}\.[a-z0-9]+',name):return None
+    if desk:
+        path=desk.resolve_asset(name)
+        if path is not None:return path
+    f=IN/name
+    try:
+        if f.is_file() and not f.is_symlink() and f.resolve(strict=True).parent==IN.resolve(strict=True):return f
+    except OSError:return None
+    return None
 
 def media(name,kind):
     if isinstance(name,str) and re.fullmatch(r'H3_[0-9a-f_]+\.(?:mp4|png|wav)',name) and Path(name).suffix in kinds[kind]:
@@ -98,8 +111,8 @@ def media(name,kind):
         check(f.is_file() and f.resolve()==f,'视频不存在')
         return str(f)
     check(isinstance(name,str) and re.fullmatch(r'[a-f0-9]{32}\.[a-z0-9]+',name),'素材编号无效')
-    f=IN/name
-    check(f.suffix in kinds[kind] and f.is_file() and f.resolve().parent==IN,'请重新选择素材')
+    f=resolve_input(name)
+    check(f and f.suffix.lower() in kinds[kind],'请重新选择素材')
     return str(f)
 def relay_files():
     return (MODELS/'diffusion_models/RelayVSR/relayvsr_x2_lightx2v_int8_convrot.safetensors',
@@ -213,10 +226,14 @@ def build(p,job,files,destination=None):
     return pro.decorate(sys.modules[__name__],p,job,files,args,dst)
 
 def persist(j):
+    if desk:
+        project=desk.db['projects'].get(j.get('pid','local'),{})
+        if project.get('documentId'):j.setdefault('documentId',project['documentId'])
     f=JOBS/(j['id']+'.json')
     tmp=f.with_suffix('.tmp')
     tmp.write_text(json.dumps(j,ensure_ascii=False,indent=2),encoding='utf8')
     tmp.replace(f)
+    if desk:desk.documents.observe(j)
 def tail(key,limit=5200):
     fn=JOBS/(key+'.log')
     if not fn.is_file(): return ''
@@ -313,8 +330,17 @@ def state():
     models['seedvr2-7b-tiny']=dict(name='SeedVR2 7B INT8 TinyVAE 测试',family=upscale.SEED,installed=False)
     return dict(studio=pro.settings(sys.modules[__name__]),upscalers=models,upscaleFields=upscale.FIELDS,ramGiB=ram,files=files,installedDefaults=installed_defaults(files,is_blackwell(GPU,GPU_CC)),defaultRef=reference_plan(files),plans=PLANS,sizes=SIZES,sizeStep=SIZE_STEP,samplers=SAMPLERS,version=VERSION,gpu=GPU,
                 folders={k:str(MODELS/v) for k,v in ROOTS.items()},outputs=str(output_dir()),defaultOutputs=str(OUT))
-def open_folder(key):
-    if key=='outputs':folder=output_dir()
+def open_folder(key,pid=None):
+    if key=='outputs':folder=desk.outputs_dir() if desk else output_dir()
+    elif key=='project':
+        with lock:
+            if pid is not None:
+                check(desk and isinstance(pid,str) and pid in desk.db['projects'],'项目不存在')
+                import project_files
+                folder=project_files.folder(desk.db['projects'][pid])
+                check(folder and folder.is_dir() and folder.resolve()==folder,'项目目录不存在或路径无效')
+            else:folder=desk.project_dir() if desk else output_dir()
+    elif key=='assets':folder=desk.assets_dir() if desk else IN
     elif key in ROOTS:folder=MODELS/ROOTS[key]
     else:
         f=scan().get(key)
@@ -370,8 +396,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send((HERE/name).read_bytes().replace(b'__KEY__',TOKEN.encode()),{'html':'text/html','css':'text/css','js':'application/javascript'}[name.split('.')[-1]])
         if not post and re.fullmatch('/(clip|input)/[a-zA-Z0-9_]+[.][a-z0-9]+',path):
             _,kind,name=path.split('/')
-            f=clip_path(name) if kind=='clip' else IN/name
-            if f.is_file() and (f.suffix in set.union(*kinds.values()) or (kind=='clip' and f.suffix=='.safetensors')) and f.resolve()==f:return self.stream(f)
+            f=clip_path(name) if kind=='clip' else resolve_input(name)
+            if f and f.is_file() and not f.is_symlink() and (f.suffix.lower() in set.union(*kinds.values()) or (kind=='clip' and f.suffix=='.safetensors')) and (kind!='clip' or f.resolve()==f):return self.stream(f)
         if self.headers.get('X-Local-UI')!=TOKEN:return self.send_error(403)
         if not post:
             if path=='/api/preview':
@@ -403,27 +429,39 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith('/upload/'):
                 ext='.'+path.split('/')[-1].lower()
                 check(ext in set.union(*kinds.values()) and 0<n<=512*1024*1024,'仅支持 512 MB 内的图片、视频或音频')
+                ref_only=self.headers.get('X-Reference-Only')=='1'
+                folder=''
                 if desk:
                     pid=self.headers.get('X-Project',desk.db['current'])
                     desk.ensure(dict(pid=pid),who)
                     folder=urllib.parse.unquote(self.headers.get('X-Folder',''))
                     if folder:desk.validate_folder(folder)
                 name=secrets.token_hex(16)+ext
-                with (IN/name).open('xb') as fp:
-                    while n:
-                        part=self.rfile.read(min(n,1024*1024))
+                original=urllib.parse.unquote(self.headers.get('X-Name',name))
+                def stream_to(fp):
+                    rem=n
+                    while rem:
+                        part=self.rfile.read(min(rem,1024*1024))
                         check(part,'上传中断')
                         fp.write(part)
-                        n-=len(part)
-                original=urllib.parse.unquote(self.headers.get('X-Name',name))
-                asset=dict(file=name,name=Path(original).name[:180],type=next(k for k,v in kinds.items() if ext in v))
+                        rem-=len(part)
+                disk_path=''
+                display_name=Path(original).name[:180]
+                if desk:
+                    name,display_name,disk_path=desk.save_upload(pid,folder,original,ext,stream_to)
+                else:
+                    with (IN/name).open('xb') as fp:stream_to(fp)
+                asset=dict(file=name,name=display_name,type=next(k for k,v in kinds.items() if ext in v))
+                if disk_path:asset['diskPath']=disk_path
                 if desk:
                     if folder:asset['folder']=folder
-                    desk.uploaded(pid,who,asset,self.headers.get('X-Reference-Only')=='1')
+                    desk.uploaded(pid,who,asset,ref_only)
                 return self.send(asset)
             check(0<n<300000,'请求大小无效')
             p=json.loads(self.rfile.read(n))
             if desk:
+                if path=='/api/project-open':return self.send(desk.documents.open(p,who))
+                if path=='/api/project-info':return self.send(desk.documents.info(p))
                 if path=='/api/studio':return self.send(pro.ops(desk,p,who))
                 if path=='/api/browse-output':return self.send(pick_output())
                 if path=='/api/output-folder':
@@ -434,7 +472,7 @@ class Handler(BaseHTTPRequestHandler):
                 if path in ['/api/render','/api/check']:return self.send(desk.submit(p,who,path=='/api/check'))
                 if path in ['/api/clear-history','/api/library','/api/bins','/api/edit','/api/project','/api/pause','/api/manual','/api/note','/api/cancel']:
                     return self.send(desk.action(path[5:],p,who))
-            if path=='/api/folder':return self.send(open_folder(p['id']))
+            if path=='/api/folder':return self.send(open_folder(p['id'],p.get('pid')))
             if path in ['/api/render','/api/check']:return self.send(execute(p,path=='/api/check'))
             if path=='/api/cancel':
                 with lock:

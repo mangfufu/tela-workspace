@@ -49,7 +49,7 @@ The engine and the WebUI release independently. Some new engine features may nee
 
 ## Make a clip
 
-1. Open a project from the left panel. Drag in a folder or individual files. Click a thumbnail to preview it, then use **+** to add a reference.
+1. Click the project name next to Agent in the top bar to create or switch projects. Drag in a folder or individual files. Click a thumbnail to preview it, then use **+** to add a reference.
 2. Choose a mode under the viewer, enter a prompt and select an installed preset. Set the resolution and memory budget. Enter the duration in seconds. The panel shows the corresponding frame count at 24 fps.
 3. Choose a fixed, increasing, decreasing or random seed. Use the terminal icon to check the command. Choose a LoRA under **Parameters**. The next selector lists the remaining compatible weights. Edit the storyboard, reference settings and other tools in the right panel.
 4. Click **Generate** or press **Ctrl+Enter**. While a render is running, the button reads **Add to queue**.
@@ -57,7 +57,11 @@ The engine and the WebUI release independently. Some new engine features may nee
 
 Click the magnifier to enter **Inspect mode**. Scroll to zoom at the pointer, drag to pan, and double-click or click the zoom percentage to reset. These controls work during playback and in full screen. **Save as** saves a copy using the browser’s download settings if a file picker is unavailable.
 
-Open **Deleted** below the project list to restore or permanently delete a project. Permanent deletion removes the project, its draft and its history from the workspace. Media, output files and render logs stay on disk.
+## Manage projects
+
+Click a project name to switch projects or its folder icon to browse files. To continue on another computer, wait for jobs to finish and copy the entire project folder. Choose **Open project** and select the folder containing `project.tela`. This file tracks the draft, media references and render history. Configure models on the new computer and transfer any legacy files stored outside the project separately.
+
+**Remove project** moves the entry to **Deleted**, where you can restore it. **Delete permanently** removes the workspace entry by default. You can still reopen the folder. Check the path before opting to recycle the folder, as this includes any other files you placed inside.
 
 Live preview opens automatically when the engine sends sampling frames. Video generation uses a lightweight preview by default. Explicitly disabling the preview in engine settings suppresses the stream.
 
@@ -71,8 +75,8 @@ The screenshots use a sample project. The comparison shows two resolutions of an
 
 ## Files and automation
 
-- Renders go to `outputs/videos/` by default. Change this in **Settings → Output**. Existing files stay where they are.
-- Keep `local-ui/` to retain projects, imported media, jobs and logs. Check prompts and media before sharing a project export.
+- New projects default to `projects/`. Each contains `project.tela`, `素材/` (media) and `成片/` (renders). Choose a project root in **Settings → Output**.
+- `local-ui/` stores workspace settings, the project index, jobs and logs. Review prompts, history and media before sharing a project.
 - To follow another client in **Activity**, see the [local client guide](AGENTS.md). The server listens on loopback. Keep it private.
 
 ## License

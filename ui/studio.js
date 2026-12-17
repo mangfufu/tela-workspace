@@ -563,9 +563,9 @@ async function workspaceSettings(){
   row('预览音量','<input type="range" id="previewVolume" aria-label="预览音量" min="0" max="100"><output id="volumeValue" for="previewVolume"></output><button id="resetVolume">默认</button>'),
   row('播放','<label><input type="checkbox" id="previewMute">静音</label><label><input type="checkbox" id="previewLoop">循环播放</label>'),'<hr>')
  pages['预览'].push('<p class="opNote" id="previewServeHint" hidden></p>')
- pages['输出'].unshift(row('视频输出目录','<input type="text" id="videoDirectory" aria-label="视频输出目录" autocomplete="off" spellcheck="false">'+
+ pages['输出'].unshift(row('项目根目录','<input type="text" id="videoDirectory" aria-label="项目根目录" autocomplete="off" spellcheck="false">'+
   '<button id="chooseDirectory" title="选择文件夹" aria-label="选择文件夹">'+icon('folder')+'</button>'),
-  row('','<button id="fold" title="打开当前输出目录">打开输出目录</button><button id="defaultDirectory">恢复默认</button>'),'<hr>')
+  row('','<button id="fold" title="打开当前项目成片目录">打开当前成片目录</button><button id="defaultDirectory">恢复默认</button>'),'<hr>')
  pages['服务'].push('<div class="opRow" id="servePreviewHint" hidden><p class="opNote grow">常驻服务与实时预览互斥，当前已开启采样画面，普通任务将退回单次渲染。</p><button type="button" id="disableServePreview">关闭预览以启用常驻</button></div>',row('常驻模型','<button id="opFree">释放常驻模型</button>'),row('运行环境','<button id="opDoctor">环境诊断</button>'),'<pre id="diag"></pre>')
  for(const [k,[caption,def]] of Object.entries(shortcuts))pages['快捷键'].push(row(caption,'<input readonly aria-label="'+esc(caption)+'" data-hot="'+k+'" placeholder="按下快捷键" value="'+esc(localStorage['twKey:'+k]??def)+'">'))
  pages['更新'].push('<div class="updateCheck"><button id="checkUpdates">检查更新</button></div>'+

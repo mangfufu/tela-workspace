@@ -448,8 +448,8 @@ def ops(desk,p,who):
                 pr['archived']=not pr.get('archived')
                 desk.record(who,'项目归档' if pr['archived'] else '取消归档',pr['name'])
             else:
-                uid=secrets.token_hex(6);cl=copy.deepcopy(pr)
-                cl.update(name=pr['name'][:58]+' 副本',rev=0,archived=False)
+                from project_files import duplicate
+                uid=secrets.token_hex(6);cl=duplicate(desk)
                 desk.db['projects'][uid]=cl;desk.db['current']=uid
                 desk.record(who,'复制项目',cl['name'])
         elif a in ('folder','move','hide'):
@@ -552,8 +552,10 @@ def archive(desk,who,import_name=None):
             for k,v in obj['draft'].items():
                 if k in pr['draft'] and (type(v)==type(pr['draft'][k]) or type(v) in (float,int) and type(pr['draft'][k]) in (float,int)):pr['draft'][k]=convert(v)
             validate(pr['draft']['pro'])
+            for m in pr.get('media',[]):m.pop('diskPath',None)
             for fn,target in remap.items():
                 with z.open('media/'+fn) as src,(s.IN/target).open('xb') as dst:shutil.copyfileobj(src,dst)
             uid=secrets.token_hex(6);desk.db['projects'][uid]=pr;desk.db['current']=uid
+            desk.ensure_project_dirs(uid,migrate=True)
             desk.record(who,'导入项目',pr['name'])
             return pr['name']

@@ -49,11 +49,18 @@ aside,.monitor,.compose,.dock{display:flex;flex-direction:column;background:var(
 #total{margin-left:6px}
 .bin,.inspector,.compose,.monitor{container-type:inline-size}
 .bin{background:var(--base);gap:3px}
-.assetPanel,.resultPanel{display:flex;flex-direction:column;flex:1 1 0;min-height:0;min-width:0;background:var(--bank);overflow:auto;overscroll-behavior:contain}
-.projectStrip{display:flex;flex:none;background:#242425}
-.projectStrip #binProject{flex:1;min-width:0}
-#removed{border-bottom:1px solid var(--line);border-radius:0;color:var(--sub);gap:4px;padding-inline:10px}
+.assetPanel,.resultPanel{display:flex;flex-direction:column;flex:1 1 0;min-height:0;min-width:0;background:var(--bank);overflow:auto;overscroll-behavior:contain;position:relative}
+.projectStrip{display:flex;align-items:center;gap:6px;padding:4px 8px;flex:none;background:#242425;border-bottom:1px solid var(--line)}
+.projectStrip .searchrow{margin:0;flex:1;min-width:0}
+.popMenu{position:absolute;top:calc(var(--bh) + 2px);right:8px;z-index:8;min-width:168px;max-width:calc(100% - 16px);max-height:280px;overflow:auto;padding:4px;background:#2c2d30;border:1px solid #4c4f57;border-radius:5px;box-shadow:0 10px 28px #0008;display:flex;flex-direction:column;gap:1px}
+.popMenu button{width:100%;justify-content:flex-start;gap:8px;padding:5px 9px;min-height:30px;font-size:.92rem;color:var(--ink)}
+.popMenu button span{overflow:hidden;text-overflow:ellipsis}
+.popMenu button i,.popMenu button svg{width:15px;height:15px;color:var(--sub)}
+.popMenu button:hover{background:#3c4047;color:#fff}
+.popMenu hr{border:none;border-top:1px solid var(--edge);margin:4px 2px}
+#removed{color:var(--sub);gap:3px;padding-inline:5px}
 #removed i,#removed svg{width:16px;height:16px}
+#sort.ascending svg{transform:scaleY(-1)}
 .assetPanel #tree{max-height:clamp(36px,24%,180px)}
 .assetPanel #grid{min-height:72px;overscroll-behavior:contain}
 #removedPreview{height:min(36vh,410px);display:grid;place-items:center;background:var(--base)}
@@ -78,11 +85,8 @@ aside,.monitor,.compose,.dock{display:flex;flex-direction:column;background:var(
 .twist{display:grid;place-items:center;width:13px;flex:none;color:var(--sub);margin-right:-4px}
 .twist i,.twist svg{width:14px;height:14px}
 .twist.folded{transform:rotate(-90deg)}
-.bin-tools{padding:4px 8px;gap:2px;flex:none;background:#242425;border-block:1px solid #18191b;color:var(--sub)}
-.bin-tools button{width:30px;min-height:26px}
-#filters button.on{background:#40444a;color:#d9e8f8}
-.bin-tools svg,.bin-tools i{width:16px;height:16px}
-#sort.ascending svg{transform:scaleY(-1)}
+.assetPanel .bar button{padding:0 5px}
+.assetPanel .bar i,.assetPanel .bar svg{width:16px;height:16px}
 .searchrow{display:flex;align-items:center;gap:6px;min-width:0;flex:1;background:#1b1b1c;border-radius:3px;padding:0 7px;margin:2px 5px 2px 2px;color:var(--dim)}
 .searchrow input{width:100%;padding:3px 0;border:none;background:none;font-size:.93rem;color:var(--ink)}
 .searchrow:focus-within{outline:1px solid var(--accent)}
@@ -103,11 +107,10 @@ aside,.monitor,.compose,.dock{display:flex;flex-direction:column;background:var(
 .tag i,.tag svg,.ref button i,.ref button svg{height:13px;width:13px}
 .ref button{right:4px;top:4px;min-height:22px;width:22px;padding:0;opacity:0}
 .ref:hover button,.ref:focus-within button{opacity:1;background:#131418cc}
+#filters button.on{background:#40444a;color:#d9e8f8}
 @container (width < 268px){
  .bin .bar{padding:0 6px 0 10px;gap:0}
- .bin .bar button{width:29px}
- .bin-tools{padding-inline:6px;gap:0}
- .bin-tools button{width:27px}
+ .bin .bar button{width:27px}
  .grid:not(.list){padding:10px;gap:11px 9px}
  .binrow{padding-right:10px;gap:6px}
  #total{display:none}
@@ -394,7 +397,21 @@ dialog.small{width:min(465px,94vw)}
 
 
 /* Project bins and shared activity */
-#binProject{width:100%;height:calc(var(--bh) + 2px);padding:0 13px;gap:10px;border-radius:0;border-bottom:1px solid var(--line);justify-content:flex-start;color:var(--ink);background:#242425}
+#binProject{max-width:clamp(108px,22vw,240px);padding-inline:7px;gap:7px;color:var(--ink)}
+#binProject[aria-expanded=true]{background:#ffffff10}
+#binProject[aria-expanded=true] i:last-child{transform:rotate(180deg)}
+#workspaceDialog:has(#projectList){position:fixed;inset:var(--projectTop) var(--projectRight) auto auto;margin:0;width:min(360px,calc(100vw - 16px));max-height:calc(100dvh - var(--projectTop) - 8px);border:1px solid var(--edge);box-shadow:0 8px 26px #0006}
+#workspaceDialog:has(#projectList)::backdrop{background:transparent}
+#workspaceDialog:has(#projectList)>.bar{display:none}
+#modal:has(#projectList){padding:7px 12px 12px}
+#projectList .projectRow{height:38px;padding:0 3px;gap:2px;border:0;border-radius:3px}
+#projectList .projectName{height:100%;gap:9px;background:transparent}
+#projectList .projectTick{display:flex;flex:0 0 14px;color:var(--accent)}
+#projectList .currentProject{background:#aac9e014}
+#projectList .currentProject .projectName{color:var(--accent)}
+#projectList .projectRow:hover{background:#ffffff10}
+#projectList [data-project-folder],#projectList [data-rename],#projectList .deleteProject{width:29px;height:29px;color:var(--sub)}
+#projectList .deleteProject:hover{color:#ffc1ba}
 #binProject span{flex:1;text-align:left}
 #binProject i{color:var(--sub)}
 #binProject i:last-child svg{width:14px}
@@ -471,26 +488,35 @@ body:not(.more) :is(#logChoice,#logCopy){display:none}
 
 /* Project names are edited in their existing row. */
 .projectTools,.projectRow{display:flex;align-items:center;gap:6px}
-.projectTools{margin:6px -5px -6px;padding:8px 0 0;border-top:1px solid var(--edge)}
-.projectTools button{min-height:31px}
+.projectTools{flex-wrap:wrap;gap:2px;margin:6px -5px -6px;padding:8px 0 0;border-top:1px solid var(--edge)}
+.projectTools button{min-height:31px;padding-inline:5px}
 #projectList{margin-inline:-5px;max-height:calc(84vh - 140px);overflow:auto}
 .projectRow .purgeProject{color:#ffb6ac}
 .projectRow .purgeProject:hover{background:#573331}
 .projectRow{height:44px;padding:0 3px 0 9px;border-bottom:1px solid #ffffff0d;color:var(--sub)}
 .projectRow:last-child{border-bottom:0}
 .projectRow.currentProject{background:#ffffff06;color:var(--ink)}
-.projectRow:is(:hover,:focus-within){background:#ffffff0a}
+.projectRow:hover{background:#ffffff0a}
 .projectName,.projectRow>input,.projectRow>.cut{flex:1;min-width:0}
 .projectRow>.cut{padding-inline:7px}
 .projectName{justify-content:flex-start;text-align:left;min-height:31px;color:var(--ink)}
-.projectName i{opacity:0;color:var(--sub)}
-.projectName:is(:hover,:focus-visible) i{opacity:1}
 .projectRow :is(svg,i),.projectTools :is(svg,i){width:16px;height:16px}
 .projectName :is(i,svg){width:14px;height:14px}
 .projectRow>input{height:31px;padding-inline:6px}
 .currentMark{font-size:.9rem;color:var(--accent);padding-inline:6px;white-space:nowrap}
 .deleteProject{color:var(--dim)}
 .deleteProject:hover:enabled{background:#543233;color:#ffc1ba}
+#projectList[aria-busy=true] button{cursor:progress;opacity:.65}
+#binProject.projectWarning i:first-child,.projectNotice{color:#ffc6a4}
+.projectNotice,.projectPath{margin:8px 0;overflow-wrap:anywhere}
+.projectPath{color:var(--sub);user-select:text}
+.projectFiles{width:100%;margin:12px 0;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.projectFiles :is(th,td){padding:4px 0;text-align:right;font-weight:400}
+.projectFiles th:first-child{text-align:left}
+.projectFiles thead{color:var(--sub);border-bottom:1px solid var(--edge)}
+.projectRecycle{display:flex;align-items:center;gap:8px;cursor:pointer}
+.projectRecycle input{margin:0;accent-color:var(--accent)}
+.projectRecycle:has(:disabled){opacity:.55;cursor:default}
 #projectError{margin-top:10px;color:#ffb6ac}
 #modal #confirmProjectDelete{background:#573331;color:#ffc6bf}
 #modal #confirmProjectDelete:hover{background:#6b3834}

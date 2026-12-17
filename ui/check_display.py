@@ -80,7 +80,7 @@ def check_monitor(browser,files):
         with patch.object(s,'open_folder') as opener:
             with page.expect_response('**/api/folder'):
                 page.click('#openOutput')
-            opener.assert_called_once_with('outputs')
+            opener.assert_called_once_with('outputs',None)
         page.click('#fit')
         assert page.get_attribute('#fit','aria-pressed')=='true'
         page.click('#play')
@@ -175,7 +175,7 @@ def check_monitor(browser,files):
         assert page.locator('#sampleFrame').evaluate('img=>img.naturalWidth')==1
         with s.lock:
             job['outputName']='Studio sample_'+job['id']+'.mp4'
-            shutil.copyfile(s.IN/files[1],s.OUT/s.pro.label_file(job))
+            shutil.copyfile(s.IN/files[1],s.job_dir(job)/s.pro.label_file(job))
             job.update(end=job['start']+81,status='done')
             runtime.frame=s.active=None
             s.persist(job)
@@ -213,6 +213,10 @@ def check_monitor(browser,files):
         page.click('#confirmProjectDelete')
         page.click('#projectTrash')
         page.click('[data-purge-project="local"]')
+        assert not page.locator('#recycleFolder').is_checked()
+        assert page.locator('#recycleFolder').is_enabled()
+        base=s.desk.project_dir('local')
+        assert (base/'project.tela').is_file()
         page.click('#cancelProjectDelete')
         page.click('[data-purge-project="local"]')
         current=s.desk.db['current']
@@ -225,9 +229,16 @@ def check_monitor(browser,files):
         page.click('#confirmProjectDelete')
         page.wait_for_selector('#new')
         assert 'local' not in s.desk.db['projects'] and not s.desk.history(True)
-        assert (s.OUT/s.pro.label_file(job)).is_file() and (s.IN/files[0]).is_file()
+        assert (s.job_dir(job)/s.pro.label_file(job)).is_file() and (s.IN/files[0]).is_file()
         page.reload()
         page.wait_for_function('()=>!!live && !live.deletedProjects.local && !live.projects.local')
+        moved=base.rename(base.with_name('Moved'))
+        with patch.object(s,'pick_output',return_value={'path':str(moved)}):
+            page.click('#binProject')
+            page.click('#openProject')
+            page.wait_for_function('path=>live.projectDir===path',arg=str(moved))
+        assert s.desk.project['draft']['prompt']==draft['prompt']
+        assert s.clip_path(s.pro.target(job['params'],job['id'])).is_file()
 
 def check_startup_updates(browser):
     with browser.new_page(locale='en-US',viewport={'width':1366,'height':768}) as page:

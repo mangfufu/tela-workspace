@@ -1,11 +1,35 @@
 """One local, shared workstation. Only validated Tela jobs are executable."""
+import project_files
 import upscale as sr, production as pro, runtime
-import copy,json,time,os,re,subprocess,secrets,threading
+import copy,hashlib,json,time,os,re,shutil,subprocess,secrets,threading
 from pathlib import Path
 from datetime import datetime
+ASSETS_SUB='素材'
+OUTPUTS_SUB='成片'
+DEFAULT_BINS=('角色','场景')
+RESERVED_WIN={'CON','PRN','AUX','NUL',*(f'COM{i}' for i in range(1,10)),*(f'LPT{i}' for i in range(1,10))}
+def safe_segment(raw,fallback='project',limit=64):
+    name=re.sub(r'[<>:"/\\|?*\x00-\x1f]+','_',str(raw or '').strip()).strip(' .')
+    if not name or name in ('.','..'):name=fallback
+    if name.upper().split('.')[0] in RESERVED_WIN:name='_'+name
+    return name[:limit].rstrip(' .') or fallback
+def safe_filename(raw,ext):
+    base=Path(str(raw or '')).name
+    stem=Path(base).stem if base else ''
+    clean=safe_segment(stem,'file',140)
+    return clean+ext.lower()
+def unique_path(folder,filename):
+    cand=folder/filename
+    if not cand.exists():return cand
+    stem,ext=cand.stem,cand.suffix
+    i=2
+    while True:
+        cand=folder/f'{stem} ({i}){ext}'
+        if not cand.exists():return cand
+        i+=1
 def blank(name,blackwell=None):
     from catalog import scan, reference_plan, installed_defaults
-    project=dict(name=name,media=[],rev=0,draft=dict(pro={},mode='ref',dit='sing',lora='pikaref',text='awq',video='v8',audio='a32',
+    project=dict(name=name,media=[],folders=list(DEFAULT_BINS),rev=0,draft=dict(pro={},mode='ref',dit='sing',lora='pikaref',text='awq',video='v8',audio='a32',
         size='1024x576',frames=124,steps=6,strength=1,cfg=1,shift='6/3',sampler='lcm',seed=-1,vram='auto',sound=True,
         schedule=True,spark=True,spectral=False,loraMode='fold',forceAudio=False,prompt='',first='',last='',refs=[],source='',upscaleSource='',upscaleModel='relayvsr',**sr.DEFAULTS,anchor=39,keepAudio=True,view='',label=''))
     files=scan()
@@ -39,11 +63,13 @@ def describe(field,value,project):
 class Desk:
     def __init__(self,s):
         self.s=s
+        self.documents=project_files.Documents(self)
         self.queue=[]
         self.changes={};self.replaying=False
         self.counter=0
         self.gpu={}
         self.last_poll=time.monotonic()
+        self.sync_times={}
         self.path=s.DATA/'workspace.json'
         if self.path.exists():
             self.db=json.loads(self.path.read_text(encoding='utf8'))
@@ -68,7 +94,11 @@ class Desk:
             project['draft'].setdefault('upscaleSource','')
             project['draft'].setdefault('upscaleModel','relayvsr')
             for k,v in sr.DEFAULTS.items():project['draft'].setdefault(k,v)
+            if not project.get('deletedAt'):
+                self.ensure_project_dirs(pid,migrate=True)
+        self.sync_project_folder(self.db['current'],force=True)
         for j in sorted(s.history(),key=lambda entry:entry.get('start',0)):
+            self.documents.observe(j)
             if j['status']=='queued' and j.get('argv'):
                 try:
                     s.check(re.fullmatch(r'H3_[0-9a-f_]+',j['id']),'任务编号无效')
@@ -80,11 +110,162 @@ class Desk:
                     j.update(status='interrupted',end=time.time());s.persist(j)
         self.queue.sort(key=lambda j:j.get('position',1e6))
         if self.queue:self.db['paused']=True
+        self.documents.ready=True
         self.record('系统','工作台已连接',s.VERSION)
         threading.Thread(target=self.monitor,daemon=True).start()
     @property
     def project(self):return self.db['projects'][self.db['current']]
+    def unique_project_dir_name(self,name,exclude=None):
+        base=safe_segment(name,'project')
+        used={v.get('dir','').lower() for k,v in self.db['projects'].items() if k!=exclude and v.get('dir')}
+        root=self.s.output_dir()
+        cand=base;i=2
+        while cand.lower() in used or ((root/cand).exists() and self.db['projects'].get(exclude,{}).get('dir')!=cand):
+            cand=f'{base}_{i}';i+=1
+        return cand
+    def ensure_project_dirs(self,pid,migrate=False):
+        project=self.db['projects'][pid]
+        out_root=self.s.output_dir()
+        changed=False
+        if not project.get('dir'):
+            project['dir']=self.unique_project_dir_name(project.get('name',pid),exclude=pid)
+            changed=True
+        if not project.get('root'):
+            project['root']=str(out_root)
+            changed=True
+        base_root=Path(project['root'])
+        pdir=base_root/project['dir']
+        adir=pdir/ASSETS_SUB
+        odir=(pdir if project.get('portable') else out_root/project['dir'])/OUTPUTS_SUB
+        if project.get('documentId') and (not pdir.is_dir() or ('directoryKey' in project and project['directoryKey']!=project_files.directory_key(pdir))):
+            self.documents.warnings[pid]='项目目录已移动，请重新打开文件夹'
+            return pdir,adir,odir
+        try:
+            for sub in (odir,*(adir/b for b in DEFAULT_BINS)):sub.mkdir(parents=True,exist_ok=True)
+        except OSError:return pdir,adir,odir
+        folders=project.setdefault('folders',[])
+        for b in DEFAULT_BINS:
+            if b not in folders:folders.append(b);changed=True
+        if migrate:
+            locs=project.setdefault('locations',{})
+            for m in project['media']:
+                if m.get('diskPath') or m['file'].startswith('H3_'):continue
+                src=self.s.IN/m['file']
+                if not src.is_file():continue
+                folder=locs.get(m['file'],m.get('folder',''))
+                tdir=(adir/folder) if folder else adir
+                try:
+                    tdir.mkdir(parents=True,exist_ok=True)
+                    if not tdir.resolve().is_relative_to(adir.resolve()):continue
+                    ext=src.suffix.lower()
+                    dst=unique_path(tdir,safe_filename(m.get('name',m['file']),ext))
+                    shutil.copy2(src,dst)
+                    m['diskPath']=dst.relative_to(adir).as_posix()
+                    m['name']=dst.name
+                    changed=True
+                except OSError:continue
+        if changed and self.documents.ready:self.save()
+        return pdir,adir,odir
+    def project_dir(self,pid=None):
+        return self.ensure_project_dirs(pid or self.db['current'])[0]
+    def assets_dir(self,pid=None):
+        return self.ensure_project_dirs(pid or self.db['current'])[1]
+    def outputs_dir(self,pid=None):
+        return self.ensure_project_dirs(pid or self.db['current'])[2]
+    def resolve_asset(self,file_id):
+        order=[self.db['current']]+[k for k in self.db['projects'] if k!=self.db['current']]
+        for pid in order:
+            proj=self.db['projects'].get(pid)
+            if not proj:continue
+            m=next((x for x in proj['media'] if x['file']==file_id and x.get('diskPath')),None)
+            if not m:continue
+            roots=dict.fromkeys([Path(proj['root']) if proj.get('root') else self.s.output_dir(),self.s.output_dir(),self.s.OUT])
+            for root in roots:
+                adir=root/proj.get('dir','')/ASSETS_SUB
+                try:
+                    cand=adir/m['diskPath']
+                    if cand.is_file() and not cand.is_symlink() and cand.resolve(strict=True).is_relative_to(adir.resolve(strict=True)):
+                        return cand
+                except OSError:continue
+        return None
+    def save_upload(self,pid,folder,original,ext,writer):
+        adir=self.assets_dir(pid)
+        self.s.check(adir.is_dir() and pid not in self.documents.warnings,'项目已移动，请重新打开文件夹')
+        tdir=(adir/folder) if folder else adir
+        tdir.mkdir(parents=True,exist_ok=True)
+        self.s.check(tdir.resolve().is_relative_to(adir.resolve()),'目标目录无效')
+        dst=unique_path(tdir,safe_filename(original,ext))
+        try:
+            with dst.open('xb') as fp:writer(fp)
+        except Exception:
+            dst.unlink(missing_ok=True)
+            raise
+        rel=dst.relative_to(adir).as_posix()
+        file_id=secrets.token_hex(16)+ext.lower()
+        return file_id,dst.name,rel
+    def sync_project_folder(self,pid=None,force=False):
+        pid=pid or self.db['current']
+        now=time.monotonic()
+        if not force and now-self.sync_times.get(pid,0)<2.0:return
+        self.sync_times[pid]=now
+        proj=self.db['projects'].get(pid)
+        if not proj or proj.get('deletedAt'):return
+        adir=self.assets_dir(pid)
+        if not adir.is_dir() or pid in self.documents.warnings:return
+        try:adir_res=adir.resolve(strict=True)
+        except OSError:return
+        ext_map={ext:kind for kind,exts in self.s.kinds.items() for ext in exts}
+        known={m['diskPath']:m for m in proj['media'] if m.get('diskPath')}
+        used_ids={m['file'] for m in proj['media']}
+        folders=proj.setdefault('folders',[])
+        locs=proj.setdefault('locations',{})
+        seen_paths=set()
+        changed=False
+        for cur,dirs,files in os.walk(adir_res):
+            cur_p=Path(cur)
+            try:rel_dir=cur_p.relative_to(adir_res)
+            except ValueError:continue
+            if len(rel_dir.parts)>=24:dirs[:]=[]
+            dirs[:]=[d for d in dirs if not d.startswith('.') and not (cur_p/d).is_symlink()]
+            folder_str='' if rel_dir==Path('.') else rel_dir.as_posix()
+            if folder_str and not any(f==folder_str or f.startswith(folder_str+'/') for f in folders):
+                try:self.validate_folder(folder_str);folders.append(folder_str);changed=True
+                except ValueError:dirs[:]=[];continue
+            for fn in sorted(files):
+                if fn.startswith('.'):continue
+                fp=cur_p/fn
+                ext=fp.suffix.lower()
+                if ext not in ext_map or fp.is_symlink():continue
+                try:
+                    st=fp.stat()
+                    if not st.st_size:continue
+                except OSError:continue
+                rel=(rel_dir/fn).as_posix() if folder_str else fn
+                seen_paths.add(rel)
+                if rel in known:
+                    m=known[rel]
+                    if m.get('name')!=fn:m['name']=fn;changed=True
+                    continue
+                fid=hashlib.sha256((pid+':'+rel).encode('utf8')).hexdigest()[:32]+ext
+                if fid in used_ids:fid=secrets.token_hex(16)+ext
+                used_ids.add(fid)
+                asset=dict(file=fid,name=fn,type=ext_map[ext],diskPath=rel,time=st.st_mtime)
+                if folder_str:asset['folder']=folder_str
+                proj['media'].insert(0,asset)
+                locs[fid]=folder_str
+                changed=True
+        missing=[m for m in proj['media'] if m.get('diskPath') and m['diskPath'] not in seen_paths]
+        if missing:
+            gone={m['file'] for m in missing}
+            proj['media']=[m for m in proj['media'] if m['file'] not in gone]
+            if 'hidden' in proj:proj['hidden']=[f for f in proj['hidden'] if f not in gone]
+            for f in gone:locs.pop(f,None)
+            changed=True
+        if changed:
+            self.counter+=1
+            self.save()
     def save(self):
+        self.documents.save()
         t=self.path.with_suffix('.tmp')
         t.write_text(json.dumps(self.db,ensure_ascii=False),encoding='utf8')
         t.replace(self.path)
@@ -123,6 +304,7 @@ class Desk:
         self.last_poll=time.monotonic()
         with s.lock:
             pid=self.db['current']
+            self.sync_project_folder(pid)
             a=s.active
             running=None
             if a:
@@ -144,7 +326,7 @@ class Desk:
                 archived=[k for k,v in self.db["projects"].items() if v.get("archived")],deletedProjects={k:v['name'] for k,v in self.db['projects'].items() if v.get('deletedAt')},
                 events=[e for e in self.db['events'] if e['pid']==pid][:50],paused=self.db['paused'],
                 running=running,queue=[{k:j[k] for k in ('id','who','label','pid')} for j in self.queue],
-                gpu=self.gpu,seq=self.counter,clock=time.time(),outputs=str(self.db.get('outputDir') or s.OUT),
+                gpu=self.gpu,seq=self.counter,clock=time.time(),outputs=str(self.db.get('outputDir') or s.OUT),projectDir=str(self.project_dir(pid)),projectWarning=self.documents.warnings.get(pid,''),
                 historyRev=len(self.db.get('clearedHistory',{}).get(pid,[]))))
     def set_output(self,p,who,target):
         s=self.s
@@ -155,7 +337,9 @@ class Desk:
             if target!=s.output_dir():
                 if target==s.OUT:self.db.pop('outputDir',None)
                 else:self.db['outputDir']=str(target)
-                try:self.record(who,'视频输出目录',str(target))
+                try:
+                    self.ensure_project_dirs(self.db['current'])
+                    self.record(who,'项目根目录',str(target))
                 except OSError:
                     if previous:self.db['outputDir']=previous
                     else:self.db.pop('outputDir',None)
@@ -178,7 +362,7 @@ class Desk:
     def validate_folder(self,name):
         # A bin is project metadata only. Never resolve it as a filesystem path.
         self.s.check(isinstance(name,str) and 0<len(name)<=480 and name.count('/')<24
-            and all(0<len(v)<=96 and v.strip() and v not in ('.','..') and not re.search(r'[\\\x00-\x1f]',v) for v in name.split('/')),
+            and all(0<len(v)<=96 and v.strip() and v not in ('.','..') and not re.search(r'[\\:\x00-\x1f]',v) for v in name.split('/')),
             '文件夹名称或层级无效')
     def clear_history(self,p,who):
         s=self.s
@@ -259,6 +443,7 @@ class Desk:
             uid=secrets.token_hex(6)
             projects[uid]=blank(name,gpu_blackwell(s))
             self.db['current']=uid
+            self.ensure_project_dirs(uid)
             self.record(who,'新建项目',name)
             return
         target=p.get('target',current if op=='rename' else None)
@@ -272,7 +457,16 @@ class Desk:
             s.check(p.get('confirm') is True and target!=current and project.get('deletedAt')
                     and p.get('deletedAt')==project['deletedAt'] and p.get('expectedName')==project['name'],
                     '请重新确认要彻底删除的项目')
-            # Only remove workspace data. Media and render logs can still be referenced elsewhere.
+            s.check(type(p.get('recycleFolder',False))==bool,'无效的回收选项')
+            if p.get('recycleFolder'):self.documents.recycle(p)
+            elif project.get('documentId'):
+                # Tag older local records before detaching so a later open can
+                # distinguish them from unrelated jobs with the same ID.
+                for key in self.documents.jobs.get(target,{}):
+                    meta=s.JOBS/(key+'.json')
+                    if not meta.is_file():continue
+                    old=json.loads(meta.read_bytes())
+                    if old.get('pid','local')==target and not old.get('documentId'):s.persist(old)
             previous=copy.deepcopy(self.db)
             del projects[target]
             self.db.get('clearedHistory',{}).pop(target,None)
@@ -282,19 +476,44 @@ class Desk:
                 self.db=previous
                 raise
             self.changes.pop(target,None)
+            self.documents.saved.pop(target,None)
+            self.documents.jobs.pop(target,None)
+            self.documents.warnings.pop(target,None)
             return
         if op=='restore':
             s.check(project.get('deletedAt'),'项目已恢复')
             del project['deletedAt']
+            self.ensure_project_dirs(target,migrate=True)
             self.record(who,'恢复项目',project['name'])
             return
         s.check(not project.get('deletedAt'),'项目已删除，请先恢复')
         s.check(p.get('expectedName',project['name'])==project['name'],'项目名称已变更，请重新打开项目列表')
         if op=='switch':
             self.db['current']=target
+            self.ensure_project_dirs(target)
+            self.sync_project_folder(target,force=True)
             self.record(who,'切换项目',project['name'])
         elif op=='rename':
+            old_dir=project.get('dir')
             project['name']=name
+            if old_dir and target not in self.documents.warnings and not any(j.get('pid','local')==target for j in self.queue+([s.active] if s.active else [])):
+                new_dir=self.unique_project_dir_name(name,exclude=target)
+                root=Path(project.get('root') or s.output_dir())
+                old_path,new_path=root/old_dir,root/new_dir
+                if new_dir!=old_dir and old_path.is_dir() and not new_path.exists():
+                    try:
+                        old_path.rename(new_path)
+                        project['dir']=new_dir
+                        old_out=str((old_path/OUTPUTS_SUB).resolve())
+                        new_out=str((new_path/OUTPUTS_SUB).resolve())
+                        for jf in s.JOBS.glob('H3_*.json'):
+                            try:
+                                jd=json.loads(jf.read_text(encoding='utf8'))
+                                if jd.get('pid','local')==target and jd.get('outputDir') and Path(jd['outputDir']).resolve().is_relative_to(old_out):
+                                    jd['outputDir']=str(Path(new_out)/Path(jd['outputDir']).resolve().relative_to(old_out))
+                                    s.persist(jd)
+                            except (OSError,ValueError):continue
+                    except OSError:pass
             self.record(who,'项目更名',name,target)
         elif op=='delete':
             if target==current:
@@ -302,6 +521,7 @@ class Desk:
                 if next_id is None:
                     next_id=secrets.token_hex(6)
                     projects[next_id]=blank('未命名项目',gpu_blackwell(s))
+                    self.ensure_project_dirs(next_id)
                 self.db['current']=next_id
             # Keep project identity, draft, asset links, and history intact for restore.
             project['deletedAt']=time.time()
@@ -348,13 +568,42 @@ class Desk:
                 file=p.get('file')
                 if folder or not file:self.validate_folder(folder)
                 folders=proj.setdefault('folders',[])
+                adir=self.assets_dir(pid)
+                s.check(adir.is_dir() and pid not in self.documents.warnings,'项目已移动，请重新打开文件夹')
+                asset=None
                 if file:
                     asset=next((m for m in proj['media'] if m['file']==file),None)
                     s.check(asset is not None,'当前项目没有此素材')
                     if p.get('displayName'):
-                        name=p['displayName'].strip()
-                        s.check(0<len(name)<=180 and not re.search(r'[\\/\x00-\x1f]',name),'素材名称无效')
-                        asset['name']=name
+                        new_name=p['displayName'].strip()
+                        s.check(0<len(new_name)<=180 and not re.search(r'[\\/\x00-\x1f]',new_name),'素材名称无效')
+                if folder:
+                    tdir=adir/folder
+                    tdir.mkdir(parents=True,exist_ok=True)
+                    s.check(tdir.resolve().is_relative_to(adir.resolve()),'文件夹路径无效')
+                if asset is not None:
+                    new_name=asset['name']
+                    if p.get('displayName'):
+                        new_name=p['displayName'].strip()
+                        asset['name']=new_name
+                    if not asset['file'].startswith('H3_'):
+                        src=self.resolve_asset(file) if asset.get('diskPath') else (s.IN/file)
+                        if src and src.is_file():
+                            tdir=(adir/folder) if folder else adir
+                            tdir.mkdir(parents=True,exist_ok=True)
+                            ext=src.suffix.lower()
+                            target_name=safe_filename(new_name,ext)
+                            dst=tdir/target_name
+                            try:
+                                if src.resolve()!=dst.resolve():
+                                    dst=unique_path(tdir,target_name)
+                                    if asset.get('diskPath'):src.replace(dst)
+                                    else:shutil.copy2(src,dst)
+                                asset['diskPath']=dst.relative_to(adir).as_posix()
+                                asset['name']=dst.name
+                            except OSError:pass
+                    if folder:asset['folder']=folder
+                    else:asset.pop('folder',None)
                     proj.setdefault('locations',{})[file]=folder
                 if folder and folder not in folders:folders.append(folder)
                 name=next((a['name'] for a in proj['media'] if a['file']==file),'')
@@ -469,8 +718,10 @@ class Desk:
             if isinstance(p.get('label'),str):p['label']=pro.clean_name(p['label'])
             if not upscale and p['seed']==-1:p['seed']=secrets.randbelow(2147483647)
             key=datetime.now().strftime('H3_%Y%m%d_%H%M%S_')+secrets.token_hex(3)
-            destination=s.output_dir()
-            s.check(s.checked_output(str(destination),True)==destination,'请重新选择视频输出目录')
+            destination=self.outputs_dir(pid)
+            s.check(self.project_dir(pid).is_dir() and pid not in self.documents.warnings,'项目已移动，请重新打开文件夹')
+            destination.mkdir(parents=True,exist_ok=True)
+            s.check(s.checked_output(str(destination),True)==destination,'请重新选择项目根目录')
             args=s.build(p,key,{} if upscale else s.scan(),destination)
             filename=pro.output_name(p,key,self.project['name'])
             args[-1]=str(destination/filename)
