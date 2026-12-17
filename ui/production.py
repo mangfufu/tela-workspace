@@ -24,10 +24,10 @@ GROUPS={
  '路径与输出':[
  ('models','模型根目录','folder','models/'),('cache','缓存目录','folder','引擎默认'),
  ('spill-dir','临时文件目录','folder','引擎默认'),('offline','离线模式','on|off','引擎默认'),
- ('name','文件命名','name','{project}_{label}_{seed}_{date}'),
+ ('name','文件命名','name','{project}-{label}-{seq}'),
  ('crf','视频 CRF','0:51:1','16'),('pix-fmt','像素格式','yuv420p|yuv444p','yuv420p'),
  ('metadata','文件元数据','sidecar|embed|none','独立 JSON')],
- '服务与诊断':[('resident','推理方式','render|serve','单次渲染'),('port','本机服务端口','1024:65535:1','8765')],
+ '服务与诊断':[('resident','推理方式','render|serve','常驻服务'),('port','本机服务端口','1024:65535:1','8765')],
  '采样与引导':[
  ('negative','负面提示词','memo','CFG 大于 1 时生效'),('shift','自定义 Shift','shift','视频 / 音频，如 6/3'),
  ('knots','采样节点','csv','逗号分隔，步数 + 1 个值'),('guidance','引导策略','guidance','off / linear / apg / tcfg'),
@@ -168,13 +168,60 @@ def label_file(j):
     return j.get('outputName') or target(j.get('params',{}),j['id'])
 def clean_name(name):
     return re.sub(r'\s*[\u00b7\u2022\u2219\u22c5\u2027\u30fb]\s*',' ',name).strip()
-def output_name(p,key,project):
-    template=p.get('engine',{}).get('name')
-    if not template:return target(p,key)
-    for field,val in dict(project=project,label=p.get('label') or 'Tela',seed=p.get('seed'),date=key[3:18]).items():
-        template=template.replace('{'+field+'}',str(val))
-    name=re.sub(r'[\\/:*?"<>|\x00-\x1f]','_',clean_name(template)).strip(' .')[:90]
-    return (name+'_' if name else '')+target(p,key)
+DEFAULT_NAME_TEMPLATE='{project}-{label}-{seq}'
+RESERVED_WIN={'CON','PRN','AUX','NUL',*(f'COM{i}' for i in range(1,10)),*(f'LPT{i}' for i in range(1,10))}
+def valid_output_filename(filename,ext):
+    return (isinstance(filename,str) and 0<len(filename)<=180 and filename.lower().endswith(ext)
+            and Path(filename).name==filename and filename not in ('.','..')
+            and ':' not in filename and not re.search(r'[\\/\x00-\x1f]',filename))
+def _clean_part(text,fallback,limit=48):
+    s=re.sub(r'[\\/:*?"<>|\x00-\x1f]+','_',clean_name(str(text or ''))).strip(' .-')
+    if not s or s in ('.','..'):s=fallback
+    if s.upper().split('.')[0] in RESERVED_WIN:s='_'+s
+    return s[:limit].rstrip(' .-') or fallback
+def output_name(p,key,project,destination=None,reserved=()):
+    ext=extension(p)
+    template=(p.get('engine',{}).get('name') or '').strip() or DEFAULT_NAME_TEMPLATE
+    fields=dict(
+        project=_clean_part(project,'项目',40),
+        label=_clean_part(p.get('label'),'镜头',48),
+        seed=str(p.get('seed','')),
+        date=key[3:18] if len(key)>=18 else key,
+        id=key,
+    )
+    existing={str(n).lower() for n in reserved if n}
+    if destination:
+        try:
+            if Path(destination).is_dir():
+                existing.update(f.name.lower() for f in Path(destination).iterdir())
+        except OSError:pass
+    def render_stem(tpl):
+        for k,v in fields.items():tpl=tpl.replace('{'+k+'}',v)
+        stem=re.sub(r'[\\/:*?"<>|\x00-\x1f]+','_',clean_name(tpl)).strip(' .')[:120].rstrip(' .')
+        if not stem or stem in ('.','..'):stem=key
+        if stem.upper().split('.')[0] in RESERVED_WIN:stem='_'+stem
+        return stem
+    if '{seq}' in template:
+        marker='__SEQ__'
+        stem_tpl=render_stem(template.replace('{seq}',marker))
+        pat=re.compile('^'+re.escape(stem_tpl).replace(re.escape(marker),r'(\d+)')+re.escape(ext)+'$',re.I)
+        highest=0
+        for name in existing:
+            m=pat.match(name)
+            if m:highest=max(highest,int(m.group(1)))
+        seq=highest+1
+        while True:
+            cand=stem_tpl.replace(marker,f'{seq:03d}')+ext
+            if cand.lower() not in existing:return cand
+            seq+=1
+    stem=render_stem(template)
+    cand=stem+ext
+    if cand.lower() not in existing:return cand
+    seq=2
+    while True:
+        cand=f'{stem}-{seq:03d}{ext}'
+        if cand.lower() not in existing:return cand
+        seq+=1
 
 
 def decorate(s,p,key,files,args,dst):
@@ -234,7 +281,7 @@ def decorate(s,p,key,files,args,dst):
         i=args.index('--knots');del args[i:i+2]
     if e.get('vram'):put('vram-budget',e['vram'])
     if compat.supports(s,'preview') and tool not in ('ideogram','image','still','wav'):
-        serve_eligible=e.get('resident')=='serve' and compat.supports(s,'resident') and mode in ('ref','text') and set(x)<={'spectral'}
+        serve_eligible=e.get('resident')=='serve' and compat.supports(s,'resident') and mode in ('ref','text') and compat.resident_pro(s,x)
         preview=e.get('preview','off' if serve_eligible else 'linear')
         put('preview',preview)
         if preview!='off' and 'preview-scale' in e and compat.supports(s,'preview-scale'):put('preview-scale',e['preview-scale'])
@@ -403,6 +450,7 @@ def ops(desk,p,who):
         if a=='engine':
             opts=validate(p['options'],True)
             need(p.get('base',{})==desk.db.get('engine',{}),'设置已变化，请重新打开')
+            if compat.supports(s,'resident'):opts.setdefault('resident','serve')
             if opts.get('models')!=desk.db.get('engine',{}).get('models'):
                 need(not s.active and not desk.queue,'请在队列空闲时切换模型目录')
                 if opts.get('models'):need((Path(opts['models'])/'diffusion_models').is_dir(),'根目录下缺少 diffusion_models')

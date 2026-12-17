@@ -1,0 +1,185 @@
+"""Disposable workspace. Real FFmpeg, shared queue, synthetic renderer."""
+import tempfile, shutil, time, threading
+from pathlib import Path
+from unittest.mock import patch
+import server as s
+from workspace import Desk
+import segments as seg
+
+
+def simulate(j,args):
+    path=Path(args[-1])
+    shutil.copyfile(args[args.index('--ref')+1],path)
+    with s.lock:
+        j.update(status='done',end=time.time())
+        s.active=None
+        s.persist(j)
+        s.desk.finished(j)
+
+
+def check():
+    with tempfile.TemporaryDirectory() as root,patch.object(Desk,'monitor',lambda self:None):
+        s.DATA=Path(root)
+        s.IN=s.DATA/'inputs'
+        s.JOBS=s.DATA/'jobs'
+        s.OUT=s.DATA/'output'
+        for path in (s.IN,s.JOBS,s.OUT):path.mkdir()
+        s.VERSION='0.5.23'
+        s.GPU='Demo'
+        desk=s.desk=Desk(s)
+        file='a'*32+'.mp4'
+        seg.ff('-f','lavfi','-i','testsrc2=duration=20:size=320x180:rate=30','-f','lavfi','-i',
+               'sine=frequency=440:duration=20','-c:v','libx264','-c:a','aac',s.IN/file)
+        desk.uploaded('local','Test',dict(file=file,type='video',name='Reference.mp4'))
+        desk.project['draft'].update(prompt='Test',refs=[],forceAudio=True,view=file)
+        files=s.scan()
+        for f in files.values():
+            if not f['installed']:f.update(installed=True,path=f['name'])
+        def send(op,**args):
+            p=dict(act=op,rev=desk.project['rev'],pid='local',group=desk.project.get('segments',{}).get('id'),**args)
+            seg.edit(desk,p,'Test')
+            for _ in range(400):
+                if not desk.segment_owner:break
+                time.sleep(.1)
+            g=desk.project['segments']
+            assert g['status']=='done',g.get('error') or g['status']
+            return g
+        with patch.object(s,'run',simulate),patch.object(s,'scan',lambda:files):
+            import sys
+            if '--browser' in sys.argv:return browser(desk)
+            g=send('start',source=file,lengths=[96,192,72,120],options=dict(auto=True))
+            assert desk.project['draft']['refs']==[]
+            assert seg.edit(desk,dict(pid='local',rev=desk.project['rev'],act='probe',source=g['result']+'.mp4'),'Test')['frames']==480
+            assert [r['start'] for r in g['parts']]==[0,84,276,348]
+            assert seg.probe(s.clip_path(g['result']+'.mp4'))[:2]==(480,True)
+            assert all('--first-frame' in j['argv'] for j in s.history() if j.get('segment',{}).get('index'))
+            other=g['result']+'.mp4'
+            desk.project['draft']['refs']=[dict(type='video',file=other)]
+            send('retry',index=1)
+            assert desk.project['draft']['refs']==[dict(type='video',file=other)]
+            desk.project['draft']['refs']=[]
+            assert len(g['parts'][1]['versions'])==2
+            send('select',index=1,version=0)
+            for mode in ('direct','fade'):
+                send('merge',join=mode)
+                assert seg.probe(s.clip_path(g['result']+'.mp4'))[:2]==(480,True)
+            seg.validate_document(desk.project)
+            restored,history,_=desk.documents.read(desk.project_dir())
+            assert restored['segments']['result']==g['result']
+            assert sum(bool(j.get('segment')) for j in history)==5
+            assert all(s.job_dir(j).joinpath(s.pro.label_file(j)).is_file() for j in history)
+            assert len(list(s.IN.glob('*')))==1
+            assert [p['at'] for p in seg.plan(file,480,[96,192,72,120],{'overlap':0},[])['parts']]==[0,96,288,360]
+            paths=[seg.path_for(desk,'local',seg.current(r)['id']) for r in g['parts']]
+            for sound in ('generated','none'):
+                output=s.DATA/(sound+'.mp4')
+                seg.assemble(paths,g['parts'],None,sound,'fade',output)
+                assert seg.probe(output)[:2]==(480,sound=='generated')
+            transitions=s.DATA/'cuts.mp4'
+            seg.ff('-f','lavfi','-i','color=black:s=160x96:d=1:r=24','-f','lavfi','-i',
+                   'color=white:s=160x96:d=1:r=24','-filter_complex','[0:v][1:v]concat=n=2:v=1:a=0',transitions)
+            assert seg.scene(transitions,24) and not seg.scene(transitions,18)
+            desk.db['paused']=True
+            req=dict(rev=desk.project['rev'],pid='local',group=g['id'])
+            desk.project['draft']['refs']=[dict(type='video',file=file)]
+            seg.edit(desk,dict(req,act='start',source=other,lengths=[240,240]),'Test')
+            assert desk.project['segments']['source']==other and desk.project['draft']['refs'][0]['file']==file
+            for _ in range(100):
+                if desk.queue:break
+                time.sleep(.05)
+            assert len(desk.queue)==1 and len(list(s.IN.glob('*.mp4')))==3
+            req['group']=desk.project['segments']['id']
+            seg.edit(desk,dict(req,act='cancel'),'Test')
+            for _ in range(100):
+                if not desk.segment_owner:break
+                time.sleep(.05)
+            assert not desk.queue and desk.project['segments']['status']=='cancelled'
+            desk.db['paused']=False
+            seg.edit(desk,dict(req,act='open',id=g['id']),'Test')
+            assert desk.project['segments']['result']==g['result']
+            assert len(list(s.IN.glob('*')))==1
+            print('PASS serial, carry, smart, retry, versions, direct, fade, source audio')
+
+
+def browser(desk):
+    from playwright.sync_api import sync_playwright
+    srv=s.LocalServer(('127.0.0.1',0),s.Handler)
+    s.URL='http://127.0.0.1:'+str(srv.server_port)
+    threading.Thread(target=srv.serve_forever,daemon=True).start()
+    with sync_playwright() as pw:
+        b=pw.chromium.launch(channel='msedge',headless=True,args=['--disable-gpu'])
+        errors=[]
+        for lang in ('en-US','zh-CN'):
+            page=b.new_page(locale=lang,viewport={'width':1440,'height':900})
+            page.on('pageerror',lambda err:errors.append(str(err)))
+            page.route('**/api/updates',lambda r:r.fulfill(json={'workspace':{'status':'current'},'engine':{'status':'current'}}))
+            page.goto(s.URL)
+            page.set_default_timeout(9000)
+            page.wait_for_function("()=>!!window.segmentsUI&&!!live")
+            page.click('#segmentsToggle')
+            page.wait_for_selector('#sgNext')
+            assert page.locator('#sgStrip article').count()==3
+            grip=page.locator('#sgRuler i').first.bounding_box()
+            x,y=grip['x']+grip['width']/2,grip['y']+grip['height']/2
+            page.mouse.move(x,y)
+            page.mouse.down()
+            page.mouse.move(x+40,y,steps=3)
+            page.mouse.up()
+            page.wait_for_function("()=>Number(document.querySelector('#sgLength').value)>5")
+            page.click('#sgDivide')
+            page.click('#sgNext')
+            assert page.locator('#sgStrip article').first.get_attribute('data-index')=='1'
+            page.click('#sgPrev')
+            for i,n in enumerate((4,8,3)):
+                page.click(f'article[data-index="{i}"] header')
+                page.fill('#sgLength',str(n))
+                page.locator('#sgLength').press('Tab')
+            assert page.evaluate("()=>[...document.querySelectorAll('#sgRuler button')].map(el=>el.title)")==['0 s','4 s','12 s']
+            assert page.evaluate('''()=>[...document.querySelectorAll('#sgStrip article')].every((a,i)=>{
+                const b=document.querySelectorAll('#sgRuler button')[i].getBoundingClientRect(),rect=a.getBoundingClientRect()
+                return Math.abs(b.left-rect.left)<1&&Math.abs(b.right-rect.right)<1&&!a.querySelector('video').controls
+            })''')
+            page.click('#sgNext')
+            assert page.evaluate("()=>[...document.querySelectorAll('.sgControls input')].map(n=>[+n.min,+n.max])")==[[96,287],[288,359],[360,479]]
+            page.wait_for_function("()=>[...document.querySelectorAll('#sgStrip video')].every(v=>v.readyState>=2)")
+            page.locator('.sgControls input').last.fill('475')
+            page.wait_for_function("()=>document.querySelector('#sgStrip article:last-of-type video').currentTime>=19.75")
+            page.locator('.sgControls button').nth(6).click()
+            page.wait_for_function("()=>document.querySelector('#sgStrip article:last-of-type video').paused")
+            assert page.evaluate("()=>document.querySelector('#sgStrip article:last-of-type video').currentTime")<=20
+            page.click('#sgPrev')
+            if lang=='en-US':
+                page.click('#segmentsToggle')
+                page.close()
+                continue
+            page.click('#sgStart')
+            page.wait_for_selector('#sgMerge:enabled',timeout=30000)
+            page.click('#sgMerge')
+            page.wait_for_selector('#sgWatch',timeout=30000)
+            page.wait_for_function("()=>!segmentsUI.active()&&moving()?.readyState>=2&&showing===live.project.segments.result+'.mp4'")
+            assert not page.locator('#workspaceDialog').is_visible()
+            page.click('#segmentsToggle')
+            assert page.locator('#sgStrip article').count()==3
+            assert page.locator('#sgHint').inner_text()=='留空时沿用主提示词'
+            assert page.locator('#sgPrompt').input_value()=='Test'
+            page.click('#sgWatch')
+            assert page.locator('#stage').is_visible()
+            page.click('#segmentsToggle')
+            page.click('#segmentsToggle')
+            result=desk.project['segments']['result']
+            page.locator(f'.take[data-id="{result}"] [data-show]').first.click()
+            page.click('#segmentsToggle')
+            page.wait_for_function("id=>document.querySelector('#sgStrip video')?.src.includes('/clip/'+id+'.mp4')",arg=result)
+            assert page.evaluate("d.refs.length")==0
+            page.reload()
+            page.wait_for_function("()=>!!live")
+            page.click('#segmentsToggle')
+            page.wait_for_selector('#sgWatch')
+            page.close()
+        b.close()
+        assert not errors,errors
+    srv.shutdown();srv.server_close()
+    print('PASS browser, both languages, custom cuts, render, merge and reopen')
+
+
+if __name__=='__main__':check()

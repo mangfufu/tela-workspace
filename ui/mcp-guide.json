@@ -1,0 +1,22 @@
+{
+  "zh": {
+    "start": "先用 tela_status 读取当前项目 pid、版本 rev 和队列。写操作带上最新 pid 和 rev。冲突时重读状态和相关字段，保留用户修改。只通过共享草稿操作。",
+    "assets": "用 tela_read 查询 resource=assets。已有素材复用 file 编号，新素材用 tela_import 传本机绝对路径。先读 draft.refs，再合并参考，避免覆盖已有选择。",
+    "edit": "用 tela_read 传 resource=draft 和 path=prompt 等字段。用 tela_write 传 operation=edit 和 data={\"changes\":{\"prompt\":\"新提示词\"}}，只提交变化项。修改后取新 rev。",
+    "render": "用 tela_write 执行 check 预检。用户要求生成时再执行 render，记录任务 id。提交超时先查队列和历史，避免重复生成。",
+    "wait": "用 tela_wait 传 id 或分段 group。seconds 设为小于客户端超时的值，最长 3600 秒。超时仅结束等待。需要诊断时才用 tela_read 取 resource=log 和任务 id。",
+    "segments": "用监视器视频的 file 作为 probe 和 start 的 source，无需修改草稿参考。用 tela_read 查询 segments。用 tela_write 传 operation=segments，data.act 可为 probe、start、retry、select、merge。lengths 按帧，prompts 按段，空白沿用主提示词。重试只选问题段，合成前核对版本。",
+    "ui": "用 tela_tabs 选页面。tela_ui 带 tab、pid、rev 和 steps，先 list 找控件，再 click 或 set，最后 read 核对。字号在 #settings 的界面页，调 #fontSize 后点 #opApply。系统弹窗可能需要用户操作。",
+    "projects": "用 tela_read 查询 projects。切换项目后重读 pid 和 rev。删除、彻底删除和清空记录要核对范围及用户授权。保留本地路径、日志和私人素材的隐私。"
+  },
+  "en": {
+    "start": "Read pid, rev and queue with tela_status. Pass current pid and rev on writes. On conflicts reread the affected fields and preserve user edits. Work through the shared draft.",
+    "assets": "Read assets via tela_read. Reuse file IDs or pass an absolute local path to tela_import. Read draft.refs before merging references to preserve selections.",
+    "edit": "Use tela_read with resource=draft and path=prompt or another field. Use tela_write with operation=edit and data={\"changes\":{\"prompt\":\"new prompt\"}}. Send changed fields only and obtain the new rev.",
+    "render": "Use tela_write with check for preflight. For a requested generation call render and keep the job id. Check queue and history before retrying a timed-out submission.",
+    "wait": "Pass id or group to tela_wait. Set seconds below the client timeout, up to 3600. A timeout ends only the wait. Read log with job id only for diagnostics.",
+    "segments": "Use the monitor video's file ID as source for probe and start. Keep draft references intact. Read segments first. Use tela_write with operation=segments and data.act probe, start, retry, select or merge. lengths uses frames. Blank prompts inherit the main prompt. Retry affected segments and verify versions before merging.",
+    "ui": "Choose a tab via tela_tabs. Pass tab, pid, rev and steps to tela_ui. List controls, click or set, then read back. For font size open #settings, choose Interface, set #fontSize and click #opApply. Native dialogs may need the user.",
+    "projects": "Read projects and refresh pid and rev after switching. Verify scope and authorization before delete, purge or clearing history. Keep paths, logs and media private."
+  }
+}

@@ -1,0 +1,441 @@
+"""Frame-based serial reference rendering and non-destructive assembly."""
+import copy, json, re, secrets, subprocess, threading, time
+from pathlib import Path
+from datetime import datetime
+import production as pro
+
+FPS = 24
+OPTIONS = dict(overlap=12, anchor=True, scenes=True, follow=True, auto=False, join='smart')
+BUSY = ('preparing', 'rendering', 'merging')
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def run(*args):
+    result = subprocess.run(list(map(str, args)), capture_output=True, timeout=300,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    require(not result.returncode, result.stderr.decode('utf8', 'replace')[:450] or '媒体处理失败')
+    return result.stdout
+
+
+def probe(path):
+    data = json.loads(run('ffprobe', '-v', 'error', '-protocol_whitelist', 'file', '-show_entries',
+                          'stream=codec_type,duration,width,height:format=duration', '-of', 'json', path))
+    streams = data['streams']
+    v = next((a for a in streams if a['codec_type']=='video'), None)
+    require(v, '找不到视频流')
+    return round(float(v.get('duration') or data['format']['duration'])*FPS), any(
+        a['codec_type']=='audio' for a in streams), (v['width'], v['height'])
+
+
+def ff(*args):
+    return run('ffmpeg', '-nostdin', '-v', 'error', '-n', *args)
+
+
+def source_args(src, start):
+    return ['-protocol_whitelist', 'file', '-ss', str(start/FPS), '-i', src]
+
+
+def clip(src, dst, start, count, audio):
+    # Pad only the model input. The assembly timeline never includes padding.
+    af = ['-af', 'apad', '-c:a', 'aac'] if audio else ['-an']
+    ff(*source_args(src, start), '-vf', 'fps=24,tpad=stop_mode=clone:stop_duration=2',
+       '-t', count/FPS, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', 15, '-pix_fmt', 'yuv420p', *af, dst)
+
+
+def samples(src, start, n):
+    raw = ff(*source_args(src, start), '-vf', 'fps=24,scale=48:27:flags=area,format=rgb24',
+             '-frames:v', n, '-f', 'rawvideo', '-')
+    size = 48*27*3
+    return [raw[i:i+size] for i in range(0, len(raw)-size+1, size)]
+
+
+def diff(a, b):
+    return sum(abs(i-j) for i,j in zip(a,b))/len(a)
+
+
+def scene(src, at):
+    frames = samples(src, at-2, 4)
+    if len(frames)<4:return False
+    a,b,c = [diff(x,y) for x,y in zip(frames, frames[1:])]
+    return b>max(26, 2.2*max(a,c))
+
+
+def best(left, right, offset, overlap):
+    if overlap<2:return 0
+    a,b = samples(left,offset,overlap+1),samples(right,0,overlap+1)
+    def score(i):
+        motion = abs(diff(a[i-1], a[i])-diff(b[i-1], b[i]))
+        return diff(a[i], b[i])+motion*.45+diff(a[i-1], b[i])*.35
+    n = min(len(a),len(b))
+    return min(range(1,n),key=score)-overlap if n>1 else 0
+
+
+def assemble(paths, parts, source, audio, join, dest):
+    args, graph, cuts, fades = [], [], [0], [0]
+    sizes = set()
+    for i,(path,p) in enumerate(zip(paths,parts)):
+        length, sound, size = probe(path)
+        sizes.add(size)
+        require(length >= p['end']-p['start'], f'第 {i+1} 段视频过短')
+        require(audio!='generated' or sound,'片段缺少声音，请统一声音设置')
+        args.extend(['-protocol_whitelist','file','-i',path])
+        if not i:continue
+        n = p['at']-p['start']
+        delta = p.get('manual')
+        if delta is None:
+            delta = best(paths[i-1],path,p['start']-parts[i-1]['start'],n) if join=='smart' else 0
+        require(type(delta)==int and -n<=delta<=0,'接点超出重叠区')
+        p['cut'] = delta
+        cuts.append(p['at']+delta)
+        fades.append(min(5,n+delta) if join=='fade' else 0)
+    require(len(sizes)==1,'各段分辨率不同，请统一后再合成')
+    cuts.append(parts[-1]['end'])
+    for i,p in enumerate(parts):
+        n = fades[i]
+        begin,end = cuts[i]-n-p['start'], cuts[i+1]-p['start']
+        graph.append(f'[{i}:v:0]fps=24,trim=start_frame={begin}:end_frame={end},setpts=PTS-STARTPTS,setsar=1,format=yuv420p,settb=1/24[v{i}]')
+        if audio=='generated':
+            graph.append(f'[{i}:a:0]aresample=48000,apad,atrim=start_sample={begin*2000}:end_sample={end*2000},asetpts=PTS-STARTPTS[a{i}]')
+        if not i:
+            video, track = 'v0','a0'
+            continue
+        # Blend only the shared frames. Frame-count trims avoid rounding drift
+        # across a chain of joins, including a hard cut between dissolves.
+        if n:
+            point=cuts[i]-n
+            graph.extend([
+                f'[{video}]split[l{i}][aL{i}]',
+                f'[l{i}]trim=end_frame={point}[left{i}]',
+                f'[aL{i}]trim=start_frame={point},setpts=PTS-STARTPTS[tail{i}]',
+                f'[v{i}]split[aR{i}][r{i}]',
+                f'[aR{i}]trim=end_frame={n}[head{i}]',
+                f'[r{i}]trim=start_frame={n},setpts=PTS-STARTPTS[right{i}]',
+                f"[tail{i}][head{i}]blend=all_expr='A+(B-A)*N/{n+1}':shortest=1[mix{i}]"
+            ])
+            join_inputs=f'[left{i}][mix{i}][right{i}]concat=n=3'
+        else:
+            join_inputs=f'[{video}][v{i}]concat=n=2'
+        graph.append(f'{join_inputs}:v=1:a=0,settb=1/24,setpts=N[o{i}]')
+        video = f'o{i}'
+        if audio=='generated':
+            mix = f'acrossfade=ns={n*2000}' if n else 'concat=n=2:v=0:a=1'
+            graph.append(f'[{track}][a{i}]{mix}[t{i}]')
+            track = f't{i}'
+    sound = ['-an']
+    if audio=='source':
+        args.extend(['-protocol_whitelist','file','-i',source])
+        sound = ['-map',f'{len(paths)}:a:0','-af','apad','-c:a','aac','-b:a','192k']
+    elif audio=='generated':
+        sound = ['-map',f'[{track}]','-c:a','aac','-b:a','192k']
+    graph.append(f'[{video}]trim=end_frame={cuts[-1]}[out]')
+    ff(*args,'-filter_complex_threads',2,'-filter_complex',';'.join(graph),'-map','[out]',*sound,
+       '-t',cuts[-1]/FPS,'-r',24,'-c:v','libx264','-crf',16,'-preset','fast','-pix_fmt','yuv420p','-movflags','+faststart',dest)
+    require(probe(dest)[0]==cuts[-1],f'合成时长异常 {probe(dest)[0]} / {cuts[-1]}')
+
+
+def plan(src, frames, lengths, options, prompts):
+    require(isinstance(lengths,list) and 1<=len(lengths)<=64 and
+            all(type(n)==int and 5<=n<=651 for n in lengths) and sum(lengths)==frames,'请检查片段时长和总时长')
+    require(isinstance(prompts,list) and all(isinstance(v,str) and len(v)<=32000 for v in prompts),'提示词无效')
+    opt = {**OPTIONS, **{k:options[k] for k in OPTIONS if k in options}}
+    require(type(opt['overlap'])==int and 0<=opt['overlap']<=48 and opt['join'] in ('smart','direct','fade')
+            and all(type(opt[k])==bool for k in ('anchor','scenes','follow','auto')),'分段设置无效')
+    parts,at = [],0
+    for i,n in enumerate(lengths):
+        overlap = min(opt['overlap'], lengths[i-1]//2, n//2) if i else 0
+        count = 5+17*((n+overlap-5+16)//17)
+        require(count<=651,f'第 {i+1} 段过长，请缩短或减少重叠')
+        parts.append(dict(at=at,start=at-overlap,end=at+n,prompt=prompts[i] if i<len(prompts) else '',
+                          versions=[],selected=-1))
+        at+=n
+    return dict(id=secrets.token_hex(6),source=src,options=opt,parts=parts,status='idle',index=0)
+
+
+def current(row):
+    return row['versions'][row['selected']] if row['versions'] else {}
+
+
+def path_for(desk, pid, key):
+    require(isinstance(key,str) and re.fullmatch('H3_[0-9a-f_]+',key),'片段编号无效')
+    require(key in desk.documents.jobs.get(pid,{}),'找不到项目片段')
+    path = desk.s.clip_path(key+'.mp4')
+    require(path.is_file() and path.resolve()==path,'片段文件不存在')
+    return path
+
+
+def source(desk, file):
+    project=desk.project
+    require(isinstance(file,str) and file and (
+        any(m['file']==file and m['type']=='video' for m in project['media']) or
+        any(j['id']+'.mp4'==file and j['status']=='done' and j.get('pid','local')==desk.db['current']
+            for j in desk.history(True))
+    ),'请在监视器打开当前项目的视频')
+    return file,desk.s.media(file,'video')
+
+
+def bind_video(draft,file):
+    # Edit only the worker copy. Keep image/audio slots and the first video position.
+    refs=[]
+    inserted=False
+    for r in draft['refs']:
+        if r['type']!='video':
+            refs.append(r)
+        elif not inserted:
+            refs.append(dict(type='video',file=file))
+            inserted=True
+    if not inserted:refs.append(dict(type='video',file=file))
+    require(len(refs)<=12,'请为分段视频保留一个参考位')
+    draft.update(mode='ref',refs=refs)
+    if 'refs' in draft['pro']:
+        keep={r['file'] for r in refs}
+        draft['pro']['refs']=[r for r in draft['pro']['refs'] if r.get('file') in keep]
+
+
+def edit(desk, p, who):
+    s = desk.s
+    with s.lock:
+        desk.ensure(p,who)
+        project,pid = desk.project,desk.db['current']
+        require(p.get('rev')==project['rev'],'草稿已更新，请重试')
+        op = p['act']
+        group = project.get('segments',{})
+        if op=='probe':
+            file,src = source(desk,p.get('source') or project['draft'].get('view'))
+            count,sound,_ = probe(src)
+            return dict(file=file,frames=count,audio=sound)
+        require(p.get('group')==group.get('id'),'分段方案已变更')
+        if op in ('pause','cancel','resume') and getattr(desk,'segment_owner',None)==pid:
+            require(group['status']!='merging','正在合成')
+            if op=='cancel':
+                group['stop']=True
+                key = group.get('task')
+                if key and ((s.active and s.active['id']==key) or any(j['id']==key for j in desk.queue)):
+                    desk.action('cancel',dict(pid=pid,id=key),who)
+            group['pause']=op=='pause'
+            desk.record(who,dict(pause='本段完成后暂停',resume='继续分段',cancel='停止分段')[op])
+            return desk.snapshot()
+        require(not getattr(desk,'segment_owner',None),'已有分段任务')
+        draft = copy.deepcopy(project['draft'])
+        if op=='open':
+            old = project.get('segmentArchive',[])
+            target = next((v for v in old if v['id']==p['id']),None)
+            require(target,'找不到分段方案')
+            old.remove(target)
+            if group:old.insert(0,group)
+            project['segments']=target
+            desk.record(who,'打开分段',target['id'])
+            return desk.snapshot()
+        if op=='start':
+            require(draft.get('prompt','').strip() or (len(p.get('prompts',[]))==len(p['lengths']) and
+                    all(v.strip() for v in p['prompts'])),'请输入提示词')
+            require(not any(draft['pro'].get(k) for k in ('tool','window-frames','longFrames','shots','keyframes','pins')),
+                    '请关闭分窗和故事板，使用普通全能参考')
+            file,src = source(desk,p.get('source'))
+            bind_video(draft,file)
+            frames,sound,_ = probe(src)
+            new = plan(file,frames,p['lengths'],p.get('options',{}),p.get('prompts',[]))
+            if group:project.setdefault('segmentArchive',[]).insert(0,group)
+            group = project['segments'] = new
+            group['audio']=('source' if sound else 'none') if draft.get('forceAudio') else 'generated' if draft.get('sound') else 'none'
+            group['size']=draft['size']
+        else:
+            require(group and re.fullmatch('[0-9a-f]{12}',group['id']),'没有分段方案')
+        rows = group['parts']
+        index = p.get('index',0)
+        require(type(index)==int and 0<=index<len(rows),'片段编号无效')
+        row = rows[index]
+        if op=='select':
+            v = p['version']
+            require(type(v)==int and 0<=v<len(row['versions']),'版本不存在')
+            row['selected']=v
+            group.pop('result',None)
+            desk.record(who,'选择片段版本',f'{index+1} / V{v+1}')
+            return desk.snapshot()
+        require(op in ('start','retry','resume','merge'),'分段操作无效')
+        if op=='merge':
+            require(all(current(r) for r in rows),'请先完成所有片段')
+            mode = p.get('join',group['options']['join'])
+            require(mode in ('smart','direct','fade'),'合成方式无效')
+            group['options']['join']=mode
+            manual = p.get('cuts', [r.get('manual') for r in rows])
+            require(len(manual)==len(rows) and all(c is None or type(c)==int and r['start']-r['at']<=c<=0
+                    for c,r in zip(manual,rows)),'接点超出范围')
+            for r,c in zip(rows,manual):r['manual']=c
+            indices=[]
+        else:
+            if op!='start':
+                desk.s.media(group['source'],'video')
+                bind_video(draft,group['source'])
+                require(draft['size']==group['size'],'请恢复分段时的分辨率')
+            require(not any(draft['pro'].get(k) for k in ('tool','window-frames','longFrames','shots','keyframes','pins')),
+                    '分段请使用普通全能参考，关闭分窗和故事板')
+            if op=='retry' and 'prompt' in p:
+                require(isinstance(p['prompt'],str) and len(p['prompt'])<=32000,'提示词过长')
+                row['prompt']=p['prompt']
+            indices=[index] if op=='retry' else [i for i,r in enumerate(rows) if not current(r)]
+            require(indices,'没有待生成片段')
+        group.update(status='preparing' if indices else 'merging',pause=False,stop=False,error='',task=None)
+        desk.segment_owner=pid
+        desk.record(who,'开始分段' if indices else '开始合成',str(len(rows)))
+        threading.Thread(target=worker,args=(desk,pid,who,group,draft,indices,op),daemon=True).start()
+        return desk.snapshot()
+
+
+def prepare(s,g,i,video):
+    row = g['parts'][i]
+    opts = g['options']
+    src = s.media(g['source'],'video')
+    at = row['at']
+    is_cut = bool(i and opts['scenes'] and scene(src,at))
+    start = at if is_cut else row['start']
+    n = row['end']-start
+    count = 5+17*((n-5+16)//17)
+    require(5<=n<=count<=651 and start>=0,'片段区间无效')
+    clip(src,s.IN/video,start,count,True)
+    return video,start,count,is_cut
+
+
+def render(desk,pid,who,g,draft,i,prepared):
+    s=desk.s
+    video,start,count,is_cut=prepared
+    row=g['parts'][i]
+    opts=g['options']
+    at=row['at']
+    d = copy.deepcopy(draft)
+    d.update(frames=count,forceAudio=g['audio']=='source',sound=g['audio']=='generated',
+             label=f'片段 {i+1:02}',prompt=row['prompt'].strip() or d['prompt'])
+    ref = next(r for r in d['refs'] if r['file']==g['source'])
+    image=secrets.token_hex(16)+'.png'
+    parent=None
+    try:
+        ref['file']=video
+        for r in d['pro'].get('refs',[]):
+            if r.get('file')==g['source']:
+                r['file']=video
+                r.pop('window',None)
+        if i:
+            d['pro'].pop('first',None)
+            prev = g['parts'][i-1]
+            if not is_cut and opts['anchor'] and current(prev):
+                parent=current(prev)['id']
+                path = path_for(desk,pid,parent)
+                pos = min(at-1,start)-prev['start']
+                ff(*source_args(path,pos),'-frames:v',1,s.IN/image)
+                d['pro']['first']=image
+        if i<len(g['parts'])-1:d['pro'].pop('last',None)
+        with s.lock:
+            if g['stop']:return
+            require(pid==desk.db['current'],'项目已切换，请返回原项目继续')
+            info=dict(group=g['id'],index=i,version=len(row['versions'])+1)
+            desk.submit(dict(pid=pid),who,prepared=d,dry=True,segment=info)
+            j=desk.submit(dict(pid=pid),who,prepared=d,segment=info)
+            g.update(task=j['id'],status='rendering')
+            desk.record(who,'分段生成',d['label'],pid,job=j['id'])
+        while True:
+            with s.lock:
+                if not (s.active and s.active['id']==j['id']) and not any(x['id']==j['id'] for x in desk.queue):break
+            time.sleep(.25)
+        with s.lock:
+            if g['stop']:return
+            record=desk.documents.jobs[pid][j['id']]
+            require(record['status']=='done',f'第 {i+1} 段未完成，请查看运行日志')
+            row.update(start=start,scene=is_cut,selected=len(row['versions']))
+            row['versions'].append(dict(id=j['id'],parent=parent,prompt=d['prompt']))
+            g.pop('result',None)
+            g['task']=None
+            desk.record(who,'片段完成',d['label'],pid,job=j['id'])
+    finally:
+        for name in (video,image):
+            (s.IN/name).unlink(missing_ok=True)
+
+
+def merge(desk,pid,who,g,draft):
+    s=desk.s
+    key=datetime.now().strftime('H3_%Y%m%d_%H%M%S_')+secrets.token_hex(3)
+    with s.lock:
+        g.update(status='merging',task=None)
+        desk.record(who,'合成片段',pid=pid)
+        paths=[path_for(desk,pid,current(r)['id']) for r in g['parts']]
+        src=s.media(g['source'],'video') if g['audio']=='source' else None
+        dest=desk.outputs_dir(pid)
+        require(dest.resolve()==dest and dest.is_dir(),'项目目录无效')
+        tmp=dest/(key+'.tmp.mp4')
+        rows=copy.deepcopy(g['parts'])
+    try:
+        assemble(paths,rows,src,g['audio'],g['options']['join'],tmp)
+        with s.lock:
+            params=dict(mode='ref',size=g['size'],frames=rows[-1]['end'],prompt='',label='分段合成',
+                        engine={'name':desk.db.get('engine',{}).get('name','')})
+            name=pro.output_name(params,key,desk.db['projects'][pid]['name'],dest,
+                {pro.label_file(q) for q in desk.queue+([s.active] if s.active else [])})
+            tmp.rename(dest/name)
+            end=time.time()
+            s.persist(dict(id=key,pid=pid,params=params,who=who,label='分段合成',outputName=name,
+                           outputDir=str(dest),start=g['began'],end=end,status='done',assembly=g['id']))
+            g.update(parts=rows,result=key)
+            desk.record(who,'合成完成',name,pid,job=key)
+    finally:tmp.unlink(missing_ok=True)
+
+
+def worker(desk,pid,who,g,draft,indices,op):
+    state='done'
+    inputs={}
+    prepared={}
+    try:
+        with desk.s.lock:g['began']=time.time()
+        # Split the full reference batch in the workspace before any GPU job starts.
+        for i in indices:
+            with desk.s.lock:
+                if g['stop'] or g['pause'] or desk.db['current']!=pid:break
+                desk.record(who,'切分参考视频',f'{len(prepared)+1}/{len(indices)}',pid)
+            inputs[i]=secrets.token_hex(16)+'.mp4'
+            prepared[i]=prepare(desk.s,g,i,inputs[i])
+        for i in indices:
+            with desk.s.lock:
+                if i not in prepared or g['stop'] or g['pause'] or desk.db['current']!=pid:
+                    state='paused'
+                    break
+                g.update(index=i,status='preparing')
+                desk.record(who,'准备片段',str(i+1),pid)
+            render(desk,pid,who,g,draft,i,prepared[i])
+        if g['stop']:state='cancelled'
+        elif not all(current(r) for r in g['parts']):state='paused'
+        elif op=='merge' or g['options']['auto'] and not g['pause']:merge(desk,pid,who,g,draft)
+    except Exception as exc:
+        state='cancelled' if g['stop'] else 'error'
+        with desk.s.lock:g['error']=str(exc)[:500] if state=='error' else ''
+    finally:
+        for name in inputs.values():
+            try:(desk.s.IN/name).unlink(missing_ok=True)
+            except OSError as exc:
+                g['error']=str(exc)[:500]
+                state='error'
+        with desk.s.lock:
+            g.update(status=state,task=None,pause=False)
+            desk.segment_owner=None
+            desk.record(who,{'done':'分段完成','paused':'分段已暂停','cancelled':'分段已停止','error':'分段失败'}[state],g['error'],pid)
+
+
+def validate_document(project):
+    """Only accept relative media IDs and frame positions from a portable project."""
+    groups = project.get('segmentArchive',[])
+    require(isinstance(groups,list),'无效的分段列表')
+    for g in groups+([project['segments']] if 'segments' in project else []):
+        require(re.fullmatch('[0-9a-f]{12}',g['id']) and
+                re.fullmatch(r'(?:[0-9a-f]{32}|H3_[0-9a-f_]+)\.(?:mp4|mov|webm)',g['source']),'无效的分段来源')
+        rows=g['parts']
+        lengths=[r['end']-r['at'] for r in rows]
+        expected=plan(g['source'],sum(lengths),lengths,g['options'],[r['prompt'] for r in rows])
+        require(expected['options']==g['options'] and g['audio'] in ('source','none','generated')
+                and type(g['index'])==int and 0<=g['index']<len(rows),'分段设置无效')
+        for r,e in zip(rows,expected['parts']):
+            require(type(r['start'])==int and r['at']==e['at'] and r['start'] in (e['start'],e['at'])
+                    and type(r['selected'])==int and -1<=r['selected']<len(r['versions']),'分段时间线无效')
+            for v in r['versions']:
+                require(re.fullmatch('H3_[0-9a-f_]+',v['id']),'片段编号无效')
+        if g.get('result'):require(re.fullmatch('H3_[0-9a-f_]+',g['result']),'合成编号无效')
+        if g['status'] in BUSY:g.update(status='paused',task=None,pause=False)

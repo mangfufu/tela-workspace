@@ -69,7 +69,15 @@ Click a project name to switch projects or its folder icon to browse files. To c
 
 **Remove project** moves the entry to **Deleted**, where you can restore it. **Delete permanently** removes the workspace entry by default. You can still reopen the folder. Check the path before opting to recycle the folder, as this includes any other files you placed inside.
 
-Live preview opens automatically when the engine sends sampling frames. Video generation uses a lightweight preview by default. Explicitly disabling the preview in engine settings suppresses the stream.
+Supported engines keep models resident by default. Resident jobs default to no sampling preview. For live preview, set the preview mode to `linear`. The next job will use a single render process.
+
+## Render clips
+
+Open a video from the library or history and click **Clips** in the monitor. Split by seconds and drag the cuts to fine-tune timing. The monitor shows up to three clips at once. Use the arrows to move one clip at a time.
+
+Select a clip to write a separate prompt. Blank prompts inherit the main prompt. **Render all** processes clips in order. Retry individual clips as needed, choose a take for each, then click **Merge**. Switch between **Film** and **Clips** to review the result.
+
+![Three clip monitors with prompt and overlap controls for the selected clip](docs/images/segments-en.png)
 
 ## Compare an upscale
 
@@ -80,6 +88,8 @@ Send an MP4 to **Upscale**. Choose RelayVSR for fixed 2× scaling or a supported
 The screenshots use a sample project. The comparison shows two resolutions of an illustration to demonstrate the controls. It is not a model benchmark.
 
 ## Files and automation
+
+Click **Agent** to copy the MCP address. Connect a local client to `http://127.0.0.1:17861/mcp` using Streamable HTTP. Start with `tela_status` to get the project and revision. Use `tela_wait` for long jobs. Keep a workspace tab open for browser controls.
 
 - New projects default to `projects/`. Each contains `project.tela`, `素材/` (media) and `成片/` (renders). Choose a project root in **Settings → Output**.
 - `local-ui/` stores workspace settings, the project index, jobs and logs. Review prompts, history and media before sharing a project.

@@ -2,6 +2,16 @@
 const englishUI=!/^zh(?:-|$)/i.test(navigator.language||'en')
 document.documentElement.lang=englishUI?'en':'zh-CN'
 const englishLabels={
+ "切分参考视频":"Splitting source", "分段":"Clips","分段生成":"Render clips","准备片段":"Preparing clip","片段":"Clip",
+ "分段合成":"Merged clips","分段完成":"Sequence complete","分段失败":"Sequence failed",
+ "开始分段":"Start sequence","合成完成":"Merge complete","片段完成":"Clip complete",
+ "合成片段":"Merge clips","开始合成":"Start merge","请在监视器打开当前项目的视频":"Open a video from this project in the monitor","请为分段视频保留一个参考位":"Leave a reference slot for the segment video",
+ "分段已暂停":"Sequence paused","分段已停止":"Sequence stopped","已有分段任务":"A sequence is already running",
+ "请恢复分段时的分辨率":"Restore the original segment resolution",
+ "本段完成后暂停":"Pause after this clip","选择片段版本":"Select take","打开分段":"Open sequence",
+ "视频时长超出分段范围":"Unsupported video duration","请检查片段时长和总时长":"Check clip lengths",
+ "分段方案已变更":"The sequence changed. Please refresh.",
+
  "模型库": "Models",
  "超清": "Upscale",
  "工作台工具": "Workspace tools",
@@ -395,6 +405,7 @@ const englishLabels={
  "替换": "Replace",
  "为客户端名": "with your client name",
  "复制命令": "Copy command",
+ "复制地址": "Copy URL",
  "复制接入说明": "Copy instructions",
  "共享草稿可同时编辑": "Edit the shared draft together",
  "跟随会定位并高亮修改项": "Follow highlights changes",

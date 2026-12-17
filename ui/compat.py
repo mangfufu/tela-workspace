@@ -45,6 +45,12 @@ def supports(s,key):
     if key in QUANTS:return 'quant' in caps['flags'] and (not caps['quant'] or QUANTS[key] in caps['quant'])
     return True
 
+def resident_pro(s,pro):
+    allowed={'spectral'}
+    if version_at_least(s,(0,5,23)):
+        allowed.update(('first','last'))
+    return set(pro)<=allowed
+
 def options(s,key,choices):
     if not supports(s,key):return []
     caps=getattr(s,'CAPS',None)

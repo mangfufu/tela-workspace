@@ -132,6 +132,7 @@ async function apply(a,force){
    say('渲染完成')
   }
  }
+ window.segmentsUI?.sync()
  syncBar()
  if(!srPage.hidden&&live.pid===srProject&&changed&&srSource!==d.upscaleSource)openSuper(d.upscaleSource)
  else updateSuperPage(completed?newestResult:'')
@@ -223,14 +224,14 @@ bind('follow',()=>{
 })
 followButton()
 bind('ownership',()=>{
- const command='python -X utf8 -B ui/desk.py status --agent MyAgent'
+ const command=location.origin+'/mcp'
  const recent=[...new Set(live.events.map(e=>e.who).filter(isAgent))]
  modal('Agent 协作','<div class="row"><span>最近操作</span><div class="grow">'+esc(recent.join(', ')||'暂无')+'</div><button id="openFeed">操作记录</button></div>'+
-  '<p>在 Tela 项目目录运行，替换 MyAgent 为客户端名。</p><pre>'+command+'</pre>'+
-  '<div class="row"><button id="copyAgent">复制命令</button><button id="copyGuide">复制接入说明</button></div><p>共享草稿可同时编辑。跟随会定位并高亮修改项，外部独立运行的 tela.exe 不会同步。</p>',true)
+  '<p>MCP (Streamable HTTP)</p><pre>'+esc(command)+'</pre>'+
+  '<div class="row"><button id="copyAgent">复制地址</button><button id="copyGuide">复制接入说明</button></div><p>共享草稿可同时编辑。跟随会定位并高亮修改项，外部独立运行的 tela.exe 不会同步。</p>',true)
  bind('openFeed',()=>{closeDlg();openTab('events')})
  bind('copyAgent',async()=>{await navigator.clipboard.writeText(command);say('已复制')})
- bind('copyGuide',async()=>{const guide=await api('/api/guide');await navigator.clipboard.writeText(guide.text);say('已复制接入说明')})
+ bind('copyGuide',async()=>{await navigator.clipboard.writeText('MCP (Streamable HTTP) '+command+'\n'+(document.documentElement.lang==='en'?'Start with tela_status. Only if needed, use tela_read with resource=guide for topics, then path=en.start or another topic.':'先用 tela_status。需要帮助时才用 tela_read 查询 resource=guide 获取目录，再按需指定 path=zh.start 等小节。'));say('已复制接入说明')})
 })
 function renderLog(id,text){
  const feed=$('#feed')
@@ -548,6 +549,7 @@ function revealResult(){
 }
 function viewMedia(file){
  if(!item(file))return
+ if(window.segmentsUI?.active()&&!usesSamplingMonitor(live.running))$('#segmentsToggle').click()
  if(usesSamplingMonitor(live.running))return openMediaViewer(file)
  if(!srPage.hidden)leaveSuper()
  expandPrompt(false)
@@ -587,6 +589,7 @@ mediaViewer.onclose=()=>{
 }
 bind('viewerClose',()=>mediaViewer.close())
 function preview(f,share=false){
+ if(share||f!==showing)window.segmentsUI?.monitorChanged()
  const a=item(f)
  showing=a?.file||''
  drawReel()
@@ -1060,7 +1063,7 @@ function library(scope='plans'){
 }
 const reel=$('#reel')
 const finished=j=>!['running','queued'].includes(j.status)
-const historyJobs=()=>jobs.filter(j=>(j.pid||'local')===live.pid&&!j.cleared)
+const historyJobs=()=>jobs.filter(j=>(j.pid||'local')===live.pid&&!j.cleared&&!j.segment)
 // Decode a single frame for visible clips. Keep the filmstrip light even for long projects.
 const pendingPosters=new Set()
 let decoding=0
@@ -1135,7 +1138,7 @@ function reelCard(j,kept){
    '<button class="takeView" data-'+(done?'show':'detail')+'="'+id+'" title="'+info+'" aria-label="'+(done?'预览':'详情')+' '+name+'">'+
    '<span class="takePicture">'+clip+length+'</span><span class="takeLabel cut">'+name+'</span><span class="takeTime">'+renderTime(j)+'</span></button>'+
    '<div class="mediaActions">'+(done&&resultType(j)&&!kept?action('keep','加入素材库','plus'):'')+action('detail','任务详情','sliders')+
-   (isUpscale(p)?'':action('load','复用参数和参考','reset'))+(finished(j)?action('dismiss','删除这条记录','x'):'')+'</div></article>'
+   (j.assembly?action('sequence','分段','stack'):isUpscale(p)?'':action('load','复用参数和参考','reset'))+(finished(j)?action('dismiss','删除这条记录','x'):'')+'</div></article>'
 }
 function drawReel(){
  const visible=historyJobs().sort((x,y)=>(y.end||y.start)-(x.end||x.start))
@@ -1190,6 +1193,7 @@ reel.onclick=safe(async e=>{
  if(!j)return
  const file=resultFile(j)
  if(b.dataset.dismiss&&finished(j))return confirmHistoryClear(j)
+ if(b.dataset.sequence)return window.segmentsUI.open(j.assembly)
  if(b.dataset.show&&!resultType(j)){
   const a=document.createElement('a');a.href='/clip/'+file;a.download=cleanLabel(j.outputName||file);a.click();return
  }
@@ -1205,7 +1209,7 @@ reel.onclick=safe(async e=>{
   }
  }else if(b.dataset.detail){
   const res=await api('/api/log/'+j.id)
-  modal('任务详情',(finished(j)?'<button class="linebtn" id="retryJob">重新加入队列</button>':'')+'<strong>'+esc(j.label||j.id)+'</strong><pre>'+esc([stat[j.status],new Date(j.start*1000).toLocaleString(),j.params.size,j.id,j.params.prompt,j.cmd,j.error,res.log].filter(Boolean).join('\n\n'))+'</pre>')
+  modal('任务详情',(finished(j)&&!j.assembly?'<button class="linebtn" id="retryJob">重新加入队列</button>':'')+'<strong>'+esc(j.label||j.id)+'</strong><pre>'+esc([stat[j.status],new Date(j.start*1000).toLocaleString(),j.params.size,j.id,j.params.prompt,j.cmd,j.error,res.log].filter(Boolean).join('\n\n'))+'</pre>')
   opBind('retryJob',async()=>{await studioAction('retry',{id:j.id});closeDlg();openTab('queue')})
  }
 })
@@ -1905,6 +1909,7 @@ bind('srStart',async()=>{
 })
 
 async function submit(dry){
+ if(window.segmentsUI?.active())return window.segmentsUI.submit(dry)
  for(const el of $$('label:not([hidden]) input[data-seconds]'))if(!el.checkValidity()){showInspector('genTab');el.reportValidity();return}
  if(!d.prompt.trim()&&!d.pro?.shots?.length&&!['relay','seed','refmod'].includes(d.pro?.tool))return $('#prompt').focus(),say('请输入提示词')
  if(d.mode==='ref'&&!d.refs.length&&!['still','image','ideogram','relay','seed'].includes(d.pro?.tool)&&!['refmod','first','last','canvas','control','shots'].some(k=>d.pro?.[k]))return say('从素材库拖入参考，或选择文生视频')

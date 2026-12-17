@@ -6,8 +6,8 @@ import production as pro
 FILE='project.tela'
 ASSETS='素材'
 OUTPUTS='成片'
-JOB_FIELDS=('id','status','label','who','start','end','duration','outputName','params','outputSubdir')
-PROJECT_FIELDS=('name','rev','draft','folders','media','hidden','locations','archived')
+JOB_FIELDS=('id','status','label','who','start','end','duration','outputName','params','outputSubdir','segment','assembly')
+PROJECT_FIELDS=('name','rev','draft','folders','media','hidden','locations','archived','segments','segmentArchive')
 
 def folder(project):
     if project.get('root') and project.get('dir'):
@@ -44,6 +44,9 @@ def duplicate(desk):
     dest=root/desk.unique_project_dir_name(name)
     dest.mkdir()
     clone={k:copy.deepcopy(source[k]) for k in PROJECT_FIELDS if k in source}
+    # A copy contains inputs only, without links into the original render history.
+    clone.pop('segments',None)
+    clone.pop('segmentArchive',None)
     mapping={}
     # A generated clip used in the draft may never have been added to the library.
     linked_ids={m['file'] for m in clone['media']}
@@ -176,7 +179,7 @@ class Documents:
             require(re.fullmatch('H3_[0-9a-f_]+',j['id']) and isinstance(j['params'],dict))
             j['params'].pop('engine',None)
             filename=pro.label_file(j)
-            require(Path(filename).name==filename and ':' not in filename and filename.endswith(pro.target(j['params'],j['id'])))
+            require(pro.valid_output_filename(filename,pro.extension(j['params'])))
             require(j['status'] in ('done','error','cancelled','interrupted','queued','running','missing'))
             if j['status'] in ('queued','running'):j['status']='interrupted'
             require(type(j.get('start',0)) in (int,float))
@@ -187,6 +190,9 @@ class Documents:
             require(dest.resolve()==dest and dest.is_relative_to(base/OUTPUTS),'成片子目录无效')
             j.update(outputDir=str(dest),documentId=data['id'])
             jobs.append(j)
+        if 'segments' in p or 'segmentArchive' in p:
+            from segments import validate_document
+            validate_document(p)
         p.update(documentId=data['id'],root=str(base.parent),dir=base.name,portable=True)
         return p,jobs,data['cleared']
 
@@ -194,7 +200,7 @@ class Documents:
         desk=self.desk
         s=desk.s
         require(request.get('pid')==desk.db['current'],'项目已切换')
-        chosen=s.pick_output('选择包含 project.tela 的文件夹')['path']
+        chosen=request.get('path') or s.pick_output('选择包含 project.tela 的文件夹')['path']
         if not chosen:return dict(cancelled=True)
         with s.lock:
             desk.ensure(request,who)

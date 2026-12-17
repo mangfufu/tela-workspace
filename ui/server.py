@@ -81,7 +81,7 @@ def clip_path(name):
         check(root.is_absolute(),'输出目录无效')
         check(pro.target(j.get('params',{}),key)==name,'输出类型不匹配')
         filename=pro.label_file(j)
-        check(filename.endswith(name) and Path(filename).name==filename,'输出名称无效')
+        check(pro.valid_output_filename(filename,pro.extension(j.get('params',{}))),'输出名称无效')
         return root/filename
 
 picker_lock=threading.Lock()
@@ -263,7 +263,7 @@ def run(j,args):
                 check(Path(args[-1])==dst and dst.parent==folder and not dst.exists(),'输出目标已存在或路径不匹配')
                 runtime.frame=None
                 preview='--preview' in args and args[args.index('--preview')+1]!='off'
-                service=not preview and runtime.use_service(j) and compat.supports(sys.modules[__name__],'resident')
+                service=not preview and runtime.use_service(j,sys.modules[__name__]) and compat.supports(sys.modules[__name__],'resident')
                 if not service:
                     runtime.stop()
                     # Resolve upscaler modifiers relative to the model library, even on a different drive.
@@ -353,9 +353,10 @@ def open_folder(key,pid=None):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*a):pass
-    def send(self,data,typ='application/json',status=200):
+    def send(self,data,typ='application/json',status=200,headers=None):
         raw=data if isinstance(data,bytes) else json.dumps(data,ensure_ascii=False).encode()
         self.send_response(status)
+        for key,value in (headers or {}).items():self.send_header(key,value)
         self.send_header('Cache-Control','no-store')
         self.send_header('Content-Type',typ+'; charset=utf-8')
         self.send_header('Content-Length',str(len(raw)))
@@ -387,11 +388,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get('Host')!=URL[7:] or self.headers.get('Origin',URL)!=URL or self.headers.get('Sec-Fetch-Site')=='cross-site':
             return self.send_error(403)
         path=urllib.parse.urlsplit(self.path).path
+        if path in ('/mcp','/mcp/'):
+            import tela_mcp
+            return tela_mcp.http_request(self,URL)
+        if self.command=='DELETE':return self.send_error(405)
         client=urllib.parse.unquote(self.headers.get('X-Tela-Client','')).strip()
         who='手动' if client in ('','manual') else client
         if who!='手动' or client=='手动':
             check(who not in ('手动','系统','Tela') and re.fullmatch(r'[\w .@+()-]{1,40}',who),'客户端名称无效')
-        if not post and path in ['/','/app.js','/locale.js','/wipe.js','/poster.js','/style.css','/studio.js','/studio.css']:
+        if not post and path in ['/','/app.js','/locale.js','/wipe.js','/poster.js','/style.css','/studio.js','/studio.css','/segments.css','/segments.js','/agent_bridge.js']:
             name=path[1:] or 'index.html'
             return self.send((HERE/name).read_bytes().replace(b'__KEY__',TOKEN.encode()),{'html':'text/html','css':'text/css','js':'application/javascript'}[name.split('.')[-1]])
         if not post and re.fullmatch('/(clip|input)/[a-zA-Z0-9_]+[.][a-z0-9]+',path):
@@ -416,6 +421,14 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/doctor':
                 result=subprocess.run([str(EXE),'doctor','--json','--models',str(MODELS)],capture_output=True,timeout=65,creationflags=subprocess.CREATE_NO_WINDOW)
                 return self.send(json.loads(result.stdout))
+            if desk and path=='/api/agent-status':
+                with lock:
+                    group=desk.project.get('segments') or {}
+                    return self.send(dict(pid=desk.db['current'],rev=desk.project['rev'],
+                        name=desk.project['name'],resident=bool(runtime.worker and runtime.worker.poll() is None),
+                        running={k:active[k] for k in ('id','pid','label') if k in (active or {})},
+                        queue=[j['id'] for j in desk.queue],paused=desk.db['paused'],
+                        segments={k:group[k] for k in ('id','index','status','result','task','error') if group.get(k) is not None}))
             if desk and path=='/api/live':return self.send(desk.snapshot())
             if path=='/api/guide':return self.send({'text':(HOME/'AGENTS.md').read_text(encoding='utf8').replace('{PROJECT_ROOT}',str(HOME))})
             if path=='/api/state':return self.send(state())
@@ -460,8 +473,14 @@ class Handler(BaseHTTPRequestHandler):
             check(0<n<300000,'请求大小无效')
             p=json.loads(self.rfile.read(n))
             if desk:
+                if path=='/api/ui':
+                    import agent_bridge
+                    return self.send(agent_bridge.route(p,who,desk.db['current'],desk.project['rev']))
                 if path=='/api/project-open':return self.send(desk.documents.open(p,who))
                 if path=='/api/project-info':return self.send(desk.documents.info(p))
+                if path=='/api/segments':
+                    import segments
+                    return self.send(segments.edit(desk,p,who))
                 if path=='/api/studio':return self.send(pro.ops(desk,p,who))
                 if path=='/api/browse-output':return self.send(pick_output())
                 if path=='/api/output-folder':
@@ -488,7 +507,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             traceback.print_exc()
             self.send({'error':'请求失败，请查看本地终端'},status=500)
-    do_GET=do_POST=dispatch
+    do_GET=do_POST=do_DELETE=dispatch
 class LocalServer(ThreadingHTTPServer):
     allow_reuse_address=False
     allow_reuse_port=False

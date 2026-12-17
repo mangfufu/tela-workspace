@@ -16,10 +16,12 @@
 !/ui/*.js
 !/ui/*.css
 !/ui/index.html
+!/ui/mcp-guide.json
 /docs/*
 !/docs/images/
 /docs/images/*
 !/docs/images/workspace-*.png
+!/docs/images/segments-*.png
 !/docs/images/compare-*.png
 !/docs/images/settings-*.png
 !/docs/images/updates-*.png

@@ -10,6 +10,9 @@ from workspace import Desk
 def check_monitor(browser,files):
     # A paused test queue and a synthetic preview exercise the actual HTTP and UI paths.
     s.desk.db['paused']=True
+    # Sampling preview requires an explicit one-shot render.
+    assert s.desk.db['engine']['resident']=='serve'
+    s.desk.db['engine']['resident']='render'
     draft=s.desk.project['draft']
     draft.update(prompt='Studio test',view=files[0],refs=[dict(file=files[0],type='video')],seed=0)
     with browser.new_page(locale='zh-CN',viewport={'width':1366,'height':768}) as page:
@@ -108,7 +111,7 @@ def check_monitor(browser,files):
         page.click('#fullscreen')
         page.wait_for_function("()=>document.fullscreenElement?.matches('.monitor')")
         assert page.locator('#play').is_visible() and page.locator('#seek').is_visible()
-        assert page.locator('#fit').is_visible()
+        page.locator('#fit').wait_for(state='visible')
         gesture()
         page.click('#play')
         page.click('#fit')
@@ -280,7 +283,8 @@ def test():
     s.VERSION='0.5.22';s.GPU='Test'
     s.desk=Desk(s)
     assert s.pro.clean_name('Test \u00b7 clip')=='Test clip'
-    assert s.pro.output_name({'engine':{'name':'{project}_{label}'},'label':'a\u00b7b'},'test','A\u2022B')=='A B_a b_test.mp4'
+    assert s.pro.output_name({'label':'a\u00b7b'},'test','A\u2022B')=='A B-a b-001.mp4'
+    assert s.pro.output_name({'engine':{'name':'{project}_{label}'},'label':'a\u00b7b'},'test','A\u2022B')=='A B_a b.mp4'
     files=['a'*32+'.mp4','b'*32+'.mp4']
     for f,color in zip(files,['red','blue']):
         subprocess.run(['ffmpeg','-loglevel','error','-f','lavfi','-i','color='+color+':size=180x320:rate=24:duration=5','-c:v','libx264','-pix_fmt','yuv420p',str(s.IN/f)],check=True)

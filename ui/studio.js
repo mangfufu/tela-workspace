@@ -21,7 +21,7 @@ function studioRow([key,title,type,hint],obj,prefix='op-'){
  if(type.includes('|')){
   const keys=type.split('|')
   // A default that is already a choice needs no separate placeholder.
-  const preset=keys.find(v=>v===hint||studioNames[v]===hint)
+  const preset=key==='resident'?'serve':keys.find(v=>v===hint||studioNames[v]===hint)
   const items=keys.filter(Boolean).map(v=>{
    const rx={remake:/viggle/i,image:/h3[-_ ]?image/i,ideogram:/ideogram/i}[v]
    const missing=key==='tool'&&rx&&!Object.keys(cfg.studio.weights.extra).some(n=>rx.test(n))
@@ -200,7 +200,7 @@ function showInspector(id){
   document.getElementById(tab.getAttribute('aria-controls')).hidden=!active
  }
  $('#reset').hidden=id!=='genTab'
- $('#shotReset').hidden=id==='genTab'
+ $('#shotReset').hidden=id==='genTab'||id==='segmentsTab'
  refreshShotPanel()
 }
 function shotState(){
@@ -237,7 +237,7 @@ function initInspector(){
   b.onkeydown=e=>{
    if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return
    e.preventDefault()
-   const tabs=[...$$('.inspectorBar [role=tab]')]
+   const tabs=[...$$('.inspectorBar [role=tab]:not([hidden])')]
    const id=tabs[e.key==='Home'?0:e.key==='End'?tabs.length-1:(tabs.indexOf(b)+(e.key==='ArrowLeft'?-1:1)+tabs.length)%tabs.length].id
    showInspector(id);$('#'+id).focus()
   }
@@ -419,6 +419,7 @@ function runShortcut(e){
   }
   if(e.target.closest('button')&&code==='Space')return false
   e.preventDefault()
+  if(srPage.hidden&&window.segmentsUI?.active()&&window.segmentsUI.shortcut(id))return true
   if(id==='run')document.activeElement.blur()
   if(id==='undoEdit'||id==='redoEdit'){if(!e.repeat)studioAction(id==='undoEdit'?'undo':'redo').catch(e=>say(e.message));return true}
   if(!e.repeat||id==='back'||id==='next')$('#'+(!srPage.hidden?'srStart':id)).click()

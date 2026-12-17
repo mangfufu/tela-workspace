@@ -150,6 +150,10 @@ def test():
                 meta_obj=json.loads(dst_meta.with_suffix('.json').read_text(encoding='utf8'))
                 assert meta_obj['tela_version']=='sfumato tela 0.5.23' and meta_obj['prompt']=='Studio'
                 _,launch_a,body_a=runtime.serve_plan(s,job_a,s.build(job_a['params'],'a',files23))
+                anchored=dict(params=dict(job_a['params'],pro={'first':ref_id}))
+                assert runtime.use_service(anchored,s)
+                _,launch_c,body_c=runtime.serve_plan(s,anchored,s.build(anchored['params'],'c',files23))
+                assert launch_a==launch_c and body_c['first-frame'].startswith('data:image/png;base64,')
                 _,launch_b,body_b=runtime.serve_plan(s,job_b,s.build(job_b['params'],'b',files23))
                 assert launch_a==launch_b and '--lora' in launch_a and launch_a[launch_a.index('--lora')+1]=='none'
                 assert body_a['spectral']=='on' and 'lora=none' in body_a['options'] and any(o.startswith('lora=top_h3_ref2v_lora.safetensors:1:branch') for o in body_a['options'])
@@ -170,6 +174,19 @@ def test():
             job_22=dict(params=dict(draft,mode='ref',dit='refnv',refs=[dict(file=ref_id,type='image')],lora=top_lora,strength=1,loraMode='branch',steps=4,sampler='euler',cfg=1,spectral=False,pro={},engine={'resident':'serve','preview':'off'}))
             _,launch_22,body_22=runtime.serve_plan(s,job_22,s.build(job_22['params'],'d',files23))
             assert any('top_h3_ref2v_lora.safetensors' in a for a in launch_22) and 'options' not in body_22
+        # Default output naming: {project}-{label}-{seq} with sequential numbering across disk and queued jobs.
+        out_tmp=Path(root)/'out_naming'
+        out_tmp.mkdir()
+        n1=s.pro.output_name({'label':'日落'},'H3_20261217_150000_aaaaaa','湖畔',out_tmp)
+        assert n1=='湖畔-日落-001.mp4',n1
+        n2=s.pro.output_name({'label':'日落'},'H3_20261217_150001_bbbbbb','湖畔',out_tmp,{n1})
+        assert n2=='湖畔-日落-002.mp4',n2
+        (out_tmp/n2).write_bytes(b'x')
+        n3=s.pro.output_name({'label':'日落'},'H3_20261217_150002_cccccc','湖畔',out_tmp)
+        assert n3=='湖畔-日落-003.mp4',n3
+        assert s.pro.output_name({'label':''},'H3_20261217_150003_dddddd','湖畔',out_tmp)=='湖畔-镜头-001.mp4'
+        assert s.pro.output_name({'engine':{'name':'{project}_{label}'},'label':'日落'},'H3_1','湖畔',out_tmp,{'湖畔_日落.mp4'})=='湖畔_日落-002.mp4'
+        assert s.pro.valid_output_filename(n1,'.mp4') and not s.pro.valid_output_filename('../evil.mp4','.mp4')
         draft.update(mode='ref',dit='flnv')
         try:build()
         except ValueError as e:assert '主模型' in str(e)

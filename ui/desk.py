@@ -26,7 +26,7 @@ def request(path,p=None,file=None,temporary=False):
 def main():
     global token,agent,folder
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('action',choices=['status','assets','removed','remove','restore','edit','prompt','import','ref','check','submit','note','pause','resume','cancel','new','switch','history','events','mkdir','move','preview','log','use','stage','studio','features'])
+    ap.add_argument('action',choices=['status','assets','removed','remove','restore','edit','prompt','import','ref','check','submit','note','pause','resume','cancel','new','switch','history','events','mkdir','move','preview','log','use','stage','studio','features','segments'])
     ap.add_argument('value',nargs='?')
     ap.add_argument('--agent',default=agent,help='Display name in the shared activity feed')
     ap.add_argument('--folder',default='',help='Project-relative asset folder')
@@ -48,8 +48,14 @@ def main():
     if p['pid']!=l['pid']:raise SystemExit('当前项目已变更')
     v=a.value
     act=a.action
-    if act in ('prompt','edit','note','stage','studio') and v is None:v=sys.stdin.buffer.read().decode('utf-8-sig').strip()
-    if act=='studio':
+    if act in ('prompt','edit','note','stage','studio','segments') and v is None:v=sys.stdin.buffer.read().decode('utf-8-sig').strip()
+    if act=='segments':
+        cmd=json.loads(v)
+        if not a.project or a.rev is None:ap.error('请指定项目和版本')
+        cmd.setdefault('group',proj.get('segments',{}).get('id'))
+        response=request('/api/segments',{**cmd,**p})
+        result=response['project'].get('segments') if 'project' in response else response
+    elif act=='studio':
         cmd=json.loads(v)
         if not a.project or a.rev is None:ap.error('请指定项目和版本')
         result=request('/api/studio',dict(cmd,**p))
@@ -63,7 +69,7 @@ def main():
         result=request('/api/bins',dict(p,folder=v if act=='mkdir' else folder,displayName=a.name,file=v if act=='move' else None))['events'][0]
     elif act=='status':
         result={k:l[k] for k in ('pid','projects','running','queue','gpu','paused','outputs','engine','resident')}
-        result.update(rev=proj['rev'],draft=proj['draft'],folders=proj.get('folders',[]))
+        result.update(segments=proj.get('segments'),rev=proj['rev'],draft=proj['draft'],folders=proj.get('folders',[]))
     elif act in ('assets','removed'):
         result=[dict(m,folder=proj.get('locations',{}).get(m['file'],m.get('folder',''))) for m in proj['media']]
         if folder:result=[m for m in result if m['folder']==folder or m['folder'].startswith(folder+'/')]

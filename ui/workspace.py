@@ -80,6 +80,8 @@ class Desk:
                     if f.suffix in suffix and re.fullmatch(r'[a-f0-9]{32}\.[a-z0-9]+',f.name):
                         self.project['media'].append(dict(type=k,file=f.name,name=f.name[:8]+f.suffix))
         pro.initialize(s,self)
+        if pro.compat.supports(s,'resident'):
+            self.db.setdefault('engine',{}).setdefault('resident','serve')
         self.db.pop('manual',None)
         for pid,project in self.db['projects'].items():
             # Recover the origin of older hidden inputs where the event log still records it.
@@ -110,6 +112,10 @@ class Desk:
                     j.update(status='interrupted',end=time.time());s.persist(j)
         self.queue.sort(key=lambda j:j.get('position',1e6))
         if self.queue:self.db['paused']=True
+        for project in self.db['projects'].values():
+            group=project.get('segments')
+            if group and group.get('status') in ('preparing','rendering','merging'):
+                group.update(status='paused',task=None,pause=False)
         self.documents.ready=True
         self.record('系统','工作台已连接',s.VERSION)
         threading.Thread(target=self.monitor,daemon=True).start()
@@ -436,6 +442,8 @@ class Desk:
         projects=self.db['projects']
         current=self.db['current']
         op=p['act']
+        if getattr(self,'segment_owner',None) and op in ('delete','purge','rename'):
+            s.check(p.get('target',current)!=self.segment_owner,'请先停止分段任务')
         if op in ('new','rename'):
             name=p['name'].strip() if isinstance(p.get('name'),str) else ''
             s.check(0<len(name)<=64,'项目名需要 1–64 个字符')
@@ -681,7 +689,7 @@ class Desk:
                 asset['referenceOnly']=True
                 proj.setdefault('hidden',[]).insert(0,asset['file'])
             self.record(who,'载入参考' if reference_only else '导入素材',asset['name'],pid,file=asset['file'],folder=asset.get('folder',''))
-    def submit(self,p,who,dry=False,upscale=False,prepared=None):
+    def submit(self,p,who,dry=False,upscale=False,prepared=None,segment=None):
         s=self.s
         with s.lock:
             self.ensure(p,who)
@@ -719,11 +727,18 @@ class Desk:
             if not upscale and p['seed']==-1:p['seed']=secrets.randbelow(2147483647)
             key=datetime.now().strftime('H3_%Y%m%d_%H%M%S_')+secrets.token_hex(3)
             destination=self.outputs_dir(pid)
+            if segment:
+                sub='分段/'+segment['group']
+                destination=destination/sub
+                s.check(destination.resolve()==destination,'分段目录无效')
             s.check(self.project_dir(pid).is_dir() and pid not in self.documents.warnings,'项目已移动，请重新打开文件夹')
             destination.mkdir(parents=True,exist_ok=True)
             s.check(s.checked_output(str(destination),True)==destination,'请重新选择项目根目录')
             args=s.build(p,key,{} if upscale else s.scan(),destination)
-            filename=pro.output_name(p,key,self.project['name'])
+            reserved={pro.label_file(q) for q in self.queue+([s.active] if s.active else [])}
+            filename=pro.output_name(p,key,self.project['name'],destination,reserved)
+            if segment:
+                filename=f"{segment['index']+1:02}-V{segment['version']:02}-{key[-6:]}.mp4"
             args[-1]=str(destination/filename)
             cmd=subprocess.list2cmdline(args)
             if dry and upscale:
@@ -743,6 +758,7 @@ class Desk:
             label=str(p.get('label','')).strip()[:80] or p['prompt'].strip().splitlines()[0][:42]
             label=pro.clean_name(label) or key
             j=dict(id=key,outputName=filename,who=who,params=p,pid=pid,outputDir=str(destination),label=label,start=time.time(),status='queued',started=False,cmd=cmd,argv=args)
+            if segment:j.update(segment=segment,outputSubdir=sub)
             s.persist(j);self.queue.append(j)
             # Advance only a successfully queued render, under the same revision lock.
             if step and not upscale and '--seed' in args and self.project['draft']['seed']==p['seed']:

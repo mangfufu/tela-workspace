@@ -123,10 +123,11 @@ def env_for(s,j):
     env.pop('NO_COLOR',None)
     return env
 
-def use_service(j):
+def use_service(j,s=None):
+    import compat
     p=j['params'];e=p.get('engine',{})
     pro=p.get('pro') or {}
-    if e.get('resident')!='serve' or p['mode'] not in ('ref','text') or not set(pro)<={'spectral'}:
+    if e.get('resident')!='serve' or p['mode'] not in ('ref','text') or not compat.resident_pro(s,pro):
         return False
     if e.get('preview','off')!='off':
         return False
@@ -206,7 +207,12 @@ def serve_plan(s,j,args):
         for spec in lora_specs:
             if spec!='none':options.append('lora='+spec)
     for k,v in pairs:
-        if k=='ref':body['refs'].append(v)
+        if k in ('first-frame','last-frame'):
+            # Keyframes vary per job. Keep both the image and its path out of the worker signature.
+            image=Path(v)
+            mime={'.jpg':'jpeg','.jpeg':'jpeg','.webp':'webp','.png':'png'}[image.suffix.lower()]
+            body[k]=f'data:image/{mime};base64,'+base64.b64encode(image.read_bytes()).decode('ascii')
+        elif k=='ref':body['refs'].append(v)
         elif k in ('size','audio','spectral'):body[k]=v
         elif k in ('seed','frames'):body[k]=int(v)
         elif per_request_lora and k=='lora':continue

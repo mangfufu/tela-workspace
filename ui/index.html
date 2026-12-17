@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-tone="graphite"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="tela-local-ui" content="__KEY__"><title>Tela Workspace</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/studio.css"><script defer src="/locale.js"></script><script defer src="/studio.js"></script><script defer src="/app.js"></script><script defer src="/wipe.js"></script></head>
+<html lang="zh-CN" data-tone="graphite"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="tela-local-ui" content="__KEY__"><title>Tela Workspace</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/studio.css"><script defer src="/locale.js"></script><script defer src="/studio.js"></script><script defer src="/app.js"></script><script defer src="/wipe.js"></script><link rel="stylesheet" href="/segments.css"><script defer src="/segments.js"></script><script defer src="/agent_bridge.js"></script></head>
 <body>
 <header>
 <div class="brand"><svg viewBox="0 0 32 32" fill="currentColor"><path d="M2 4h29l-4 6H16L6 28H0l10-18H2zM19 13h7l-8 15h-7z"/></svg>Tela <b>Workspace</b></div>
@@ -33,7 +33,8 @@
 </aside>
 <section class="middle">
 <div class="monitor">
-<div class="bar"><span id="livePreview" hidden><i data-i="activity"></i><span>实时预览</span></span><div class="fill"></div><span id="mediaName"></span><div class="fill"></div><button id="guide" title="构图辅助线"><i data-i="grid"></i></button><button id="fit" title="观察模式" aria-label="观察模式" aria-pressed="false"><i data-i="fit"></i></button><button id="focus" title="专注视图"><i data-i="focus"></i></button></div>
+<div class="bar"><button id="segmentsToggle">分段</button><span id="livePreview" hidden><i data-i="activity"></i><span>实时预览</span></span><div class="fill"></div><span id="mediaName"></span><div class="fill"></div><button id="guide" title="构图辅助线"><i data-i="grid"></i></button><button id="fit" title="观察模式" aria-label="观察模式" aria-pressed="false"><i data-i="fit"></i></button><button id="focus" title="专注视图"><i data-i="focus"></i></button></div>
+<section id="segmentsView" hidden></section>
 <div id="stage"><p id="samplingStatus" class="emptymsg" role="status" hidden></p><img id="sampleFrame" alt="正在采样" hidden><div id="media"></div><div class="lines"></div><button id="zoomReset" title="重置视图" aria-label="重置视图" hidden>100%</button></div>
 <div class="transport"><span id="pos" class="mono">00:00:00:00</span><input type="range" id="seek" min="0" max="1000" value="0" aria-label="进度"><span id="len" class="mono"></span></div>
 <div class="player"><div class="leftsound"><span class="mono" id="dims"></span><div class="volumeCtrl"><button id="mute" title="静音"><i data-i="audio"></i></button><div class="volumeLevel"><input type="range" id="playerVolume" aria-label="预览音量" min="0" max="100" step="1" value="100"><output for="playerVolume">100%</output></div></div></div><div class="controls"><button id="back" title="上一帧"><i data-i="back"></i></button><button id="play" title="播放或暂停"><i data-i="play"></i></button><button id="next" title="下一帧"><i data-i="next"></i></button><button id="loop" title="循环"><i data-i="loop"></i></button></div><div class="actions"><button id="upscale" title="发送到超清" hidden><i data-i="upscale"></i></button><button id="use" title="将预览素材加入参考"><i data-i="toRef"></i></button><a id="download" download title="另存为" aria-label="另存为"><i data-i="download"></i></a><button id="fullscreen" title="全屏"><i data-i="expand"></i></button></div></div>
@@ -48,6 +49,7 @@
 <div class="bar inspectorBar">
 <div class="tabs" role="tablist" aria-label="属性">
 <button role="tab" id="genTab" aria-selected="true" aria-controls="genPanel" class="on">参数</button>
+<button role="tab" hidden id="segmentsTab" aria-selected="false" aria-controls="segmentsPanel" tabindex="-1">分段</button>
 <button role="tab" id="shotTab" aria-selected="false" aria-controls="shotPanel" tabindex="-1">镜头</button>
 <button role="tab" id="referenceTab" aria-selected="false" aria-controls="referencePanel" tabindex="-1">参考</button>
 <button role="tab" id="toolsTab" aria-selected="false" aria-controls="toolsPanel" tabindex="-1">工具</button>
@@ -97,6 +99,7 @@
 <label>音频 VAE<select data-key="audio"></select></label>
 </div>
 </div>
+<div class="scroll" id="segmentsPanel" role="tabpanel" aria-labelledby="segmentsTab" hidden></div>
 <div class="scroll toolPanel" id="shotPanel" role="tabpanel" aria-labelledby="shotTab" hidden></div>
 <div class="scroll toolPanel" id="referencePanel" role="tabpanel" aria-labelledby="referenceTab" hidden></div>
 <div class="scroll toolPanel" id="toolsPanel" role="tabpanel" aria-labelledby="toolsTab" hidden></div>
