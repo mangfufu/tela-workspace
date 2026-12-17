@@ -522,7 +522,7 @@ function player(){
 // Follow completed outputs locally. A render must not edit the shared draft or its undo stack.
 let newestResult='',resultState
 function syncResult(switched,viewChanged){
- const latest=historyJobs().filter(j=>j.status==='done'&&resultType(j))
+ const latest=historyJobs().filter(j=>!j.segment&&j.status==='done'&&resultType(j))
    .sort((x,y)=>(y.end||y.start)-(x.end||x.start))[0]
  newestResult=latest?resultFile(latest):''
  if(switched){
@@ -549,7 +549,7 @@ function revealResult(){
 }
 function viewMedia(file){
  if(!item(file))return
- if(window.segmentsUI?.active()&&!usesSamplingMonitor(live.running))$('#segmentsToggle').click()
+ if(window.segmentsUI?.active()&&!usesSamplingMonitor(live.running))window.segmentsUI.browse()
  if(usesSamplingMonitor(live.running))return openMediaViewer(file)
  if(!srPage.hidden)leaveSuper()
  expandPrompt(false)
@@ -627,13 +627,28 @@ const moving=()=>$('#media video,#media audio')
 function play(){if(!$('#sampleFrame').hidden)return;let v=moving();if(v)return v.paused?v.play():v.pause()}
 function refs(){
  let html=''
- function chip(slot,file,tip){
+ function chip(slot,file,tip,isSource=false){
  let a=item(file)
  if(!a&&file)a={file,name:file,type:slot==='source'?'video':'image'}
- return a?'<div class="ref" draggable="true" data-slot="'+slot+'" data-file="'+file+'" title="'+esc(a.name)+'">'+thumb(a)+'<span>'+tip+'</span><button title="移除参考">'+icon('x')+'</button></div>':
+ return a?'<div class="ref" draggable="true" '+(isSource?'data-source="'+esc(file)+'" ':'')+'data-slot="'+slot+'" data-file="'+file+'" title="'+esc(a.name)+'">'+thumb(a)+'<span>'+tip+'</span><button title="移除参考">'+icon('x')+'</button></div>':
  '<button class="ref empty" title="'+tip+'" data-slot="'+slot+'">'+icon('plus')+(slot==='refs'?'':tip)+'</button>'
  }
- if(d.mode==='ref')html=d.refs.map((v,i)=>chip(i,v.file,pad(i+1))).join('')+(d.refs.length<12?chip('refs','','添加参考'):'')
+ if(d.mode==='ref'){
+  const source=window.segmentsUI?.source()
+  const media=source&&item(source)
+  const parts=[]
+  let video=false
+  const automatic=()=>'<button class="ref sgSource" data-source="'+esc(source)+'" title="'+esc(media.name)+'">'+thumb(media)+'<span>'+(englishUI?'Clip source':'分段源')+'</span></button>'
+  d.refs.forEach((r,i)=>{
+   if(media&&r.type==='video'){
+    if(video)return
+    video=true
+    parts.push(r.file===source?chip(i,r.file,pad(parts.length+1),true):automatic())
+   }else parts.push(chip(i,r.file,pad(parts.length+1)))
+  })
+  if(media&&!video)parts.push(automatic())
+  html=parts.join('')+(parts.length<12?chip('refs','','添加参考'):'')
+ }
  if(d.mode==='frames')html=chip('first',d.first,'首帧')+chip('last',d.last,'尾帧')
  if(['dub','extend'].includes(d.mode))html=chip('source',d.source,'源视频')
  if($('#refs').dataset.html!==html){$('#refs').innerHTML=html;$('#refs').dataset.html=html}
@@ -1063,7 +1078,7 @@ function library(scope='plans'){
 }
 const reel=$('#reel')
 const finished=j=>!['running','queued'].includes(j.status)
-const historyJobs=()=>jobs.filter(j=>(j.pid||'local')===live.pid&&!j.cleared&&!j.segment)
+const historyJobs=()=>jobs.filter(j=>(j.pid||'local')===live.pid&&!j.cleared)
 // Decode a single frame for visible clips. Keep the filmstrip light even for long projects.
 const pendingPosters=new Set()
 let decoding=0
@@ -1128,7 +1143,7 @@ function reelCard(j,kept){
  const id=esc(j.id),done=j.status==='done',p=j.params||{}
  const date=new Date(j.start*1000)
  const when=pad(date.getMonth()+1)+'/'+pad(date.getDate())+' '+date.toTimeString().slice(0,8)
- const name=esc(j.label||when),info=name
+ const name=esc(j.segment?(englishUI?'Clip ':'片段 ')+pad(j.segment.index+1)+'  V'+j.segment.version:j.label||when),info=name
  const clip=done&&resultExt(j)==='.png'?'<img alt="" src="/clip/'+id+'.png">':done&&resultExt(j)!=='.mp4'?'<span class="takeStatus">'+(resultType(j)==='audio'?'WAV':'RefMod')+'</span>':done?'<canvas aria-hidden="true" data-src="/clip/'+id+'.mp4"></canvas>':
    '<span class="takeStatus">'+icon(finished(j)?'video':'activity')+esc(stat[j.status]||j.status)+'</span>'
  const action=(key,label,i)=>'<button data-'+key+'="'+id+'" aria-label="'+label+'" title="'+label+'">'+icon(i)+'</button>'
@@ -1138,7 +1153,7 @@ function reelCard(j,kept){
    '<button class="takeView" data-'+(done?'show':'detail')+'="'+id+'" title="'+info+'" aria-label="'+(done?'预览':'详情')+' '+name+'">'+
    '<span class="takePicture">'+clip+length+'</span><span class="takeLabel cut">'+name+'</span><span class="takeTime">'+renderTime(j)+'</span></button>'+
    '<div class="mediaActions">'+(done&&resultType(j)&&!kept?action('keep','加入素材库','plus'):'')+action('detail','任务详情','sliders')+
-   (j.assembly?action('sequence','分段','stack'):isUpscale(p)?'':action('load','复用参数和参考','reset'))+(finished(j)?action('dismiss','删除这条记录','x'):'')+'</div></article>'
+   (j.assembly||j.segment?action('sequence','分段','stack'):isUpscale(p)?'':action('load','复用参数和参考','reset'))+(finished(j)?action('dismiss','删除这条记录','x'):'')+'</div></article>'
 }
 function drawReel(){
  const visible=historyJobs().sort((x,y)=>(y.end||y.start)-(x.end||x.start))
@@ -1193,7 +1208,7 @@ reel.onclick=safe(async e=>{
  if(!j)return
  const file=resultFile(j)
  if(b.dataset.dismiss&&finished(j))return confirmHistoryClear(j)
- if(b.dataset.sequence)return window.segmentsUI.open(j.assembly)
+ if(b.dataset.sequence)return window.segmentsUI.open(j.assembly||j.segment.group,j.segment?.index)
  if(b.dataset.show&&!resultType(j)){
   const a=document.createElement('a');a.href='/clip/'+file;a.download=cleanLabel(j.outputName||file);a.click();return
  }
@@ -1209,14 +1224,14 @@ reel.onclick=safe(async e=>{
   }
  }else if(b.dataset.detail){
   const res=await api('/api/log/'+j.id)
-  modal('任务详情',(finished(j)&&!j.assembly?'<button class="linebtn" id="retryJob">重新加入队列</button>':'')+'<strong>'+esc(j.label||j.id)+'</strong><pre>'+esc([stat[j.status],new Date(j.start*1000).toLocaleString(),j.params.size,j.id,j.params.prompt,j.cmd,j.error,res.log].filter(Boolean).join('\n\n'))+'</pre>')
+  modal('任务详情',(finished(j)&&!j.assembly&&!j.segment?'<button class="linebtn" id="retryJob">重新加入队列</button>':'')+'<strong>'+esc(j.label||j.id)+'</strong><pre>'+esc([stat[j.status],new Date(j.start*1000).toLocaleString(),j.params.size,j.id,j.params.prompt,j.cmd,j.error,res.log].filter(Boolean).join('\n\n'))+'</pre>')
   opBind('retryJob',async()=>{await studioAction('retry',{id:j.id});closeDlg();openTab('queue')})
  }
 })
 bind('clearHistory',()=>confirmHistoryClear())
 function confirmHistoryClear(job){
  const pid=live.pid,entries=job?[job]:historyJobs().filter(finished)
- const ids=entries.map(j=>j.id),clips=entries.filter(j=>j.status==='done').map(j=>j.id)
+ const ids=entries.map(j=>j.id),clips=entries.filter(j=>!j.segment&&j.status==='done').map(j=>j.id)
  if(!ids.length)return
  const title=job?'删除这条生成记录':'清除生成记录'
  const question=job?'删除「'+esc(job.label||job.id)+'」的记录？':'清除「'+esc(live.project.name)+'」中已结束的 '+ids.length+' 条记录？'
@@ -1394,6 +1409,8 @@ $('#grid').onkeydown=e=>{
  }
 }
 $('#refs').onclick=e=>{
+ const src=e.target.closest('button.sgSource')
+ if(src)return openMediaViewer(src.dataset.source)
  let t=e.target.closest('[data-slot]');if(!t)return
  let slot=t.dataset.slot
  if(t.classList.contains('empty'))return browse(slot)

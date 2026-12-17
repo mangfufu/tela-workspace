@@ -32,6 +32,9 @@ def check():
                'sine=frequency=440:duration=20','-c:v','libx264','-c:a','aac',s.IN/file)
         desk.uploaded('local','Test',dict(file=file,type='video',name='Reference.mp4'))
         desk.project['draft'].update(prompt='Test',refs=[],forceAudio=True,view=file)
+        still='b'*32+'.png'
+        seg.ff('-i',s.IN/file,'-frames:v','1',s.IN/still)
+        desk.uploaded('local','Test',dict(file=still,type='image',name='Still.png'))
         files=s.scan()
         for f in files.values():
             if not f['installed']:f.update(installed=True,path=f['name'])
@@ -140,20 +143,55 @@ def browser(desk):
                 return Math.abs(b.left-rect.left)<1&&Math.abs(b.right-rect.right)<1&&!a.querySelector('video').controls
             })''')
             page.click('#sgNext')
-            assert page.evaluate("()=>[...document.querySelectorAll('.sgControls input')].map(n=>[+n.min,+n.max])")==[[96,287],[288,359],[360,479]]
+            assert page.evaluate("()=>[...document.querySelectorAll('.sgControls .sgSeek')].map(n=>[+n.min,+n.max])")==[[96,287],[288,359],[360,479]]
             page.wait_for_function("()=>[...document.querySelectorAll('#sgStrip video')].every(v=>v.readyState>=2)")
-            page.locator('.sgControls input').last.fill('475')
+            assert page.locator('#sgLocate').is_visible() and page.locator('#sgLocate').is_disabled()
+            volume=page.locator('.sgVolume')
+            assert volume.count()==3
+            before=volume.nth(1).input_value()
+            volume.first.fill('32')
+            assert page.evaluate("document.querySelector('#sgStrip video').volume")==.32
+            assert volume.nth(1).input_value()==before
+            page.fill('#search','Still')
+            page.locator('#grid .tile[data-file$=".png"] .assetView').first.click()
+            page.wait_for_function("()=>!segmentsUI.active()&&showing.endsWith('.png')")
+            page.click('#segmentsToggle')
+            assert volume.first.input_value()=='32'
+            assert page.evaluate("()=>[...document.querySelectorAll('.sgSeek')].map(n=>+n.min)")==[96,288,360]
+            page.wait_for_function("()=>[...document.querySelectorAll('#sgStrip video')].every(v=>v.readyState>=2)")
+            page.locator('.sgControls .sgSeek').last.fill('475')
             page.wait_for_function("()=>document.querySelector('#sgStrip article:last-of-type video').currentTime>=19.75")
             page.locator('.sgControls button').nth(6).click()
             page.wait_for_function("()=>document.querySelector('#sgStrip article:last-of-type video').paused")
             assert page.evaluate("()=>document.querySelector('#sgStrip article:last-of-type video').currentTime")<=20
             page.click('#sgPrev')
             if lang=='en-US':
+                assert page.locator('#refs .sgSource').is_visible()
+                page.click('#sgAddRef')
+                page.wait_for_function("()=>d.refs.length===1&&d.refs[0].file===segmentsUI.source()")
+                assert page.locator('#sgAddRef').is_disabled()
+                page.click('#refs div.ref[data-source] button')
+                page.evaluate("flush()")
                 page.click('#segmentsToggle')
+                page.fill('#search','Reference')
+                page.locator('#grid .tile[data-file$=".mp4"] .assetView').first.click()
+                page.evaluate('flush()')
                 page.close()
                 continue
             page.click('#sgStart')
             page.wait_for_selector('#sgMerge:enabled',timeout=30000)
+            page.wait_for_function('''()=>live.project.segments.parts.every(r=>document.querySelector('.take[data-id="'+r.versions[0].id+'"] [data-sequence]'))''')
+            assert page.evaluate('''()=>{
+                const g=live.project.segments, old={status:g.status,index:g.index}
+                Object.assign(g,{status:'rendering',index:3})
+                segmentsUI.sync()
+                document.querySelector('#sgPrev').click()
+                document.querySelector('#sgLocate').click()
+                const picked=document.querySelector('#sgStrip article.picked.rendering')?.dataset.index
+                Object.assign(g,old)
+                segmentsUI.sync()
+                return picked
+            }''')=='3'
             page.click('#sgMerge')
             page.wait_for_selector('#sgWatch',timeout=30000)
             page.wait_for_function("()=>!segmentsUI.active()&&moving()?.readyState>=2&&showing===live.project.segments.result+'.mp4'")
@@ -175,6 +213,9 @@ def browser(desk):
             page.wait_for_function("()=>!!live")
             page.click('#segmentsToggle')
             page.wait_for_selector('#sgWatch')
+            clip=desk.project['segments']['parts'][0]['versions'][0]['id']
+            page.locator(f'.take[data-id="{clip}"] [data-sequence]').click()
+            page.wait_for_selector('#sgStrip article.picked[data-index="0"]')
             page.close()
         b.close()
         assert not errors,errors
