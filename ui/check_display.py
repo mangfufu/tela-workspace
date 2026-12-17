@@ -43,7 +43,7 @@ def check_monitor(browser,files):
         assert sound.is_visible() and sound.is_disabled() and sound.is_checked()
         original.uncheck()
         assert sound.is_enabled() and sound.is_checked()
-        for key in ['schedule','spark','spectral']:
+        for key in ['schedule','spark']:
             checkbox=page.locator('input[data-key="'+key+'"]')
             if checkbox.is_visible():
                 assert abs(sound.bounding_box()['x']-checkbox.bounding_box()['x'])<1
@@ -280,7 +280,7 @@ def test():
  with tempfile.TemporaryDirectory() as root,patch.object(Desk,'monitor',lambda self:None):
     s.DATA=Path(root);s.IN=s.DATA/'inputs';s.JOBS=s.DATA/'jobs';s.OUT=s.DATA/'output'
     for path in (s.IN,s.JOBS,s.OUT):path.mkdir()
-    s.VERSION='0.5.22';s.GPU='Test'
+    s.VERSION='0.5.24';s.GPU='Test'
     s.desk=Desk(s)
     assert s.pro.clean_name('Test \u00b7 clip')=='Test clip'
     assert s.pro.output_name({'label':'a\u00b7b'},'test','A\u2022B')=='A B-a b-001.mp4'
@@ -330,6 +330,8 @@ def test():
             assert 'cuda-graph' not in s.desk.db.get('engine',{})
             graph.select_option('off')
             p.click('[data-page="输出"]')
+            p.select_option('#op-video-codec','h264_nvenc')
+            p.select_option('#op-video-preset','p4')
             p.fill('#op-crf','15')
             apply_settings()
             assert p.locator('#op-crf').is_visible()
@@ -400,6 +402,29 @@ def test():
             p.click('#shotReset')
             p.wait_for_function('()=>!Object.keys(live.project.draft.pro).length')
             p.click('#genTab')
+            p.select_option('[data-key=spectral]','speed')
+            p.wait_for_function("()=>live.project.draft.pro?.spectral==='speed'")
+            p.select_option('[data-key=spectral]','off')
+            p.wait_for_function('()=>!live.project.draft.pro?.spectral&&!live.project.draft.spectral')
+            p.evaluate('f=>preview(f)',files[0])
+            p.click('#videoCompare')
+            p.wait_for_function('()=>wipeVideo.readyState>=2 && srPlayer.readyState>=2')
+            assert p.input_value('#pairOriginal')==files[0] and p.input_value('#pairOutput')==files[1]
+            p.evaluate('()=>{window.showSaveFilePicker=undefined}')
+            for layout,dimensions in [('horizontal',(360,320)),('vertical',(180,640))]:
+                p.select_option('#pairLayout',layout)
+                assert p.locator('#wipeArea').is_hidden()
+                left=p.locator('#srPlayer').bounding_box()
+                right=p.locator('#wipeVideo').bounding_box()
+                axis='x' if layout=='horizontal' else 'y'
+                assert abs(right[axis]-left[axis]-left['width' if axis=='x' else 'height'])<2
+                with p.expect_download(timeout=15000) as download:
+                    p.click('#pairExport')
+                import segments
+                assert segments.probe(download.value.path())==(120,False,dimensions)
+            p.select_option('#pairLayout','wipe')
+            assert p.locator('#pairExport').is_disabled()
+            p.click('#videoCompare')
             p.evaluate('f=>openSuper(f)',files[0])
             p.wait_for_function('()=>srPlayer.readyState>=2')
             p.evaluate("()=>document.getElementById('srCompare').click()")
@@ -407,6 +432,11 @@ def test():
             p.wait_for_function('()=>wipeVideo.readyState>=2')
             inspect()
             assert p.locator('#wipeVolume').is_visible()
+            p.select_option('#pairLayout','vertical')
+            with p.expect_download(timeout=15000) as download:
+                p.click('#pairExport')
+            assert segments.probe(download.value.path())==(120,False,(180,640))
+            p.select_option('#pairLayout','wipe')
             p.locator('#wipeVolume').fill('42')
             assert p.evaluate("srPlayer.volume===.42&&wipeVideo.muted")
             p.click('#wipeMute')
@@ -426,8 +456,12 @@ def test():
             p.wait_for_function("()=>!srPlayer.seeking&&!wipeVideo.seeking&&Math.abs(srPlayer.currentTime-2.5)<.05&&Math.abs(wipeVideo.currentTime-2.5)<.05")
             p.click('#srOriginal')
             assert p.locator('#wipe').is_hidden() and p.evaluate('srPlayer.controls && wipeVideo.paused')
+            # Use a valid output ID for the simulated upscale and serve the blue test video.
+            p.route('**/clip/H3_aaaa_0000.mp4',lambda route:route.fulfill(path=s.IN/files[1],content_type='video/mp4'))
             p.evaluate('''files=>{
-                jobs.unshift({id:files[1].slice(0,-4),pid:live.pid,status:'done',params:{mode:d.upscaleModel,scale:superScale(),source:files[0]}})
+                const id='H3_aaaa_0000', file=id+'.mp4'
+                mediaIndex.set(file,{file,type:'video',name:'Upscaled.mp4'})
+                jobs.unshift({id,pid:live.pid,status:'done',params:{mode:d.upscaleModel,scale:superScale(),source:files[0]}})
                 updateSuperPage()
             }''',files)
             p.click('#srResult');p.wait_for_function('()=>srPlayer.readyState>=2')

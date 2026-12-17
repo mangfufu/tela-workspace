@@ -710,6 +710,7 @@ class Desk:
                 s.check(chosen is not None,'请选择当前项目的视频')
                 draft=self.project['draft']
                 p=s.upscale_params(file,chosen.get('name') or chosen.get('label') or file,draft)
+                p['engine']={k:v for k,v in self.db.get('engine',{}).items() if k in ('video-codec','video-preset')}
             elif 'rev' in p:
                 s.check(p['rev']==self.project['rev'],'画面参数有更新，请检查后再提交')
                 p=copy.deepcopy(self.project['draft'])

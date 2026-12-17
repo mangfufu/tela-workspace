@@ -33,7 +33,7 @@
 </aside>
 <section class="middle">
 <div class="monitor">
-<div class="bar"><button id="segmentsToggle">分段</button><span id="livePreview" hidden><i data-i="activity"></i><span>实时预览</span></span><div class="fill"></div><span id="mediaName"></span><div class="fill"></div><button id="guide" title="构图辅助线"><i data-i="grid"></i></button><button id="fit" title="观察模式" aria-label="观察模式" aria-pressed="false"><i data-i="fit"></i></button><button id="focus" title="专注视图"><i data-i="focus"></i></button></div>
+<div class="bar"><button id="segmentsToggle">分段</button><button id="videoCompare" hidden aria-pressed="false">对比</button><div id="videoPair" hidden><select id="pairOriginal" aria-label="原片"></select><span>→</span><select id="pairOutput" aria-label="对比视频"></select></div><span id="livePreview" hidden><i data-i="activity"></i><span>实时预览</span></span><div class="fill"></div><span id="mediaName"></span><div class="fill"></div><button id="guide" title="构图辅助线"><i data-i="grid"></i></button><button id="fit" title="观察模式" aria-label="观察模式" aria-pressed="false"><i data-i="fit"></i></button><button id="focus" title="专注视图"><i data-i="focus"></i></button></div>
 <section id="segmentsView" hidden></section>
 <div id="stage"><p id="samplingStatus" class="emptymsg" role="status" hidden></p><img id="sampleFrame" alt="正在采样" hidden><div id="media"></div><div class="lines"></div><button id="zoomReset" title="重置视图" aria-label="重置视图" hidden>100%</button></div>
 <div class="transport"><span id="pos" class="mono">00:00:00:00</span><input type="range" id="seek" min="0" max="1000" value="0" aria-label="进度"><span id="len" class="mono"></span></div>
@@ -92,7 +92,7 @@
 <label>Shift<select data-key="shift"></select></label>
 <label>时间步<input type="checkbox" data-key="schedule"></label>
 <label>Spark<input type="checkbox" data-key="spark"></label>
-<label title="频谱追踪粗到细采样加速">Spectral<input type="checkbox" data-key="spectral"></label>
+<label title="频谱追踪粗到细采样加速">Spectral<select data-key="spectral"><option value="off">关闭</option><option value="on">标准</option><option value="speed">速度优先</option></select></label>
 <label>显存预算<select data-key="vram"></select></label>
 <label>文本编码<select data-key="text"></select></label>
 <label>视频 VAE<select data-key="video"></select></label>
@@ -116,7 +116,7 @@
 <div id="wipe" hidden>
  <div id="wipeView"><video id="wipeVideo" muted playsinline disablepictureinpicture></video>
  <div id="wipeArea"><div id="wipeLine" role="slider" tabindex="0" aria-label="对比分界线" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M9 7l-5 5 5 5m6-10 5 5-5 5"/></svg></span></div></div></div>
- <div id="wipeTools"><button id="wipePlay" title="播放或暂停"></button><span id="wipeTime" class="mono"></span><input type="range" id="wipeSeek" min="0" max="10000" value="0" aria-label="进度"><div class="volumeCtrl"><button id="wipeMute" title="静音"></button><div class="volumeLevel"><input type="range" id="wipeVolume" aria-label="预览音量" min="0" max="100" step="1" value="100"><output for="wipeVolume">100%</output></div></div><button id="wipeFull" title="全屏"></button></div>
+ <div id="wipeTools"><button id="wipePlay" title="播放或暂停"></button><span id="wipeTime" class="mono"></span><input type="range" id="wipeSeek" min="0" max="10000" value="0" aria-label="进度"><div class="volumeCtrl"><button id="wipeMute" title="静音"></button><div class="volumeLevel"><input type="range" id="wipeVolume" aria-label="预览音量" min="0" max="100" step="1" value="100"><output for="wipeVolume">100%</output></div></div><select id="pairLayout" aria-label="对比布局"><option value="wipe">划线</option><option value="horizontal">并排</option><option value="vertical">竖排</option></select><button id="pairExport" disabled>导出</button><button id="wipeFull" title="全屏"></button></div>
 </div></div>
 </div>
 <div class="srSide">

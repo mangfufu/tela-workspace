@@ -79,9 +79,13 @@ Select a clip to write a separate prompt. Blank prompts inherit the main prompt.
 
 ![Three clip monitors with prompt and overlap controls for the selected clip](docs/images/segments-en.png)
 
-## Compare an upscale
+## Compare videos
 
-Send an MP4 to **Upscale**. Choose RelayVSR for fixed 2× scaling or a supported SeedVR2 model for adjustable scaling. Each needs its own weights and decoder. When the job finishes, choose **Compare** and drag the divider. The source stays on the left. You can also select another project video on the right.
+Open a replacement result in the monitor and choose **Compare**. The workspace looks for the original video. You can also select both videos manually. When comparing an individual segment, playback starts at the matching point in the original.
+
+**Compare** is also available in **Upscale**. RelayVSR uses fixed 2× scaling. Supported SeedVR2 models offer adjustable scaling. Each needs its own weights and decoder.
+
+Choose **Wipe** to drag the divider. Choose **Side by side** or **Stacked** and click **Export** to save an MP4. The original appears on the left or top. The export ends with the shorter video and uses audio from the original when available, otherwise from the result.
 
 ![Synchronized comparison with a draggable divider](docs/images/compare-zh.png)
 
@@ -95,13 +99,15 @@ Click **Agent** to copy the MCP address. Connect a local client to `http://127.0
 - `local-ui/` stores workspace settings, the project index, jobs and logs. Review prompts, history and media before sharing a project.
 - To follow another client in **Activity**, see the [local client guide](AGENTS.md). The server listens on loopback. Keep it private.
 
+Linux support is planned. The current launcher supports Windows only.
+
 ## License
 
 Tela Workspace is licensed under the [Apache License, Version 2.0](LICENSE).
 
 Copyright 2026 mangfufu
 
-This is an independent interface. The Tela engine and model weights are separate downloads. [Tela's license](https://github.com/sfumato-ai/tela/blob/v0.5.23/LICENSE) applies to the engine. Each model has its own terms.
+This is an independent interface. The Tela engine and model weights are separate downloads. [Tela's license](https://github.com/sfumato-ai/tela/blob/v0.5.24/LICENSE) applies to the engine. Each model has its own terms.
 
 ## Community
 

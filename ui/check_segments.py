@@ -32,9 +32,6 @@ def check():
                'sine=frequency=440:duration=20','-c:v','libx264','-c:a','aac',s.IN/file)
         desk.uploaded('local','Test',dict(file=file,type='video',name='Reference.mp4'))
         desk.project['draft'].update(prompt='Test',refs=[],forceAudio=True,view=file)
-        still='b'*32+'.png'
-        seg.ff('-i',s.IN/file,'-frames:v','1',s.IN/still)
-        desk.uploaded('local','Test',dict(file=still,type='image',name='Still.png'))
         files=s.scan()
         for f in files.values():
             if not f['installed']:f.update(installed=True,path=f['name'])
@@ -49,7 +46,11 @@ def check():
             return g
         with patch.object(s,'run',simulate),patch.object(s,'scan',lambda:files):
             import sys
-            if '--browser' in sys.argv:return browser(desk)
+            if '--browser' in sys.argv:
+                still='b'*32+'.png'
+                seg.ff('-i',s.IN/file,'-frames:v','1',s.IN/still)
+                desk.uploaded('local','Test',dict(file=still,type='image',name='Still.png'))
+                return browser(desk)
             g=send('start',source=file,lengths=[96,192,72,120],options=dict(auto=True))
             assert desk.project['draft']['refs']==[]
             assert seg.edit(desk,dict(pid='local',rev=desk.project['rev'],act='probe',source=g['result']+'.mp4'),'Test')['frames']==480
@@ -196,6 +197,10 @@ def browser(desk):
             page.wait_for_selector('#sgWatch',timeout=30000)
             page.wait_for_function("()=>!segmentsUI.active()&&moving()?.readyState>=2&&showing===live.project.segments.result+'.mp4'")
             assert not page.locator('#workspaceDialog').is_visible()
+            page.click('#videoCompare')
+            assert page.input_value('#pairOriginal')==desk.project['segments']['source']
+            assert page.input_value('#pairOutput')==desk.project['segments']['result']+'.mp4'
+            page.click('#videoCompare')
             page.click('#segmentsToggle')
             assert page.locator('#sgStrip article').count()==3
             assert page.locator('#sgHint').inner_text()=='留空时沿用主提示词'
@@ -213,6 +218,13 @@ def browser(desk):
             page.wait_for_function("()=>!!live")
             page.click('#segmentsToggle')
             page.wait_for_selector('#sgWatch')
+            row=desk.project['segments']['parts'][1]
+            key=row['versions'][0]['id']
+            page.locator(f'.take[data-id="{key}"] [data-show]').first.click()
+            page.click('#videoCompare')
+            page.wait_for_function('()=>srPlayer.readyState>=2&&wipeVideo.readyState>=2')
+            assert abs(page.evaluate('srPlayer.currentTime')-row['start']/24)<.05
+            page.click('#videoCompare')
             clip=desk.project['segments']['parts'][0]['versions'][0]['id']
             page.locator(f'.take[data-id="{clip}"] [data-sequence]').click()
             page.wait_for_selector('#sgStrip article.picked[data-index="0"]')

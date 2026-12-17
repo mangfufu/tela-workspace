@@ -76,6 +76,30 @@ html:lang(en) .inspectorBar .tabs button{font-size:min(1rem,4cqw)}
 #opBody .prefControls input[type=range]{height:20px}
 #srStage.comparing #srPlayer{height:calc(100% - 42px)}
 #wipe,#wipeView,#wipeTools{position:absolute;inset:0;overflow:hidden}
+#videoPair{display:flex;align-items:center;gap:6px;min-width:0;flex:1}
+#videoPair select{min-width:0;flex:1;height:28px}
+.monitor.pairing>.transport,.monitor.pairing>.player,.monitor.pairing>#stage,.monitor.pairing>.bar>:not(#videoPair,#videoCompare){display:none}
+.monitor.sampling #videoCompare,.segmentMode #videoCompare{display:none}
+#videoCompare[aria-pressed=true]{color:var(--accent)}
+#pairLayout{height:28px;width:auto;max-width:118px;padding:0 5px}
+#wipeTools #pairExport{padding:0 7px;width:auto;white-space:nowrap}
+#srStage{container-type:inline-size}
+#srStage.comparing{--tools:42px}
+#srStage.comparing #srPlayer{height:calc(100% - var(--tools))}
+#srStage.comparing #wipeTools{height:var(--tools);gap:6px}
+#srStage.comparing #wipeView{bottom:var(--tools)}
+@container (max-width:600px){
+ #wipeTime,#wipeTools output{display:none}
+ #wipeTools .volumeLevel input[type=range]{width:50px}
+ #wipeTools{padding:0 4px}
+}
+@container (max-width:425px){
+ #wipeTools{flex-wrap:wrap;align-content:center}
+ #wipeSeek{order:-1;flex:0 0 100%}
+ #wipeTools .volumeCtrl{margin-right:auto}
+ #wipeTools .volumeLevel{display:none}
+}
+#srStage.narrow.comparing{--tools:72px}
 #wipeView{bottom:42px;display:grid;place-items:center}
 #wipeArea,#wipeVideo{position:absolute;object-fit:contain;background:#101011}
 #wipeArea{touch-action:none;cursor:ew-resize;user-select:none;background:none}

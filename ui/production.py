@@ -1,4 +1,4 @@
-"""Structured Tela 0.5.22+ controls (including 0.5.23 features). No user-provided command strings."""
+"""Structured Tela 0.5.22+ controls (including 0.5.24 features). No user-provided command strings."""
 from pathlib import Path
 import compat
 import re, json, os, math, subprocess, copy, time, secrets, threading, shutil
@@ -11,7 +11,7 @@ GROUPS={
  ('ram-budget','内存预算','budget','auto / 32gb'),('gpu-limit','GPU 上限 %','10:100:1','100'),
  ('device','GPU 编号','0:31:1','0'),('cuda-graph','CUDA Graph','auto|on|off','auto'),
  ('swiglu-quant','SwiGLU 量化','on|off','引擎默认'),('spark-reblock-reuse','Spark 块复用','on|off','引擎默认'),
- ('step-cache','采样缓存','off|reuse|tea|taylor','off'),('step-cache-thresh','缓存阈值','0:10:0.01','0.30'),
+ ('step-cache','采样缓存','off|reuse|tea|taylor|liteca','off'),('step-cache-thresh','缓存阈值','0:10:0.01','0.30'),
  ('ref-cache','参考缓存','off|auto|dna','off'),('qkv-chunk','QKV 分块','chunk','auto / off / 正整数'),
  ('preload-codecs','预载编解码器','on|off','引擎默认'),('refiner-residency','精修模型驻留','auto|host','auto')],
  '精度与预览':[
@@ -25,6 +25,8 @@ GROUPS={
  ('models','模型根目录','folder','models/'),('cache','缓存目录','folder','引擎默认'),
  ('spill-dir','临时文件目录','folder','引擎默认'),('offline','离线模式','on|off','引擎默认'),
  ('name','文件命名','name','{project}-{label}-{seq}'),
+ ('video-codec','视频编码器','auto|libx264|h264_nvenc','引擎默认'),
+ ('video-preset','编码预设','p1|p2|p3|p4|p5|p6|p7|ultrafast|superfast|veryfast|faster|fast|medium|slow|slower|veryslow|placebo','引擎默认'),
  ('crf','视频 CRF','0:51:1','16'),('pix-fmt','像素格式','yuv420p|yuv444p','yuv420p'),
  ('metadata','文件元数据','sidecar|embed|none','独立 JSON')],
  '服务与诊断':[('resident','推理方式','render|serve','常驻服务'),('port','本机服务端口','1024:65535:1','8765')],
@@ -54,7 +56,7 @@ GROUPS={
  '结构与放大':[
  ('controlnet','ControlNet','@control','未使用'),('control','引导画面','visual','姿态 / 深度 / 边缘'),
  ('power','引导强度','0:10:0.05','1'),('start','开始比例','0:1:0.01','0'),('end','结束比例','0:1:0.01','1'),
- ('latent','潜空间放大','@latent','未使用'),('split','两段步数','split','6+2'),('target','目标分辨率','size','1920x1088')],
+ ('latent','潜空间放大','@latent','未使用'),('taoSteps','精修步数','1|2','2'),('taoDenoise','精修强度','0.01:1:0.01','0.5'),('split','两段步数','split','6+2'),('target','目标分辨率','size','1920x1088')],
  '创作工具':[
  ('tool','任务类型','still|image|ideogram|relay|seed|remake|refmod|wav','常规视频'),
  ('checkpoint','专用底模','@extra','H3 Image / Ideogram / Viggle'),
@@ -74,7 +76,7 @@ def validate_spectral(raw,steps=None):
     if mode=='off':
         need(not sep,'Spectral 调度格式无效')
         return 'off'
-    if mode=='on':
+    if mode in ('on','speed') and '@' not in rest:
         if sep:
             parts=rest.split(':')
             need(1<=len(parts)<=2 and all(re.fullmatch(r'\d+(?:\.\d+)?',p.strip()) for p in parts),'Spectral 参数格式无效')
@@ -84,7 +86,7 @@ def validate_spectral(raw,steps=None):
                 scale=float(parts[1])
                 need(scale==0 or 0<scale<=1,'Spectral min_scale 需为 0 或 (0, 1]')
         return spec
-    if mode=='fixed':
+    if mode in ('fixed','on','speed'):
         need(sep and rest.strip(),'Spectral 调度格式无效')
         items=[]
         for piece in rest.split(','):
@@ -141,6 +143,17 @@ def validate(o,glob=False):
               split=r'[1-9]\d*\+[1-9]\d*',size=r'[1-9]\d*x[1-9]\d*',name=r'[^\\/:*?"<>|\x00-\x1f]{1,100}')
             need(re.fullmatch(rex[a],v),title+' 格式无效')
     return {k:v for k,v in o.items() if v}
+def video_encoding(s,args,e):
+    codec=e.get('video-codec')
+    if codec in ('auto','libx264','h264_nvenc') and compat.supports(s,'video-codec'):
+        args.extend(['--video-codec',codec])
+        preset=e.get('video-preset')
+        if preset and compat.supports(s,'video-preset') and codec!='auto' and (bool(re.fullmatch('p[1-7]',preset))==(codec=='h264_nvenc')):
+            args.extend(['--video-preset',preset])
+
+def taomate(name):
+    return name.lower()=='upsampler.safetensors' or 'taomate' in name.lower()
+
 def inventory(s):
     found={k:{} for k in ('control','dial','latent','extra','refmod')}
     for k,folder,pattern in [('control','model_patches','h3.*control'),('dial','dials','.'),('dial','loras/dials','.'),
@@ -148,7 +161,7 @@ def inventory(s):
         ('extra','diffusion_models','viggle|ideogram|h3[-_ ]?image'),('refmod','refmods','.')]:
         root=s.MODELS/folder
         for f in root.rglob('*.safetensors'):
-            if f.is_file() and f.resolve().is_relative_to(root.resolve()) and re.search(pattern,f.name,re.I):
+            if f.is_file() and f.resolve().is_relative_to(root.resolve()) and (re.search(pattern,f.name,re.I) or (k=='latent' and taomate(f.name) and compat.supports(s,'taoSteps'))):
                 found[k][f.name]=str(f)
     if s.desk:
         for job in s.desk.history(True):
@@ -158,7 +171,7 @@ def inventory(s):
 def settings(s):
     return dict(groups=compat.settings_groups(s,GROUPS),globalGroups=GLOBAL,weights=inventory(s),root=str(s.MODELS),
                 previewSupported=compat.supports(s,'preview'),sparkSupported=compat.supports(s,'spark'),
-                spectralSupported=compat.supports(s,'spectral'),serveLoraSupported=compat.supports(s,'serve-lora'),
+                spectralSupported=compat.supports(s,'spectral'),spectralSpeed=compat.supports(s,'spectral-speed'),serveLoraSupported=compat.supports(s,'serve-lora'),
                 residentSupported=compat.supports(s,'resident'),detected=bool(getattr(s,'CAPS',None)))
 def extension(p):
     return {'still':'.png','image':'.png','ideogram':'.png','seed':'.png','relay':'.png','refmod':'.safetensors','wav':'.wav'}.get(p.get('pro',{}).get('tool'),'.mp4')
@@ -227,6 +240,9 @@ def output_name(p,key,project,destination=None,reserved=()):
 def decorate(s,p,key,files,args,dst):
     x=validate(p.get('pro',{}))
     e={k:v for k,v in validate(p.get('engine',{}),True).items() if compat.supports(s,k)}
+    if e.get('step-cache')=='liteca':
+        if not compat.supports(s,'liteca'):e['step-cache']='off'
+        e.pop('step-cache-thresh',None)
     tool=x.get('tool','');mode=p['mode']
     def put(flag,v):
         flag='--'+flag
@@ -287,6 +303,8 @@ def decorate(s,p,key,files,args,dst):
         if preview!='off' and 'preview-scale' in e and compat.supports(s,'preview-scale'):put('preview-scale',e['preview-scale'])
     for k in ('ram-budget','gpu-limit','device','cuda-graph','swiglu-quant','spark-reblock-reuse','step-cache','step-cache-thresh','ref-cache','qkv-chunk','preload-codecs','refiner-residency','spill-dir','crf','pix-fmt'):
         if k in e:put(k,e[k])
+    if extension(p)=='.mp4':
+        video_encoding(s,args,e)
     if e.get('offline')=='on':args.append('--offline')
     if e.get('decoder') and tool!='ideogram':put('video-vae-decode',model(e['decoder'],'video'))
     if e.get('vae-video-dec')=='fp16' and compat.options(s,'vae-video-dec',['fp16']):
@@ -324,9 +342,21 @@ def decorate(s,p,key,files,args,dst):
         need(not x.get('latent'),'Spectral 不能与潜空间放大同时开启')
         need(not (x.get('keyframe-until') and float(x['keyframe-until'])>0),'Spectral 不能与约束结束比例同时开启')
         need(not (x.get('denoise') and float(x['denoise'])<1),'Spectral 需要完整去噪')
+        mode_name,sep,tail=spectral.lower().partition(':')
+        if compat.supports(s,'spectral-speed'):
+            if mode_name=='fixed':spectral='on:'+tail
+        elif mode_name=='speed' or '@' in tail:
+            spectral=('fixed' if '@' in tail else 'on')+sep+tail
         put('spectral',spectral)
     if x.get('dial'):put('dial',weight('dial')+':'+x.get('dialPower','1'))
-    if x.get('latent'):put('latent-upscaler',weight('latent')+':'+x.get('split','6+2')+':size='+x.get('target','1920x1088'))
+    if x.get('latent'):
+        if taomate(x['latent']):
+            need(compat.supports(s,'taoSteps'),'TaoMate-RefVSR requires Tela 0.5.24+')
+            spec=':denoise='+x.get('taoDenoise','0.5')+':steps='+x.get('taoSteps','2')
+            spec+=(':size='+x['target']) if x.get('target') else ':x2'
+        else:
+            spec=':'+x.get('split','6+2')+':size='+x.get('target','1920x1088')
+        put('latent-upscaler',weight('latent')+spec)
     if x.get('longFrames'):
         need(x.get('window-frames') and mode!='dub','长视频需要设置分窗帧数')
         put('frames',x['longFrames'])
@@ -366,6 +396,10 @@ def decorate(s,p,key,files,args,dst):
         args[args.index('--extend')+1]+=':at='+x.get('at','0') if x.get('at') else ''
         if x.get('soft')=='on':args[args.index('--extend')+1]+=':soft'
         if x.get('anchor2'):args+=['--extend',m('anchor2')+':at='+x.get('at2','0')]
+    if tool=='ideogram' and any(x.get(k) for k in ('canvas','mask','denoise','diff-diffusion')):
+        need(compat.version_at_least(s,(0,5,24)),'Ideogram inpainting requires Tela 0.5.24+')
+        for k in ('canvas','mask'):
+            if x.get(k):media(s,x[k],'image')
     if x.get('canvas'):put('canvas',m('canvas'))
     if x.get('mask') or x.get('denoise'):need(x.get('canvas'),'请指定重绘原始画面')
     if x.get('mask'):

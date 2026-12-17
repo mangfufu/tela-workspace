@@ -2,6 +2,8 @@
 const englishUI=!/^zh(?:-|$)/i.test(navigator.language||'en')
 document.documentElement.lang=englishUI?'en':'zh-CN'
 const englishLabels={
+ "视频编码器":"Video encoder","编码预设":"Encoder preset","标准":"Standard","速度优先":"Speed","精修步数":"Refinement steps","精修强度":"Refinement strength","自动两倍":"Auto 2×","需 10 步以上的确定性采样，LCM 会跳过":"Requires 10+ deterministic steps. Skipped for LCM.",
+ "对比布局":"Compare layout","划线":"Wipe","并排":"Side by side","竖排":"Stacked","导出":"Export","导出中":"Exporting",
  "切分参考视频":"Splitting source", "分段":"Clips","分段生成":"Render clips","准备片段":"Preparing clip","片段":"Clip",
  "分段合成":"Merged clips","分段完成":"Sequence complete","分段失败":"Sequence failed",
  "开始分段":"Start sequence","合成完成":"Merge complete","片段完成":"Clip complete",
@@ -407,10 +409,6 @@ const englishLabels={
  "复制命令": "Copy command",
  "复制地址": "Copy URL",
  "复制接入说明": "Copy instructions",
- "共享草稿可同时编辑": "Edit the shared draft together",
- "跟随会定位并高亮修改项": "Follow highlights changes",
- "外部独立运行的": "External",
- "不会同步": "runs are not synced",
  "已复制接入说明": "Instructions copied",
  "正在读取日志": "Loading logs",
  "暂无日志输出": "No logs yet",
@@ -1036,7 +1034,7 @@ const englishLabels={
  "播放 / 暂停": "Play or pause",
  "导入参数会保留当前素材。": "Import keeps your current media.",
  "频谱追踪粗到细采样加速": "Coarse-to-fine Spectral Tracing acceleration",
- "Spectral 调度": "Spectral schedule",
+ "调度":"schedule", "Spectral 调度": "Spectral schedule",
  "on[:delta[:min_scale]] 或 fixed:0.65@0,1.0@2": "on[:delta[:min_scale]] or fixed:0.65@0,1.0@2",
  "Spectral 调度格式无效": "Invalid Spectral schedule",
  "Spectral 参数格式无效": "Invalid Spectral parameters",

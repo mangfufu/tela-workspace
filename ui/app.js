@@ -133,6 +133,7 @@ async function apply(a,force){
   }
  }
  window.segmentsUI?.sync()
+ window.syncPair?.()
  syncBar()
  if(!srPage.hidden&&live.pid===srProject&&changed&&srSource!==d.upscaleSource)openSuper(d.upscaleSource)
  else updateSuperPage(completed?newestResult:'')
@@ -228,7 +229,7 @@ bind('ownership',()=>{
  const recent=[...new Set(live.events.map(e=>e.who).filter(isAgent))]
  modal('Agent 协作','<div class="row"><span>最近操作</span><div class="grow">'+esc(recent.join(', ')||'暂无')+'</div><button id="openFeed">操作记录</button></div>'+
   '<p>MCP (Streamable HTTP)</p><pre>'+esc(command)+'</pre>'+
-  '<div class="row"><button id="copyAgent">复制地址</button><button id="copyGuide">复制接入说明</button></div><p>共享草稿可同时编辑。跟随会定位并高亮修改项，外部独立运行的 tela.exe 不会同步。</p>',true)
+  '<div class="row"><button id="copyAgent">复制地址</button><button id="copyGuide">复制接入说明</button></div>',true)
  bind('openFeed',()=>{closeDlg();openTab('events')})
  bind('copyAgent',async()=>{await navigator.clipboard.writeText(command);say('已复制')})
  bind('copyGuide',async()=>{await navigator.clipboard.writeText('MCP (Streamable HTTP) '+command+'\n'+(document.documentElement.lang==='en'?'Start with tela_status. Only if needed, use tela_read with resource=guide for topics, then path=en.start or another topic.':'先用 tela_status。需要帮助时才用 tela_read 查询 resource=guide 获取目录，再按需指定 path=zh.start 等小节。'));say('已复制接入说明')})
@@ -589,9 +590,11 @@ mediaViewer.onclose=()=>{
 }
 bind('viewerClose',()=>mediaViewer.close())
 function preview(f,share=false){
+ if(share||f!==showing)window.closePair?.()
  if(share||f!==showing)window.segmentsUI?.monitorChanged()
  const a=item(f)
  showing=a?.file||''
+ window.syncPair?.()
  drawReel()
  if(share){
   lastFinish=''
@@ -814,7 +817,13 @@ function paint(){
  $('#duration').hidden=$('#soundRow').hidden=d.mode==='dub'
  $('#soundRow input').disabled=d.mode==='ref'&&d.forceAudio
  $('[data-key=spark]').closest('label').hidden=cfg.studio.sparkSupported===false
- $('[data-key=spectral]').closest('label').hidden=cfg.studio.spectralSupported===false
+ const spectral=$('[data-key=spectral]')
+ spectral.closest('label').hidden=cfg.studio.spectralSupported===false
+ const fast=spectral.querySelector('[value=speed]')
+ fast.hidden=fast.disabled=!cfg.studio.spectralSpeed
+ spectral.options[0].textContent=englishUI?'Off':'关闭'
+ const spec=(d.pro?.spectral||'').toLowerCase()
+ spectral.value=spec==='off'?'off':cfg.studio.spectralSpeed&&spec.startsWith('speed')?'speed':spec||d.spectral?'on':'off'
  $('#loraLoad').hidden=$('#strengthrow').hidden=!d.lora
  $('[data-key=loraMode]').value=d.loraMode
  $('#forcedRow').hidden=d.mode!=='ref'
@@ -1477,6 +1486,12 @@ $$('input[data-key],select[data-key]').forEach(el=>{
   if(el.type==='text')return
   if(!el.checkValidity()||el.value===''&&el.type==='number'){el.reportValidity();if(!seconds)el.value=d[k];return}
   let v=el.type==='checkbox'?el.checked:['number','range'].includes(el.type)?+el.value:el.value,p={[k]:seconds?toFrames(v):v}
+  if(k==='spectral'){
+   const pro={...d.pro},suffix=(pro.spectral||'').split(':').slice(1).join(':')
+   if(v==='off'||(v==='on'&&!suffix))delete pro.spectral
+   else pro.spectral=v+(suffix?':'+suffix:'')
+   return set({spectral:v!=='off',pro},true)
+  }
   if(k==='dit')p.loraMode=cfg.files[v]?.quant==='int8'?'fold':'branch'
   if(k==='lora'){
    if(!v&&d.pro?.extraLoras?.length){
@@ -1855,6 +1870,7 @@ function updateSuperPage(completedFile=''){
  $('#srStatus').textContent=issue||(pendingRun?'':matching[0]?.status==='error'?'处理失败，请查看日志':result?'已存入生成记录':'')
 }
 function openSuper(file){
+ window.closePair?.()
  if(!live)return
  const src=isMp4(item(file))?file:''
  moving()?.pause()

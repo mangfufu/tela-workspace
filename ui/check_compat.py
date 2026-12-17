@@ -162,6 +162,21 @@ def test():
                 job_sub=dict(params=dict(job_a['params'],lora=sub_lora))
                 _,launch_sub,body_sub=runtime.serve_plan(s,job_sub,s.build(job_sub['params'],'c',files23))
                 assert any('sub_h3_ref2v_lora.safetensors' in a for a in launch_sub) and body_sub['spectral']=='on'
+        weight('latent_upscale_models/TaoMate-RefVSR/upsampler.safetensors')
+        v24=compat.parse_help('usage: tela render --frames --spectral --step-cache --video-codec --video-preset --latent-upscaler --spark')
+        engine24={'step-cache':'liteca','video-codec':'h264_nvenc','video-preset':'p4'}
+        with patch.object(s,'CAPS',v24),patch.object(s,'VERSION','sfumato tela 0.5.24'):
+            cmd=s.build(dict(spec_draft,steps=25,engine=engine24,pro={'spectral':'speed'}),'sample',files23)
+            for key,value in {**engine24,'spectral':'speed'}.items():
+                assert cmd[cmd.index('--'+key)+1]==value
+            cmd=s.build(dict(spec_draft,pro={'spectral':'fixed:0.65@0,1.0@2'}),'sample',files23)
+            assert cmd[cmd.index('--spectral')+1]=='on:0.65@0,1.0@2'
+            cmd=s.build(dict(spec_draft,spectral=False,pro={'latent':'upsampler.safetensors','taoSteps':'1'}),'sample',files23)
+            assert cmd[cmd.index('--latent-upscaler')+1].endswith(':denoise=0.5:steps=1:x2')
+        with patch.object(s,'CAPS',v0523),patch.object(s,'VERSION','sfumato tela 0.5.23'):
+            cmd=s.build(dict(spec_draft,engine=engine24,pro={'spectral':'speed:0.65@0,1.0@2'}),'sample',files23)
+            assert cmd[cmd.index('--spectral')+1]=='fixed:0.65@0,1.0@2'
+            assert 'liteca' not in cmd and '--video-codec' not in cmd and '--video-preset' not in cmd
         # Tela 0.5.22 backward compatibility: --spectral hidden and skipped, serve keeps startup --lora.
         with patch.object(s,'CAPS',modern),patch.object(s,'VERSION','sfumato tela 0.5.22'),patch.object(s,'IN',Path(root)):
             assert not compat.supports(s,'spectral') and not compat.supports(s,'serve-lora')
@@ -191,6 +206,6 @@ def test():
         try:build()
         except ValueError as e:assert '主模型' in str(e)
         else:raise AssertionError('FL model was accepted as Ref2VA')
-    print('PASS: local discovery, NVFP4, custom weights, Tela 0.5.23 spectral/serve-lora, legacy CLI and preview modes')
+    print('PASS: local discovery, NVFP4, custom weights, Tela 0.5.24, 0.5.23, legacy CLI and preview modes')
 
 if __name__=='__main__':test()

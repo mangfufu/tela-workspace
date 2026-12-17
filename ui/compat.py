@@ -3,7 +3,7 @@ import re, subprocess
 
 # Tela accepts some core flags (e.g. --video-vae and --spark) that aren't listed
 # in help. Only negotiate optional switches that are advertised by the CLI.
-OPTIONAL=frozenset('metadata preview preview-scale spectral cuda-graph swiglu-quant spark-reblock-reuse gpu-limit ram-budget crf pix-fmt ref-cache qkv-chunk preload-codecs refiner-residency spill-dir'.split())
+OPTIONAL=frozenset('metadata video-codec video-preset preview preview-scale spectral cuda-graph swiglu-quant spark-reblock-reuse gpu-limit ram-budget crf pix-fmt ref-cache qkv-chunk preload-codecs refiner-residency spill-dir'.split())
 QUANTS={'dit-quant':'dit','text-quant':'text','attn':'attn','attn-dense':'attn-dense',
         'attn-sparse':'attn-sparse','vae-video-enc':'vae-video-enc','vae-video-dec':'vae-video-dec'}
 VERSION=re.compile(r'(?<![\w.])v?(\d+)\.(\d+)\.(\d+)(?![\w.\-+])')
@@ -30,7 +30,10 @@ def probe(exe):
 
 def supports(s,key):
     caps=getattr(s,'CAPS',None)
+    if key in ('taoSteps','taoDenoise','spectral-speed','liteca'):
+        return version_at_least(s,(0,5,24))
     if caps is None:
+        if key in ('video-codec','video-preset'):return version_at_least(s,(0,5,24))
         # On a failed probe avoid adding newer flags for unknown older builds.
         if key=='metadata':return version_at_least(s,(0,5,22))
         if key in ('spectral','serve-lora'):return version_at_least(s,(0,5,23))
@@ -63,6 +66,8 @@ def settings_groups(s,groups):
         result[name]=[]
         for key,title,kind,hint in rows:
             if not supports(s,key):continue
+            if key=='step-cache' and not supports(s,'liteca'):kind=kind.replace('|liteca','')
+            if key=='spectral' and supports(s,'spectral-speed'):hint='on:0.65@0,1.0@2 / speed:0.65@0,1.0@2'
             if key in QUANTS:
                 choices=options(s,key,kind.split('|'))
                 if not choices:continue

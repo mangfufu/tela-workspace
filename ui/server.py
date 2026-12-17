@@ -160,6 +160,7 @@ def build(p,job,files,destination=None):
         check(src.lower().endswith('.mp4'),'请选择 MP4 视频')
         # Keep Windows drive colons out of Tela's colon-separated modifier list.
         mods,args=upscale.switches(p['mode'],p)
+        pro.video_encoding(sys.modules[__name__],args,pro.validate(p.get('engine',{}),True))
         scale=p.get('scale',2) if seed else 2
         spec=model.relative_to(MODELS).as_posix()+f':x{scale:g}:vae='+decoder.relative_to(MODELS).as_posix()
         return [str(EXE),'render','-i',src,'--upscaler',spec+mods,*args,'--offline','-o',str(dst)]
@@ -478,6 +479,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(agent_bridge.route(p,who,desk.db['current'],desk.project['rev']))
                 if path=='/api/project-open':return self.send(desk.documents.open(p,who))
                 if path=='/api/project-info':return self.send(desk.documents.info(p))
+                if path=='/api/compare-export':
+                    import compare_export
+                    return compare_export.export(desk,p,self.stream)
                 if path=='/api/segments':
                     import segments
                     return self.send(segments.edit(desk,p,who))

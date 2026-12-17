@@ -55,6 +55,7 @@ window.segmentsUI=(()=>{
   film.setAttribute('aria-pressed',String(film.classList.contains('on')))
  }
  function setMode(on){
+  if(on)window.closePair?.()
   loopController?.abort()
   view.hidden=!on
   if(on)returnToSequence=false

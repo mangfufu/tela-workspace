@@ -79,9 +79,13 @@ Tela Workspace 是 [Tela](https://github.com/sfumato-ai/tela) 的非官方 Windo
 
 ![分段监视器显示三段视频，右侧编辑当前片段的提示词和重叠时长](docs/images/segments-zh.png)
 
-## 超清对比
+## 视频对比
 
-把 MP4 发送到 **超清** 页面。RelayVSR 固定放大两倍，适配的 SeedVR2 模型可以调整倍率。两者都要准备对应的模型和解码器。处理完成后点击 **对比**，左右拖动分界线。左侧是原片，右侧是超清结果，也可以在属性里换成项目中的其他视频。
+在监视器里打开替换结果，点击 **对比**。工作台会尝试匹配原片，也可以用上方的两个下拉框手动选片。查看单段结果时，原片从对应的时间点开始播放。
+
+在 **超分高清** 页面也可以点击 **对比**。RelayVSR 固定放大两倍，适配的 SeedVR2 模型可以调整倍率。两者都要准备对应的模型和解码器。
+
+选择 **划线** 可以拖动分界线。选择 **并排** 或 **竖排** 后，点击 **导出** 另存为 MP4。原片在左侧或上方，视频在较短的一方结束时停止。导出优先使用原片音轨，原片无声时使用结果音轨。
 
 ![超清页面中的原片和结果同步对比](docs/images/compare-en.png)
 
@@ -95,13 +99,15 @@ Tela Workspace 是 [Tela](https://github.com/sfumato-ai/tela) 的非官方 Windo
 - `local-ui/` 保存工作台设置、项目索引、任务和日志。分享项目前请检查草稿提示词、生成记录和素材。
 - 如果希望在 **操作记录** 里看到其他客户端的操作，请查看[本地客户端指南](AGENTS.md)。工作台仅监听本机地址，请勿直接暴露到公网。
 
+Linux 适配已列入后续开发计划，目前启动器仅支持 Windows。
+
 ## 许可
 
 Tela Workspace 工作台采用 [Apache 2.0 许可证](LICENSE)。
 
 Copyright 2026 mangfufu
 
-工作台独立发布，引擎和模型需另行下载。引擎遵循 [Tela 的许可条款](https://github.com/sfumato-ai/tela/blob/v0.5.23/LICENSE)，模型权重遵循各自的许可条款。
+工作台独立发布，引擎和模型需另行下载。引擎遵循 [Tela 的许可条款](https://github.com/sfumato-ai/tela/blob/v0.5.24/LICENSE)，模型权重遵循各自的许可条款。
 
 ## 友链
 
