@@ -1,5 +1,5 @@
 """Model selection and command compatibility without real weights, GPU jobs or live settings."""
-import json,tempfile
+import io,json,tempfile
 from pathlib import Path
 from unittest.mock import patch
 import catalog,compat,server as s
@@ -18,6 +18,10 @@ def test_preview():
     assert b'\x1b[38' not in log.getvalue()
     assert s.pro.progress(log.getvalue().decode().replace('\x1b[2A',''),0)=='采样 2/6  约 70 秒'
     assert s.pro.progress('  step 6/6\n  decode  running',0)=='解码'
+    # Verify mid-line carriage-return HUD redraws collapse cleanly.
+    hud=io.BytesIO()
+    runtime.capture(Partial(b'loading 1/50\rloading 2/50\rloading 50/50\ndone 6/6\n'),hud,'hud')
+    assert hud.getvalue()==b'loading 50/50\ndone 6/6\n',hud.getvalue()
     runtime.frame=None
     runtime.recent_frames.clear()
 
@@ -37,7 +41,22 @@ def test():
             f=catalog.lib[k]
             weight(catalog.ROOTS[f['kind']]+'/'+f['name'])
         draft=blank('Demo')['draft']
-        assert draft['dit']=='refnv' and draft['lora']==''
+        assert draft['dit']=='refnv' and draft['lora']=='' and draft['loraMode']=='branch'
+        # INT8 checkpoints default to Fold so quant_norm and swiglu_quant stay enabled.
+        assert catalog.default_lora_mode({'quant':'int8','name':'sing.safetensors'})=='fold'
+        assert catalog.default_lora_mode({'quant':'nvfp4','name':'refnv.safetensors'})=='branch'
+        # GPU-architecture-aware text-encoder default: prefer INT4 W4A8 over NVFP4 AWQ on non-Blackwell GPUs.
+        assert catalog.is_blackwell('RTX 4060 Ti',8.9) is False
+        assert catalog.is_blackwell('RTX 5090',12.0) is True
+        assert catalog.is_blackwell('RTX 4090') is False
+        assert catalog.is_blackwell('RTX PRO 6000 Blackwell') is True
+        assert catalog.is_blackwell('本机 GPU') is None
+        weight(catalog.ROOTS['text']+'/'+catalog.lib['te4']['name'])
+        te_files=s.scan()
+        assert catalog.installed_defaults(te_files,blackwell=False)['text']=='te4'
+        assert catalog.installed_defaults(te_files,blackwell=True)['text']=='awq'
+        assert blank('Ada',blackwell=False)['draft']['text']=='te4'
+        assert blank('Blackwell',blackwell=True)['draft']['text']=='awq'
         weight('diffusion_models/fl/minimax-h3-fl2va-nvfp4.safetensors')
         weight('diffusion_models/minimax-h3-image-nvfp4.safetensors')
         weight('diffusion_models/Ref2VA/studio-v1-int8.safetensors')
@@ -76,7 +95,9 @@ def test():
         draft.update(mode='text',dit='flnv',pro={},text=next(f['id'] for f in custom if f['kind']=='text'))
         assert 'text=int8' in build()
         a=build(resident='serve')
-        assert a[a.index('--preview')+1]=='linear'
+        assert a[a.index('--preview')+1]=='off'
+        a_explicit=build(resident='serve',preview='linear')
+        assert a_explicit[a_explicit.index('--preview')+1]=='linear'
         # Tela 0.5.23: --spectral, step-cache/spark version-at-least check, latent_upscale_models, and serve per-request LoRA.
         v0523=compat.parse_help(
             'usage: tela render --prompt --frames --quant --preview --metadata --gpu-limit --cuda-graph --spectral --spark\n'
@@ -120,6 +141,14 @@ def test():
                 job_a=dict(params=dict(draft,mode='ref',dit='refnv',refs=[dict(file=ref_id,type='image')],lora=top_lora,strength=1,loraMode='branch',steps=4,sampler='euler',cfg=1,spectral=True,pro={},engine={'resident':'serve','preview':'off'}))
                 job_b=dict(params=dict(draft,mode='ref',dit='refnv',refs=[dict(file=ref_id,type='image')],lora='',steps=32,sampler='euler',cfg=4.5,spectral=False,pro={'spectral':'fixed:0.65@0,1.0@2'},engine={'resident':'serve','preview':'off'}))
                 assert runtime.use_service(job_a) and runtime.use_service(job_b)
+                # Serve stays enabled with sidecar metadata (and embed when ffmpeg is available).
+                job_sidecar=dict(params=dict(job_a['params'],engine={'resident':'serve','metadata':'sidecar'}))
+                assert runtime.use_service(job_sidecar)
+                dst_meta=Path(root)/'serve_out.mp4'
+                dst_meta.write_bytes(b'mp4')
+                runtime._write_serve_metadata(s,job_sidecar,s.build(job_sidecar['params'],'m',files23),dst_meta,io.BytesIO())
+                meta_obj=json.loads(dst_meta.with_suffix('.json').read_text(encoding='utf8'))
+                assert meta_obj['tela_version']=='sfumato tela 0.5.23' and meta_obj['prompt']=='Studio'
                 _,launch_a,body_a=runtime.serve_plan(s,job_a,s.build(job_a['params'],'a',files23))
                 _,launch_b,body_b=runtime.serve_plan(s,job_b,s.build(job_b['params'],'b',files23))
                 assert launch_a==launch_b and '--lora' in launch_a and launch_a[launch_a.index('--lora')+1]=='none'

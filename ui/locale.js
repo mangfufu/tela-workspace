@@ -483,7 +483,8 @@ const englishLabels={
  "生成方案": "Presets",
  "已安装": "Installed",
  "搜索模型": "Search models",
- "重扫": "Rescan",
+ "其他模型": "Other models",
+ "刷新": "Refresh",
  "步": "steps",
  "查看缺项": "Show missing",
  "所在目录": "Folder",
@@ -816,7 +817,7 @@ const englishLabels={
  "编码提示词": "Encoding prompt",
  "导出": "Export",
  "超分": "Upscale",
- "常驻渲染": "Resident render",
+ "生成中": "Generating",
  "输出目录已变更": "Output folder changed",
  "请重新打开设置": "Reopen settings",
  "开始渲染": "Starting render",
@@ -991,7 +992,11 @@ const englishLabels={
  "Spectral 不能与 ControlNet 同时开启": "Spectral cannot be combined with ControlNet",
  "Spectral 不能与潜空间放大同时开启": "Spectral cannot be combined with latent upscaling",
  "Spectral 不能与约束结束比例同时开启": "Spectral cannot be combined with keyframe-until",
- "Spectral 需要完整去噪": "Spectral requires full denoise"
+ "Spectral 需要完整去噪": "Spectral requires full denoise",
+ "常驻服务与实时预览互斥，当前已开启采样画面，普通任务将退回单次渲染。": "Resident mode and live preview are mutually exclusive. Live preview is on, so jobs will fall back to single-run mode.",
+ "关闭预览以启用常驻": "Turn off preview for Resident",
+ "常驻服务与实时预览互斥，开启采样画面后普通任务将退回单次渲染。": "Resident mode and live preview are mutually exclusive. Enabling live preview falls back to single-run mode.",
+ "当前已启用常驻服务，采样画面保持关闭以优先保证连抽速度。": "Resident mode is enabled; live preview stays off to prioritize consecutive render speed."
 }
 function cleanLabel(s){return s.replace(/\s*[\u00b7\u2022\u2219\u22c5\u2027\u30fb]\s*/g,' ')}
 function uiText(s){

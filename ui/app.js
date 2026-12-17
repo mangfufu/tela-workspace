@@ -931,19 +931,46 @@ function showProjects(deleted=false){
   if(restoreProject)change({act:'restore',target:restoreProject},()=>showProjects())
  }
 }
+const modelGroups=[
+ {id:'dit',title:'主模型',folder:'diffusion_models',match:f=>f.kind==='dit'},
+ {id:'extra',title:'专用底模',folder:'diffusion_models',match:f=>f.kind==='extra'},
+ {id:'lora',title:'LoRA',folder:'loras',match:f=>f.kind==='lora'},
+ {id:'text',title:'文本编码器',folder:'text_encoders',match:f=>f.kind==='text'},
+ {id:'vae',title:'VAE',folder:'vae',match:f=>f.kind==='video'||f.kind==='audio'}
+]
 function library(scope='plans'){
- modal('模型库','<div class="row"><button id="plans">生成方案</button><button id="local">本地模型</button><button id="all">推荐模型</button><input placeholder="搜索模型" id="query"><button id="rescan">'+icon('reset')+'重扫</button></div><div id="models"></div>')
+ const closed=new Set()
+ modal('模型库','<div class="row"><button id="plans">生成方案</button><button id="local">本地模型</button><button id="all">推荐模型</button><input placeholder="搜索模型" id="query"><button id="rescan">'+icon('reset')+'刷新</button></div><div id="models"></div>')
  function draw(){
   let q=$('#query').value.toLowerCase()
   let arr=scope==='plans'?visiblePlans():Object.values(cfg.files).filter(f=>scope==='all'?f.url:f.installed)
-  $('#models').innerHTML=arr.filter(f=>JSON.stringify(f).toLowerCase().includes(q)).map(f=>{
-    let p=scope==='plans',ok=p?isReady(f):f.installed
-    const local=scope==='local'
+  const items=arr.filter(f=>JSON.stringify(f).toLowerCase().includes(q))
+  const local=scope==='local',p=scope==='plans'
+  const renderRow=f=>{
+    const ok=p?isReady(f):f.installed
     const name=p?f.title:f.title+'  '+f.code
     const detail=p?f.desc+'  '+f.steps+' 步':(local?f.relative||f.name:f.name)+' ('+f.gb+' GB)'
     return '<div class="row"><div class="grow"><b>'+esc(name)+'</b><div class="note">'+esc(detail)+'</div></div>'+
     (p?'<button data-plan="'+f.id+'">'+(ok?'使用':'查看缺项')+'</button>':(ok?'<button data-folder="'+f.id+'">所在目录</button>':'<span class="note">未安装</span>')+(!local&&f.url?'<a rel="noreferrer" href="'+esc(f.download||f.url)+'" target="_blank">下载 ↗</a>':''))+'</div>'
-  }).join('')||'<p>没有匹配项</p>'
+  }
+  if(local){
+   const byPath=(a,b)=>(a.relative||a.name).localeCompare(b.relative||b.name)
+   const sections=[]
+   const grouped=new Set()
+   for(const g of modelGroups){
+    const list=items.filter(g.match).sort(byPath)
+    if(!list.length)continue
+    for(const f of list)grouped.add(f)
+    const open=q||!closed.has(g.id)
+    sections.push('<details class="modelGroup" data-group="'+g.id+'"'+(open?' open':'')+'><summary><span class="modelGroupHead"><strong>'+esc(g.title)+'</strong><span class="note">'+esc(g.folder)+'</span><span class="count">'+list.length+'</span></span>'+icon('down')+'</summary><div class="modelGroupBody">'+list.map(renderRow).join('')+'</div></details>')
+   }
+   const rest=items.filter(f=>!grouped.has(f)).sort(byPath)
+   if(rest.length)sections.push('<details class="modelGroup" data-group="other"'+(q||!closed.has('other')?' open':'')+'><summary><span class="modelGroupHead"><strong>其他模型</strong><span class="count">'+rest.length+'</span></span>'+icon('down')+'</summary><div class="modelGroupBody">'+rest.map(renderRow).join('')+'</div></details>')
+   $('#models').innerHTML=sections.join('')||'<p>没有匹配项</p>'
+   $$('#models details.modelGroup').forEach(el=>el.ontoggle=()=>{if(q)return;if(el.open)closed.delete(el.dataset.group);else closed.add(el.dataset.group)})
+  }else{
+   $('#models').innerHTML=items.map(renderRow).join('')||'<p>没有匹配项</p>'
+  }
   $$('[data-plan]').forEach(b=>b.onclick=()=>{let p=cfg.plans.find(p=>p.id===b.dataset.plan)
     if(!isReady(p)){library('all');$('#query').value=cfg.files[p.lora&&!cfg.files[p.lora].installed?p.lora:p.dit].name;$('#query').oninput();return}
     choosePlan(p);closeDlg()
@@ -1320,7 +1347,7 @@ $$('input[data-key],select[data-key]').forEach(el=>{
   if(el.type==='text')return
   if(!el.checkValidity()||el.value===''&&el.type==='number'){el.reportValidity();if(!seconds)el.value=d[k];return}
   let v=el.type==='checkbox'?el.checked:['number','range'].includes(el.type)?+el.value:el.value,p={[k]:seconds?toFrames(v):v}
-  if(k==='dit'&&cfg.files[v]?.quant!=='int8')p.loraMode='branch'
+  if(k==='dit')p.loraMode=cfg.files[v]?.quant==='int8'?'fold':'branch'
   if(k==='lora'){
    if(!v&&d.pro?.extraLoras?.length){
     const [first,...rest]=d.pro.extraLoras
@@ -1339,7 +1366,7 @@ $$('input[data-key],select[data-key]').forEach(el=>{
  }
 })
 bind('reset',()=>{if(askUI('恢复默认生成参数？保留提示词和素材。'))set({...defaults(),view:d.view,prompt:d.prompt,refs:d.refs,label:d.label},true)})
-function defaults(){const turbo=cfg.defaultRef==='v2turbo';return {mode:'ref',dit:'sing',lora:'pikaref',text:'awq',audio:'a32',video:'v8',cfg:1,strength:1,size:'1024x576',frames:124,steps:6,shift:'6/3',sampler:'lcm',seed:-1,vram:'auto',sound:true,schedule:true,spark:true,spectral:false,forceAudio:false,loraMode:'branch',anchor:39,keepAudio:true,...cfg.installedDefaults,...(turbo?{dit:'sing2',lora:'pikaturbo',steps:4,shift:'12/3',sampler:'euler',schedule:false}:{})}}
+function defaults(){const turbo=cfg.defaultRef==='v2turbo';return {mode:'ref',dit:'sing',lora:'pikaref',text:'awq',audio:'a32',video:'v8',cfg:1,strength:1,size:'1024x576',frames:124,steps:6,shift:'6/3',sampler:'lcm',seed:-1,vram:'auto',sound:true,schedule:true,spark:true,spectral:false,forceAudio:false,loraMode:'fold',anchor:39,keepAudio:true,...cfg.installedDefaults,...(turbo?{dit:'sing2',lora:'pikaturbo',steps:4,shift:'12/3',sampler:'euler',schedule:false,loraMode:'fold'}:{})}}
 // The stepping preference belongs to this operator and project. Only the numeric seed is shared.
 const seedModes=[['fixed','固定'],['inc','递增'],['dec','递减'],['random','随机']]
 const seedPreference=()=> 'twSeedMode-'+live.pid

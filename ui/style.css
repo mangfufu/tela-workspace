@@ -299,6 +299,14 @@ dialog.small{width:min(465px,94vw)}
 .row .grow{flex:1;min-width:115px;overflow-wrap:anywhere}
 .row a{color:var(--accent)}
 .row>button{background:var(--raised);padding-inline:12px;min-height:31px}
+.modelGroup{margin-top:10px;border:1px solid var(--edge);border-radius:4px;background:#252527}
+.modelGroup>summary{padding:8px 12px;color:var(--ink);font-weight:550;min-height:36px}
+.modelGroup>summary:hover{background:#2d2d30}
+.modelGroup[open]>summary{border-bottom:1px solid var(--edge)}
+.modelGroupHead{display:flex;align-items:center;gap:8px;min-width:0}
+.modelGroupHead .note{font-weight:400;font-size:.86rem}
+.modelGroupHead .count{font-size:.82rem;color:var(--sub);background:#333438;border-radius:10px;padding:1px 7px;font-weight:450}
+.modelGroupBody{padding:0 12px}
 .emptymsg{grid-column:1/-1;display:flex;justify-content:center;align-items:center;gap:10px;color:var(--sub);padding:14px;overflow-wrap:anywhere}
 #toast{position:fixed;bottom:50px;left:50%;transform:translateX(-50%);padding:10px 20px;background:#393c42;color:#fff;border:1px solid #53565b;border-radius:4px;box-shadow:0 6px 24px #0005;z-index:9;max-width:90vw}
 .drag{outline:2px dashed var(--accent);outline-offset:-4px}

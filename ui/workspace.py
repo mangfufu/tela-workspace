@@ -3,16 +3,20 @@ import upscale as sr, production as pro, runtime
 import copy,json,time,os,re,subprocess,secrets,threading
 from pathlib import Path
 from datetime import datetime
-def blank(name):
+def blank(name,blackwell=None):
     from catalog import scan, reference_plan, installed_defaults
     project=dict(name=name,media=[],rev=0,draft=dict(pro={},mode='ref',dit='sing',lora='pikaref',text='awq',video='v8',audio='a32',
         size='1024x576',frames=124,steps=6,strength=1,cfg=1,shift='6/3',sampler='lcm',seed=-1,vram='auto',sound=True,
-        schedule=True,spark=True,spectral=False,loraMode='branch',forceAudio=False,prompt='',first='',last='',refs=[],source='',upscaleSource='',upscaleModel='relayvsr',**sr.DEFAULTS,anchor=39,keepAudio=True,view='',label=''))
+        schedule=True,spark=True,spectral=False,loraMode='fold',forceAudio=False,prompt='',first='',last='',refs=[],source='',upscaleSource='',upscaleModel='relayvsr',**sr.DEFAULTS,anchor=39,keepAudio=True,view='',label=''))
     files=scan()
-    project['draft'].update(installed_defaults(files))
+    project['draft'].update(installed_defaults(files,blackwell))
     if reference_plan(files)=='v2turbo':
         project['draft'].update(dit='sing2',lora='pikaturbo',steps=4,shift='12/3',sampler='euler',schedule=False)
     return project
+
+def gpu_blackwell(s):
+    from catalog import is_blackwell
+    return is_blackwell(getattr(s,'GPU',''),getattr(s,'GPU_CC',None))
 labels=dict(mode='模式',dit='主模型',lora='LoRA',size='分辨率',frames='帧数',steps='步数',sampler='采样器',seed='种子',
     prompt='提示词',refs='参考素材',view='监视器',upscaleSource='超清源视频',upscaleModel='超清模型',**sr.LABELS,source='源视频',first='首帧',last='尾帧',strength='LoRA 强度',vram='显存预算',
     cfg='CFG',sound='声音',label='镜头名',text='文本编码器',video='视频 VAE',audio='音频 VAE',schedule='时间步',anchor='延续帧数',keepAudio='沿用音频',spark='Spark',spectral='Spectral',loraMode='LoRA 加载',forceAudio='沿用原声')
@@ -39,11 +43,12 @@ class Desk:
         self.changes={};self.replaying=False
         self.counter=0
         self.gpu={}
+        self.last_poll=time.monotonic()
         self.path=s.DATA/'workspace.json'
         if self.path.exists():
             self.db=json.loads(self.path.read_text(encoding='utf8'))
         else:
-            self.db=dict(projects={'local':blank('本地项目')},current='local',events=[],paused=False)
+            self.db=dict(projects={'local':blank('本地项目',gpu_blackwell(s))},current='local',events=[],paused=False)
             for f in sorted(s.IN.iterdir(),key=lambda f:f.stat().st_mtime,reverse=True):
                 for k,suffix in s.kinds.items():
                     if f.suffix in suffix and re.fullmatch(r'[a-f0-9]{32}\.[a-z0-9]+',f.name):
@@ -90,11 +95,15 @@ class Desk:
         self.save()
     def monitor(self):
         while True:
-            try:
-                v=subprocess.check_output(['nvidia-smi','--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu','--format=csv,noheader,nounits'],text=True,timeout=5,creationflags=subprocess.CREATE_NO_WINDOW)
-                self.gpu=dict(zip(['load','used','total','temp'],map(lambda x:round(float(x)),v.splitlines()[0].split(','))))
-            except (OSError,ValueError,subprocess.SubprocessError):self.gpu={}
-            time.sleep(3)
+            active=bool(self.s.active)
+            if active or time.monotonic()-self.last_poll<30:
+                try:
+                    v=subprocess.check_output(['nvidia-smi','--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu','--format=csv,noheader,nounits'],text=True,timeout=5,creationflags=subprocess.CREATE_NO_WINDOW)
+                    self.gpu=dict(zip(['load','used','total','temp'],map(lambda x:round(float(x)),v.splitlines()[0].split(','))))
+                except (OSError,ValueError,subprocess.SubprocessError):self.gpu={}
+                time.sleep(3 if active else 6)
+            else:
+                time.sleep(5)
     def history(self,include_cleared=False):
         # Only the history list is filtered. Logs, previews and draft references
         # can still resolve the original jobs via the task index.
@@ -111,6 +120,7 @@ class Desk:
             return records
     def snapshot(self):
         s=self.s
+        self.last_poll=time.monotonic()
         with s.lock:
             pid=self.db['current']
             a=s.active
@@ -123,7 +133,7 @@ class Desk:
                 if a.get('params',{}).get('mode') in s.UPSCALERS:stage='超分 ×'+str(a['params'].get('scale',2))
                 if stage not in ('导出','解码'):stage=pro.progress(log,a['start']) or stage
                 pct=re.findall(r'serve (\d+)%',log)
-                if pct:stage='常驻渲染 '+pct[-1]+'%'
+                if pct:stage='生成中 '+pct[-1]+'%'
                 packet=runtime.frame
                 seq=packet[1] if packet and packet[0]==a['id'] else 0
                 argv=a.get('argv',[])
@@ -247,7 +257,7 @@ class Desk:
             s.check(0<len(name)<=64,'项目名需要 1–64 个字符')
         if op=='new':
             uid=secrets.token_hex(6)
-            projects[uid]=blank(name)
+            projects[uid]=blank(name,gpu_blackwell(s))
             self.db['current']=uid
             self.record(who,'新建项目',name)
             return
@@ -291,7 +301,7 @@ class Desk:
                 next_id=next((k for k,v in projects.items() if k!=target and not v.get('deletedAt')),None)
                 if next_id is None:
                     next_id=secrets.token_hex(6)
-                    projects[next_id]=blank('未命名项目')
+                    projects[next_id]=blank('未命名项目',gpu_blackwell(s))
                 self.db['current']=next_id
             # Keep project identity, draft, asset links, and history intact for restore.
             project['deletedAt']=time.time()

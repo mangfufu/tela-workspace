@@ -234,7 +234,8 @@ def decorate(s,p,key,files,args,dst):
         i=args.index('--knots');del args[i:i+2]
     if e.get('vram'):put('vram-budget',e['vram'])
     if compat.supports(s,'preview') and tool not in ('ideogram','image','still','wav'):
-        preview=e.get('preview','linear')
+        serve_eligible=e.get('resident')=='serve' and compat.supports(s,'resident') and mode in ('ref','text') and set(x)<={'spectral'}
+        preview=e.get('preview','off' if serve_eligible else 'linear')
         put('preview',preview)
         if preview!='off' and 'preview-scale' in e and compat.supports(s,'preview-scale'):put('preview-scale',e['preview-scale'])
     for k in ('ram-budget','gpu-limit','device','cuda-graph','swiglu-quant','spark-reblock-reuse','step-cache','step-cache-thresh','ref-cache','qkv-chunk','preload-codecs','refiner-residency','spill-dir','crf','pix-fmt'):
@@ -532,7 +533,8 @@ def archive(desk,who,import_name=None):
         with zipfile.ZipFile(f) as z:
             need(z.getinfo('project.json').file_size<5_000_000 and sum(o.file_size for o in z.infolist())<shutil.disk_usage(s.IN).free-2**30,'空间不足或项目过大')
             obj=json.loads(z.read('project.json'))
-            pr=blank(str(obj['name'])[:58]+' 导入')
+            from workspace import gpu_blackwell
+            pr=blank(str(obj['name'])[:58]+' 导入',gpu_blackwell(s))
             remap={}
             for m in obj['media']:
                 fn=m['file'];ext=Path(fn).suffix

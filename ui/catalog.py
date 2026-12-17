@@ -153,17 +153,34 @@ def scan():
             for item in group:item['title']=str(Path(item['relative']).with_suffix('')).replace('\\','/')
     return data
 
-def installed_defaults(files):
+def is_blackwell(gpu='',cc=None):
+    if cc is not None:
+        try:return float(cc)>=10.0
+        except (TypeError,ValueError):pass
+    if not gpu or gpu=='本机 GPU':return None
+    return bool(re.search(r'\b(?:RTX\s*(?:50\d\d|PRO\s*\d+\s*Blackwell)|B[12]00|GB\d+)\b|Blackwell',gpu,re.I))
+
+def default_lora_mode(dit):
+    if not dit:return 'branch'
+    return 'fold' if dit.get('quant')=='int8' or 'int8' in dit.get('name','').lower() else 'branch'
+
+def installed_defaults(files,blackwell=None):
     selection={}
     for kind in ('dit','text','video','audio'):
         for key,f in files.items():
             if f['installed'] and f['kind']==kind and (kind!='dit' or f['mode']=='ref'):
                 selection[kind]=key
                 break
+    # Prefer INT4 W4A8 over NVFP4 AWQ on non-Blackwell GPUs to avoid BF16 fallback dequant.
+    if blackwell is False:
+        te=next((k for k,f in files.items() if f['installed'] and f['kind']=='text' and f.get('quant')=='w4a8'),None)
+        if te:selection['text']=te
     if files['sing']['installed']:selection['dit']='sing'
     if 'dit' not in selection:
         fl=next((k for k,f in files.items() if f['installed'] and f['kind']=='dit' and f['mode']=='fl'),None)
         if fl:selection.update(dit=fl,mode='text')
+    if 'dit' in selection:
+        selection['loraMode']=default_lora_mode(files.get(selection['dit']))
     if 'dit' in selection and ('mode' in selection or not files['pikaref']['installed']):
         selection.update(lora='',steps=32,cfg=4.5,sampler='euler',shift='12/3',schedule=False)
     return selection

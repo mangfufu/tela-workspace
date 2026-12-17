@@ -155,7 +155,7 @@ function initLoras(){
   const rows=structuredClone(d.pro?.extraLoras||[])
   if(el.id==='nextLora'){
    if(!el.value||rows.some(r=>r.id===el.value)||d.lora===el.value)return
-   rows.push({id:el.value,strength:1,load:'branch'})
+   rows.push({id:el.value,strength:1,load:cfg.files[d.dit]?.quant==='int8'?'fold':'branch'})
   }else{
    const i=+el.closest('.stackRow').dataset.idx
    if(el.dataset.val==='id'&&!el.value)rows.splice(i,1)
@@ -562,10 +562,11 @@ async function workspaceSettings(){
  pages['预览'].unshift(
   row('预览音量','<input type="range" id="previewVolume" aria-label="预览音量" min="0" max="100"><output id="volumeValue" for="previewVolume"></output><button id="resetVolume">默认</button>'),
   row('播放','<label><input type="checkbox" id="previewMute">静音</label><label><input type="checkbox" id="previewLoop">循环播放</label>'),'<hr>')
+ pages['预览'].push('<p class="opNote" id="previewServeHint" hidden></p>')
  pages['输出'].unshift(row('视频输出目录','<input type="text" id="videoDirectory" aria-label="视频输出目录" autocomplete="off" spellcheck="false">'+
   '<button id="chooseDirectory" title="选择文件夹" aria-label="选择文件夹">'+icon('folder')+'</button>'),
   row('','<button id="fold" title="打开当前输出目录">打开输出目录</button><button id="defaultDirectory">恢复默认</button>'),'<hr>')
- pages['服务'].push(row('常驻模型','<button id="opFree">释放常驻模型</button>'),row('运行环境','<button id="opDoctor">环境诊断</button>'),'<pre id="diag"></pre>')
+ pages['服务'].push('<div class="opRow" id="servePreviewHint" hidden><p class="opNote grow">常驻服务与实时预览互斥，当前已开启采样画面，普通任务将退回单次渲染。</p><button type="button" id="disableServePreview">关闭预览以启用常驻</button></div>',row('常驻模型','<button id="opFree">释放常驻模型</button>'),row('运行环境','<button id="opDoctor">环境诊断</button>'),'<pre id="diag"></pre>')
  for(const [k,[caption,def]] of Object.entries(shortcuts))pages['快捷键'].push(row(caption,'<input readonly aria-label="'+esc(caption)+'" data-hot="'+k+'" placeholder="按下快捷键" value="'+esc(localStorage['twKey:'+k]??def)+'">'))
  pages['更新'].push('<div class="updateCheck"><button id="checkUpdates">检查更新</button></div>'+
   '<div id="updateResults" role="status"><p>分别检查 WebUI 和 Tela 引擎。</p></div>')
@@ -580,12 +581,30 @@ async function workspaceSettings(){
  pane.addEventListener('input',clearFeedback)
  pane.addEventListener('click',clearFeedback)
  pane.innerHTML=Object.entries(pages).map(([name,rows])=>'<section data-settings="'+name+'" hidden>'+rows.join('')+'</section>').join('')
+ function updateServeHint(){
+  const res=$('#op-resident')?.value,prv=$('#op-preview')?.value
+  const conflict=res==='serve'&&!!prv&&prv!=='off'
+  const hint=$('#servePreviewHint')
+  if(hint)hint.hidden=!conflict
+  const pHint=$('#previewServeHint')
+  if(pHint){
+   pHint.hidden=res!=='serve'
+   if(res==='serve')pHint.textContent=uiText(conflict?'常驻服务与实时预览互斥，开启采样画面后普通任务将退回单次渲染。':'当前已启用常驻服务，采样画面保持关闭以优先保证连抽速度。')
+  }
+ }
+ if($('#disableServePreview'))$('#disableServePreview').onclick=()=>{
+  const el=$('#op-preview')
+  if(el){el.value='off';delete el.dataset.reset}
+  updateServeHint()
+ }
  function select(name){
   clearFeedback();page=name;activate(name)
   for(const el of pane.children)el.hidden=el.dataset.settings!==page
   pane.scrollTop=0
   $('#opClear').hidden=$('#opApply').hidden=page==='更新'
+  updateServeHint()
  }
+ pane.addEventListener('change',updateServeHint)
  $('.studioNav').onclick=e=>{if(e.target.dataset.page)select(e.target.dataset.page)}
  select(page)
  let outputBase=live.outputs||cfg.outputs,font=localStorage.twSize||''

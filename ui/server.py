@@ -5,7 +5,7 @@ import sys, tempfile, threading, time, traceback, urllib.parse, webbrowser
 from datetime import datetime
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from catalog import ENGINE, MODELS, ROOTS, PLANS, scan, reference_plan, installed_defaults
+from catalog import ENGINE, MODELS, ROOTS, PLANS, scan, reference_plan, installed_defaults, is_blackwell
 
 HERE=Path(__file__).resolve().parent
 HOME=HERE.parent
@@ -19,6 +19,7 @@ URL=f'http://127.0.0.1:{PORT}'
 TOKEN=secrets.token_hex(24)
 desk=None
 VERSION=GPU=''
+GPU_CC=None
 CAPS=None
 SIZES=['1024x576','1280x704','1280x736','1280x768','1344x768','1536x864','1152x480','768x768','576x1024']
 SIZE_STEP=32
@@ -310,7 +311,7 @@ def state():
             for mode,title in UPSCALERS.items()}
     # Preserve details for historical probes without exposing unsupported weights.
     models['seedvr2-7b-tiny']=dict(name='SeedVR2 7B INT8 TinyVAE 测试',family=upscale.SEED,installed=False)
-    return dict(studio=pro.settings(sys.modules[__name__]),upscalers=models,upscaleFields=upscale.FIELDS,ramGiB=ram,files=files,installedDefaults=installed_defaults(files),defaultRef=reference_plan(files),plans=PLANS,sizes=SIZES,sizeStep=SIZE_STEP,samplers=SAMPLERS,version=VERSION,gpu=GPU,
+    return dict(studio=pro.settings(sys.modules[__name__]),upscalers=models,upscaleFields=upscale.FIELDS,ramGiB=ram,files=files,installedDefaults=installed_defaults(files,is_blackwell(GPU,GPU_CC)),defaultRef=reference_plan(files),plans=PLANS,sizes=SIZES,sizeStep=SIZE_STEP,samplers=SAMPLERS,version=VERSION,gpu=GPU,
                 folders={k:str(MODELS/v) for k,v in ROOTS.items()},outputs=str(output_dir()),defaultOutputs=str(OUT))
 def open_folder(key):
     if key=='outputs':folder=output_dir()
@@ -464,8 +465,14 @@ if __name__=='__main__':
     for folder in [OUT,IN,JOBS]:folder.mkdir(exist_ok=True,parents=True)
     VERSION=subprocess.check_output([EXE,'--version'],cwd=ENGINE,text=True,stderr=subprocess.STDOUT).split(' (')[0].strip()
     CAPS=compat.probe(EXE)
-    try:GPU=subprocess.check_output(['nvidia-smi','--query-gpu=name','--format=csv,noheader'],text=True,timeout=6).splitlines()[0].replace('NVIDIA GeForce ','')
-    except Exception:GPU='本机 GPU'
+    try:
+        line=subprocess.check_output(['nvidia-smi','--query-gpu=name,compute_cap','--format=csv,noheader'],text=True,timeout=6).splitlines()[0]
+        parts=[p.strip() for p in line.split(',',1)]
+        GPU=parts[0].replace('NVIDIA GeForce ','')
+        GPU_CC=float(parts[1]) if len(parts)>1 and parts[1] else None
+    except Exception:
+        try:GPU=subprocess.check_output(['nvidia-smi','--query-gpu=name','--format=csv,noheader'],text=True,timeout=6).splitlines()[0].replace('NVIDIA GeForce ','')
+        except Exception:GPU='本机 GPU'
     try:server=LocalServer(('127.0.0.1',PORT),Handler)
     except OSError:
         import urllib.request

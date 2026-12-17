@@ -29,7 +29,7 @@ def capture(pipe,log,key):
         if digest in seen:return
         seen.append(digest)
         buf=io.BytesIO()
-        Image.frombytes('RGB',(width,height),rgb).save(buf,'JPEG',quality=95)
+        Image.frombytes('RGB',(width,height),rgb).save(buf,'JPEG',quality=85)
         seq+=1
         packet=(key,seq,buf.getvalue())
         if len(packet[2])<=262144:recent_frames.append(packet)
@@ -38,13 +38,14 @@ def capture(pipe,log,key):
     cell=re.compile(rb'\x1b\[38;2;(\d{1,3};\d{1,3};\d{1,3})m\x1b\[48;2;(\d{1,3};\d{1,3};\d{1,3})m\xe2\x96\x80')
     cursor=re.compile(rb'\x1b\[(\d+)A')
     height=12;labels=[]
-    line=b'';rows=[];previous=None;kitty=False
+    line=b'';rows=[];previous=None;kitty=False;last_flush=0.0;last_written=b''
     def write_text(data,final=False):
-        nonlocal line,rows,previous,height
+        nonlocal line,rows,previous,height,last_flush,last_written
         lines=(line+data).split(b'\n')
         line=b'' if final else lines.pop()
         if len(line)>131072:
             log.write(line);line=b'';rows=[]
+        wrote=False
         for index,raw in enumerate(lines):
             pixels=cell.findall(raw)
             if pixels:
@@ -68,8 +69,21 @@ def capture(pipe,log,key):
                         except (ValueError,OSError):pass
                     rows=[];labels.clear()
             elif rows:rows=[];labels.clear()
-            log.write(raw if final and index==len(lines)-1 else raw+b'\n')
-        log.flush()
+            # Collapse terminal carriage-return spinner redraws so logs stay compact.
+            crlf=raw.endswith(b'\r')
+            clean=raw[:-1] if crlf else raw
+            if b'\r' in clean:
+                segs=[seg for seg in clean.split(b'\r') if seg.strip()]
+                clean=segs[-1] if segs else b''
+            out=clean+(b'\r' if crlf else b'')
+            if out and out==last_written and (b'loading' in out or b'encode' in out or b'vram' in out or b'\xe2\x86\x92' in out):
+                continue
+            if out:last_written=out
+            log.write(out if final and index==len(lines)-1 else out+b'\n')
+            wrote=True
+        now=time.monotonic()
+        if wrote and (final or now-last_flush>=0.4):
+            log.flush();last_flush=now
     while True:
         block=pipe.read1(65536)
         if not block:break
@@ -112,8 +126,42 @@ def env_for(s,j):
 def use_service(j):
     p=j['params'];e=p.get('engine',{})
     pro=p.get('pro') or {}
-    return (e.get('resident')=='serve' and p['mode'] in ('ref','text') and
-        set(pro)<={'spectral'} and e.get('preview','off')=='off' and not e.get('metadata'))
+    if e.get('resident')!='serve' or p['mode'] not in ('ref','text') or not set(pro)<={'spectral'}:
+        return False
+    if e.get('preview','off')!='off':
+        return False
+    if e.get('metadata')=='embed' and not shutil.which('ffmpeg'):
+        return False
+    return True
+
+def _write_serve_metadata(s,j,args,dst,log):
+    mode=j['params'].get('engine',{}).get('metadata','sidecar')
+    if mode=='none':return
+    p=j['params']
+    opts=[]
+    i=2
+    while i<len(args)-2:
+        k=args[i][2:];i+=1
+        if k=='offline':continue
+        v=args[i];i+=1
+        if k in ('checkpoint','lora','sampler','steps','shift','knots','spark','spectral','quant'):
+            opts.append(f'{k}={Path(v).name if k=="checkpoint" else v}')
+    payload=dict(tela_version=getattr(s,'VERSION','') or 'tela',prompt=p.get('prompt',''),
+                 size=p.get('size',''),frames=p.get('frames',0),seed=p.get('seed',0),
+                 cfg=p.get('cfg',1),options=opts)
+    blob=json.dumps(payload,ensure_ascii=False)
+    if mode=='embed' and dst.suffix.lower()=='.mp4' and shutil.which('ffmpeg'):
+        tmp=dst.with_name(dst.stem+'.meta.tmp.mp4')
+        try:
+            subprocess.run(['ffmpeg','-nostdin','-v','error','-y','-i',str(dst),'-c','copy',
+                            '-metadata','comment='+blob,'-movflags','+faststart',str(tmp)],
+                           check=True,stdout=log,stderr=subprocess.STDOUT,creationflags=subprocess.CREATE_NO_WINDOW)
+            tmp.replace(dst)
+        except (OSError,subprocess.SubprocessError):
+            if tmp.exists():tmp.unlink(missing_ok=True)
+            dst.with_suffix('.json').write_text(blob,encoding='utf8')
+    else:
+        dst.with_suffix('.json').write_text(blob,encoding='utf8')
 
 def _bare_lora(s,value):
     if value in ('none','off'):return 'none'
@@ -216,6 +264,7 @@ def serve(s,j,args,dst,log):
                 request(route+'/content',file=dst)
                 try:request(route,method='DELETE')
                 except (ValueError,OSError):pass
+                _write_serve_metadata(s,j,args,dst,log)
                 return 0
             percent=int(state.get('progress') or 0)
             if last!=percent:
