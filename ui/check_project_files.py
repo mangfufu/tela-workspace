@@ -103,6 +103,13 @@ class ProjectTests(unittest.TestCase):
         self.assertFalse(info()['canRecycle'])
         d.project['draft']['view']=''
         recycle.assert_not_called()
+        recycle.side_effect=OSError('aborted')
+        with patch('recycle.project_busy_hint',return_value='folder [demo.exe]'):
+            with self.assertRaisesRegex(ValueError,'demo.exe'):
+                self.action('purge',**params,recycleFolder=True,token=info()['token'])
+        self.assertTrue(path.exists())
+        self.assertIn('local',d.db['projects'])
+        recycle.reset_mock()
         recycle.side_effect=lambda paths:paths[0].rename(self.root/'mock-bin')
         self.action('purge',**params,recycleFolder=True,token=info()['token'])
         recycle.assert_called_once_with([path])

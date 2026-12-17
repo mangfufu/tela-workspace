@@ -494,6 +494,7 @@ const englishLabels={
  "生成记录编号与本机其他项目冲突": "A job ID conflicts with another local project",
  "请重新选择已删除项目": "Select the removed project again",
  "目录不存在或路径无效": "Folder missing or invalid path",
+ "Windows 未完成回收，项目记录已保留。请检查目录占用和回收站设置后重试。":"Windows could not finish recycling. The project remains listed. Check open files and Recycle Bin settings before retrying.",
  "仅支持本机 Windows 回收站": "Only the local Windows Recycle Bin is supported",
  "不能回收工作台、用户或公共根目录": "Workspace, user and shared root folders cannot be recycled",
  "不能回收工作台内部目录": "Internal workspace folders cannot be recycled",
@@ -1069,6 +1070,8 @@ const englishLabels={
 }
 function cleanLabel(s){return s.replace(/\s*[\u00b7\u2022\u2219\u22c5\u2027\u30fb]\s*/g,' ')}
 function uiText(s){
+ const busyMessage='项目未回收，请关闭正在使用以下文件或目录的程序后重试。'
+ if(englishUI&&s.startsWith(busyMessage))return 'Project retained. Close apps using these items and retry. '+s.slice(busyMessage.length)
  if(!englishUI||!/[一-龥]/.test(s))return s
  if(s.endsWith('滑块'))return uiText(s.slice(0,-2))+' slider'
  if(s.startsWith('自动设置')&&s.length>4)return 'Auto '+uiText(s.slice(4))

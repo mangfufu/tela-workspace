@@ -39,3 +39,49 @@ def recycle_outputs(paths):
     finally:
         if operation:_method(operation,2)(operation)
         c.WinDLL('ole32').CoUninitialize()
+
+
+def project_busy_hint(root):
+    """Best effort after a failed recycle. Open handles may be watchers."""
+    import os, time
+    from ctypes import wintypes as w
+    if os.name!='nt':return ''
+    kernel=c.WinDLL('kernel32')
+    query=c.WinDLL('ntdll').NtQueryInformationFile
+    create=kernel.CreateFileW
+    create.restype=w.HANDLE
+    create.argtypes=[w.LPCWSTR,w.DWORD,w.DWORD,w.LPVOID,w.DWORD,w.DWORD,w.HANDLE]
+    proc=kernel.OpenProcess
+    proc.restype=w.HANDLE
+    proc.argtypes=[w.DWORD,w.BOOL,w.DWORD]
+    deadline=time.monotonic()+1.0
+    hints=[]
+    pending=[root]
+    while pending and len(hints)<3:
+        folder=pending.pop()
+        for child in folder.iterdir():
+            if time.monotonic()>deadline or len(hints)>=3:return ' / '.join(hints)
+            attrs=child.lstat().st_file_attributes
+            if attrs&0x400:continue
+            if attrs&0x10:pending.append(child)
+            handle=create(str(child),128,7,None,3,0x02200000,None)
+            if handle==c.c_void_p(-1).value:continue
+            try:
+                ids=(c.c_size_t*128)()
+                io=(c.c_size_t*2)()
+                # FileProcessIdsUsingFileInformation
+                if query(w.HANDLE(handle),c.byref(io),c.byref(ids),c.sizeof(ids),47)!=0:continue
+                for pid in sorted(set(ids[1:1+ids[0]])-{os.getpid(),0,4}):
+                    name='PID '+str(pid)
+                    ph=proc(0x1000,False,pid)
+                    if ph:
+                        try:
+                            buf=c.create_unicode_buffer(1024)
+                            size=w.DWORD(len(buf))
+                            if kernel.QueryFullProcessImageNameW(w.HANDLE(ph),0,buf,c.byref(size)):
+                                name=os.path.basename(buf.value)+' ('+name+')'
+                        finally:kernel.CloseHandle(w.HANDLE(ph))
+                    hints.append(str(child.relative_to(root))+' ['+name+']')
+                    if len(hints)>=3:break
+            finally:kernel.CloseHandle(w.HANDLE(handle))
+    return ' / '.join(hints)

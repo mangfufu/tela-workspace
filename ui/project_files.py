@@ -324,7 +324,15 @@ class Documents:
         require(info['canRecycle'],info['reason'])
         require(request.get('token')==info['token'],'项目内容有变化，请重新确认')
         path=Path(info['path'])
-        recycle_outputs([path])
+        try:
+            recycle_outputs([path])
+        except OSError as exc:
+            from recycle import project_busy_hint
+            try:hint=project_busy_hint(path)
+            except (OSError,AttributeError):hint=''
+            if hint:
+                raise ValueError('项目未回收，请关闭正在使用以下文件或目录的程序后重试。'+hint) from exc
+            raise ValueError('Windows 未完成回收，项目记录已保留。请检查目录占用和回收站设置后重试。') from exc
         try:path.lstat()
         except FileNotFoundError:return
         raise ValueError('文件夹未移入回收站，项目仍在列表中')
