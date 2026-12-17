@@ -8,12 +8,18 @@ Tela Workspace 是 [Tela](https://github.com/sfumato-ai/tela) 的非官方 Windo
 
 ## 安装和启动
 
-准备好 Windows x64、与 Tela 版本匹配的 NVIDIA 显卡及驱动、Python 3.10 或更高版本，以及新版 Edge 或 Chrome。使用视频超清和音轨处理时，请将 `ffmpeg` 和 `ffprobe` 加入 PATH。
+准备好 Windows x64、与 Tela 版本匹配的 NVIDIA 显卡及驱动、Python 3.10 或更高版本，以及新版 Edge 或 Chrome。使用视频分段、超清和音轨处理时，请将 `ffmpeg` 和 `ffprobe` 加入 PATH。
 
-1. [下载工作台](https://github.com/mangfufu/tela-workspace/archive/refs/heads/main.zip)，解压到有写入权限的文件夹。
-2. 下载 [Tela v0.5.23 Windows 版](https://github.com/sfumato-ai/tela/releases/tag/v0.5.23)（同时兼容 v0.5.22 等旧版引擎），将完整引擎包解压到工作台目录，确保能找到 `bin/tela.exe` 和配套 DLL。已有 Tela 时，也可以把环境变量 `TELA_HOME` 指向包含 `bin` 的引擎目录。
-3. 在工作台目录打开终端，运行 `python -m pip install -r requirements.txt`。
-4. 双击 **Tela Workspace.cmd**，使用期间保持终端开启。如果浏览器没有自动打开，访问 [127.0.0.1:17861](http://127.0.0.1:17861/)。
+1. 用 Git 克隆仓库，或[下载工作台](https://github.com/mangfufu/tela-workspace/archive/refs/heads/main.zip)并解压到可写目录。
+
+   ```powershell
+   git clone https://github.com/mangfufu/tela-workspace.git
+   ```
+
+2. 双击仓库根目录的 **启动.bat**。如果没找到引擎，启动器会从 GitHub 下载[当前工作台已验证的最新 Tela 版本](ui/tela_versions.py)，校验 SHA-256 后安装到 `runtime/tela/`。缺少 Pillow 时会在 `runtime/python/` 创建独立环境。模型需另行配置。
+3. 浏览器会自动打开 [工作台](http://127.0.0.1:17861/)。使用期间保留启动窗口，按 Ctrl+C 关闭服务。再次双击会打开已运行的工作台。旧的 `Tela Workspace.cmd` 仍可使用。
+
+**已有引擎** 可将 `TELA_HOME` 指向包含 `bin/tela.exe` 的目录。启动器依次检查该变量、工作台根目录、`runtime/tela/`，保留现有版本。若 GitHub 下载失败，将[官方发布页](https://github.com/sfumato-ai/tela/releases)中与清单版本、文件名一致的 ZIP 原样放在 BAT 旁边重试。
 
 界面跟随浏览器首选语言。中文环境显示简体中文，其他语言环境显示英文。
 
@@ -86,3 +92,7 @@ Tela Workspace 工作台采用 [Apache 2.0 许可证](LICENSE)。
 Copyright 2026 mangfufu
 
 工作台独立发布，引擎和模型需另行下载。引擎遵循 [Tela 的许可条款](https://github.com/sfumato-ai/tela/blob/v0.5.23/LICENSE)，模型权重遵循各自的许可条款。
+
+## 友链
+
+[LINUX DO](https://linux.do/)
