@@ -120,6 +120,7 @@ def browser(desk):
             page.goto(s.URL)
             page.set_default_timeout(9000)
             page.wait_for_function("()=>!!window.segmentsUI&&!!live")
+            page.evaluate('file=>viewMedia(file)',desk.project['draft']['view'])
             page.click('#segmentsToggle')
             page.wait_for_selector('#sgNext')
             assert page.locator('#sgStrip article').count()==3

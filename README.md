@@ -59,7 +59,9 @@ The engine and the WebUI release independently. Some new engine features may nee
 
 Open **Images** and choose Ideogram 4.6, H3 Image, or **H3 still**. If you already have H3 video weights, use H3 still to try a composition. Add references in **Image edit** or paint a mask in **Inpaint**. Press **Ctrl+Enter** to generate. Available options depend on the model and engine version.
 
-Video, Images and Upscale each keep their own monitor. Progress and new results appear on the page that started the job. Switching pages keeps the job running. Enable live H3 previews at the bottom of **Parameters**. Ideogram shows sampling progress.
+Text to image, reference editing, inpainting and each video mode save their own prompts. Switching modes restores the corresponding text. Clearing a prompt affects only the current mode.
+
+Monitors start blank when you open or reload the workspace. History thumbnails remain visible. Click one to review a previous result. Progress and new results appear on the page that started the job. Switching pages keeps the job running. Enable live H3 previews at the bottom of **Parameters**. Ideogram shows sampling progress.
 
 ## Make a clip
 

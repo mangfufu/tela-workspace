@@ -21,6 +21,9 @@ def check_monitor(browser,files):
         update_result=no_updates
         page.route('**/api/updates',lambda route:route.fulfill(json=update_result))
         page.goto(s.URL)
+        page.wait_for_selector('#media #browse')
+        assert not page.evaluate('()=>showing')
+        page.evaluate('file=>viewMedia(file)',files[0])
         page.wait_for_function("()=>moving()?.readyState>=2")
         assert page.locator('#import + #leftPanel').count()==1
         assert page.locator('#shotReset + #rightPanel').count()==1
@@ -228,12 +231,13 @@ def check_monitor(browser,files):
         assert download.value.path().read_bytes()==(s.IN/files[1]).read_bytes()
         assert draft['view']==files[0] and page.locator('.takeTime').inner_text().endswith('01:21')
         page.reload()
-        page.wait_for_function('()=>!!live && !!showing && showing===newestResult')
-        assert page.evaluate('moving().volume===.37')
+        page.wait_for_function('()=>!!live && !showing && !!newestResult')
+        assert not page.locator('#media video,#media img').count()
         page.evaluate("()=>openTab('queue')")
         assert done.count()==1 and '已完成' in done.inner_text()
         page.locator('.assetView').first.click()
         page.wait_for_function("()=>showing!==newestResult && moving()?.readyState>=2")
+        assert page.evaluate('moving().volume===.37')
         assert page.locator('#mediaViewer').is_hidden()
         page.locator('.takeView[data-show]').first.click()
         page.wait_for_function("()=>showing===newestResult && moving()?.readyState>=2")
@@ -478,6 +482,24 @@ def test():
             inspect()
             p.click('[data-still=text]')
             p.fill('#prompt','Light test')
+            p.click('[data-still=ref]')
+            p.fill('#prompt','Reference edit')
+            p.click('[data-still=mask]')
+            p.fill('#prompt','Mask edit')
+            p.click('[data-still=ref]')
+            assert p.input_value('#prompt')=='Reference edit'
+            p.fill('#prompt','')
+            p.click('[data-still=text]')
+            assert p.input_value('#prompt')=='Light test'
+            p.evaluate('()=>flush()')
+            p.reload()
+            p.wait_for_selector('#pictureModels')
+            assert p.input_value('#prompt')=='Light test'
+            p.click('[data-still=mask]')
+            assert p.input_value('#prompt')=='Mask edit'
+            p.click('[data-still=ref]')
+            assert p.input_value('#prompt')==''
+            p.click('[data-still=text]')
             p.click('#videoPage')
             p.wait_for_selector('#duration')
             assert p.input_value('#prompt')==original

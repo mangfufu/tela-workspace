@@ -51,6 +51,7 @@ def restore_drafts(s,project,src):
                 require(type(v)==type(old) or type(v) in (int,float) and type(old) in (int,float))
                 draft[k]=v
         pro.validate(draft['pro'])
+        pro.validate_prompt_slots(draft['promptSlots'])
         require(all(isinstance(r,dict) and isinstance(r.get('file'),str) and r.get('type') in s.kinds for r in draft['refs']))
         return draft
     project['draft']=read(src['draft'])

@@ -151,6 +151,8 @@ def check():
                 assert p.is_disabled('[data-key=spectral]') and p.input_value('[data-key=spectral]')=='off'
                 mode('frames')
                 assert p.input_value('[data-key=spectral]')=='speed'
+                assert not p.input_value('#prompt')
+                p.fill('#prompt','Frame test')
                 upload('first', 'one')
                 command(True)
                 upload('last', 'two')
@@ -158,9 +160,13 @@ def check():
                 p.click('#refs [data-slot=first] button')
                 command(False, True)
                 mode('text')
+                assert not p.input_value('#prompt')
+                p.fill('#prompt','Text test')
                 command()
                 mode('ref')
+                assert p.input_value('#prompt')=='Test'
                 mode('frames')
+                assert p.input_value('#prompt')=='Frame test'
                 p.reload()
                 p.wait_for_selector('#modes [data-mode=frames][aria-pressed=true]')
                 command(False, True)

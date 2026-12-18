@@ -80,6 +80,26 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(secondary['view'],d.project['draft']['first'])
         self.assertTrue(s.resolve_input(secondary['view']).is_file())
 
+    def test_separate_prompts(self):
+        d=self.d
+        def edit(**patch):
+            return d.action('edit',dict(rev=d.project['rev'],changes=patch),'Test')['project']['draft']
+        edit(mode='text',pro={'tool':'still','negative':'no glare'},prompt='lake')
+        self.assertEqual(edit(mode='ref')['prompt'],'')
+        self.assertNotIn('negative',d.project['draft']['pro'])
+        edit(prompt='rain')
+        self.assertEqual(edit(pro={'tool':'still','canvas':''})['prompt'],'')
+        edit(prompt='trees')
+        restored,_,_=d.documents.read(d.project_dir())
+        self.assertEqual(restored['draft'],d.project['draft'])
+        self.assertEqual(edit(pro={'tool':'still'})['prompt'],'rain')
+        edit(prompt='')
+        text=edit(mode='text')
+        self.assertEqual((text['prompt'],text['pro']['negative']),('lake','no glare'))
+        self.assertEqual(edit(mode='ref')['prompt'],'')
+        self.assertEqual(edit(pro={'tool':'still','canvas':''})['prompt'],'trees')
+        with self.assertRaises(ValueError):edit(promptSlots={'image:text':dict(prompt='short',negative='x'*6001)})
+
     def test_custom_weight_output(self):
         path=self.d.outputs_dir()/'adapter.safetensors'
         path.write_bytes(b'fixture')

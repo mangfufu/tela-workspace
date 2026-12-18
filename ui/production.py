@@ -127,6 +127,31 @@ def media(s,f,kind):
     for k in TYPES[kind]:
         if isinstance(f,str) and Path(f).suffix in s.kinds[k]:return s.media(f,k)
     raise ValueError('参考文件类型不匹配')
+def prompt_mode(draft):
+    if draft['pro'].get('tool') in compat.IMAGE_TOOLS:
+        return 'image:'+('mask' if 'canvas' in draft['pro'] else 'ref' if draft['mode']=='ref' else 'text')
+    return 'video:'+draft['mode']
+
+def validate_prompt_slots(slots):
+    allowed={'image:text','image:ref','image:mask','video:ref','video:text','video:frames','video:dub','video:extend'}
+    need(type(slots)==dict and set(slots)<=allowed,'提示词分栏无效')
+    for slot in slots.values():
+        need(type(slot)==dict and set(slot)=={'prompt','negative'} and type(slot['prompt'])==str
+             and len(slot['prompt'])<=32000,'提示词格式无效')
+        validate(dict(negative=slot['negative']))
+
+def switch_prompt(draft,patch):
+    before,after=prompt_mode(draft),prompt_mode({**draft,**patch})
+    if before==after:return patch
+    slots=dict(draft.get('promptSlots',{}))
+    slots[before]=dict(prompt=draft['prompt'],negative=draft['pro'].get('negative',''))
+    saved=slots.pop(after,{})
+    spec=dict(patch.get('pro',draft['pro']))
+    if 'negative' not in patch.get('pro',{}) or spec.get('negative')==draft['pro'].get('negative'):
+        spec.pop('negative',None)
+        if saved.get('negative'):spec['negative']=saved['negative']
+    return dict(patch,promptSlots=slots,pro=spec,prompt=patch.get('prompt',saved.get('prompt','')))
+
 def validate(o,glob=False):
     need(type(o)==dict and len(json.dumps(o,ensure_ascii=False))<95000,'设置过长')
     for k,v in o.items():

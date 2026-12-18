@@ -509,7 +509,8 @@ class Handler(BaseHTTPRequestHandler):
                     if folder:asset['folder']=folder
                     desk.uploaded(pid,who,asset,ref_only)
                 return self.send(asset)
-            check(0<n<300000,'请求大小无效')
+            # Mode switches can carry both old and new UTF-8 prompt banks.
+            check(0<n<(3000000 if path=='/api/edit' else 300000),'请求大小无效')
             p=json.loads(self.rfile.read(n))
             if desk:
                 if path=='/api/ui':

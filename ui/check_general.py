@@ -147,6 +147,8 @@ def check():
             p.wait_for_function("()=>live.engine.preview==='off'")
             p.wait_for_selector('#previewNotice',state='hidden')
             p.click('#imagePage')
+            p.wait_for_selector('.imagePage #media:empty')
+            p.click('#pictureStrip button')
             p.wait_for_selector('.imagePage #media img')
             assert p.locator('#previewParams').is_hidden()
             assert p.evaluate('''()=>{
@@ -207,6 +209,7 @@ def check():
             p.click('#opQueue')
             p.wait_for_function('()=>live.queue.length===2')
             assert [q['params']['pro']['pictureLoras'][0]['strength'] for q in d.queue]==['0.3','0.9']
+            assert all('promptSlots' not in q['params'] for q in d.queue)
             assert all(q['params']['pro']['pictureStrength']=='1' for q in d.queue)
             p.fill('#batchCount','3')
             p.click('#run')
@@ -237,6 +240,11 @@ def check():
                 p.evaluate('()=>flush()')
             guidance(3)
             negative.fill('模糊, watermark')
+            p.click('[data-still=ref]')
+            assert negative.input_value()==''
+            negative.fill('reference negative')
+            p.click('[data-still=text]')
+            assert negative.input_value()=='模糊, watermark'
             p.evaluate('()=>flush()')
             def check_negative(active):
                 params=dict(d.project['draft'],prompt='Test',engine={'resident':'serve'},seed=42)
@@ -408,6 +416,16 @@ def check():
             p.click('#srOriginal')
             assert switch('image')==image
             assert switch('upscale')==ids[0]
+            p.reload()
+            p.wait_for_function('()=>!!live&&!srPage.hidden&&!!srSource')
+            assert p.evaluate('()=>!srActive&&!showing')
+            assert switch('image')==''
+            p.click('#pictureStrip button')
+            p.wait_for_selector('#media img')
+            p.evaluate('()=>flush()')
+            p.reload()
+            p.wait_for_selector('.imagePage #media:empty')
+            assert p.evaluate('()=>!!d.view&&!showing')
             assert not errors,errors
             b.close()
         srv.shutdown()

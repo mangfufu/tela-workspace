@@ -57,7 +57,32 @@ const pad=n=>String(n).padStart(2,'0')
 function stamp(t){let f=Math.floor((t||0)*24);return [Math.floor(f/86400),Math.floor(f/1440)%60,Math.floor(f/24)%60,f%24].map(pad).join(':')}
 function elapsed(t){let n=Math.max(0,Math.floor(t));return pad(Math.floor(n/60))+':'+pad(n%60)}
 function range(e){e.style.setProperty('--pc',(e.value-e.min)/(e.max-e.min)*100+'%')}
+const legacySlots=new Map()
+function promptMode(draft){
+ const pro=draft.pro||{}
+ if(!imageTool(pro.tool))return 'video:'+draft.mode
+ return 'image:'+(Object.hasOwn(pro,'canvas')?'mask':draft.mode==='ref'?'ref':'text')
+}
+function switchPrompt(p){
+ const from=promptMode(d),to=promptMode({...d,...p})
+ if(from===to)return
+ // Capture the live text before the debounced save, including rapid tab changes.
+ const slots={...(d.promptSlots??legacySlots.get(live.pid))}
+ slots[from]={prompt:d.prompt,negative:d.pro.negative||''}
+ const saved=slots[to]
+ delete slots[to]
+ if(d.promptSlots)p.promptSlots=slots
+ else legacySlots.set(live.pid,slots)
+ const restore=!Object.hasOwn(p,'prompt')
+ if(restore)p.prompt=saved?.prompt||''
+ p.pro={...(p.pro??d.pro)}
+ if(restore){
+  delete p.pro.negative
+  if(saved?.negative)p.pro.negative=saved.negative
+ }
+}
 function set(p,redraw=false){
+ if('mode' in p||p.pro)switchPrompt(p)
  // Until an older server restarts, keep inactive text out of its strict CFG validator.
  if(cfg?.studio?.imageNegativeSupported===undefined&&isImagePage()&&('cfg' in p||p.pro)){
   const key='twNegative-'+live.pid,pro=p.pro||d.pro
@@ -92,7 +117,7 @@ async function flush(){
  ++tick
  const changes=pending;pending={}
  const base=Object.fromEntries(keys.map(k=>[k,live.project.draft[k]]))
- writing=api('/api/edit',{pid:live.pid,rev:live.project.rev,base,changes}).then(a=>{
+ writing=api('/api/edit',{pid:live.pid,rev:live.project.rev,promptMode:promptMode(live.project.draft),base,changes}).then(a=>{
    let merged=Object.keys(a.project.draft).some(k=>!(k in changes)&&JSON.stringify(a.project.draft[k])!==JSON.stringify(live.project.draft[k]));live=a;d={...a.project.draft,...pending};$('#saved').innerHTML=icon('check');$('#saved').title='草稿已同步';syncBar()
    if(!Object.keys(pending).length&&(merged||!(keys.length===1&&keys[0]==='prompt'&&d.prompt===$('#prompt').value)))paint()
  }).catch(e=>{
@@ -630,12 +655,15 @@ function player(){
 }
 // Follow completed outputs locally. A render must not edit the shared draft or its undo stack.
 let newestResult='',resultState,monitorKey=''
+// Only an explicit selection or a new completion can populate a fresh document.
+const monitors=new Map(),initialResults=new Map()
 function monitorFile(){
  if(resultState?.cleared)return ''
- if(!isImagePage())return lastFinish||(item(d.view)?d.view:newestResult)
- return lastFinish||(item(d.view)?.type==='image'?d.view:newestResult)
+ if(lastFinish)return lastFinish
+ return item(d.view)&&(!isImagePage()||item(d.view).type==='image')?d.view:''
 }
 function syncResult(switched,viewChanged){
+ if(!initialResults.has(live.pid))initialResults.set(live.pid,new Set(historyJobs().filter(j=>j.status==='done').map(j=>j.id)))
  const key=(isImagePage()?'twPictureMonitor-':'twMonitor-')+live.pid
  switched=switched||key!==monitorKey
  monitorKey=key
@@ -644,19 +672,21 @@ function syncResult(switched,viewChanged){
  newestResult=latest?resultFile(latest):''
  if(switched){
   $('#batchCount').value='1'
-  resultState=JSON.parse(sessionStorage.getItem(key)||'null')
+  resultState=monitors.get(key)
   lastFinish=resultState?.view===d.view?resultState?.auto||'':''
  }else if(viewChanged)lastFinish=''
- if(!resultState&&latest&&!live.events.some(e=>e.at>latest.end&&e.fields?.includes('view')))lastFinish=newestResult
- const completed=!!latest&&!!resultState&&latest.id!==resultState.id&&(latest.end||latest.start)>resultState.time
+ const completed=!!latest&&!initialResults.get(live.pid).has(latest.id)&&
+  (!resultState||latest.id!==resultState.id&&(latest.end||latest.start)>resultState.time)
  if(completed)lastFinish=newestResult
- if(lastFinish!==newestResult)lastFinish=''
- resultState={cleared:!!resultState?.cleared&&!completed&&(switched?resultState.view===d.view:!viewChanged),id:latest?.id||'',time:latest?(latest.end||latest.start):0}
+ const removed=!!lastFinish&&lastFinish!==newestResult
+ if(removed)lastFinish=''
+ const cleared=!completed&&(removed||!resultState||resultState.cleared&&(switched?resultState.view===d.view:!viewChanged))
+ resultState={cleared,id:latest?.id||'',time:Math.max(resultState?.time||0,latest?(latest.end||latest.start):0)}
  rememberMonitor()
  return completed
 }
 function rememberMonitor(){
- if(resultState)sessionStorage.setItem(monitorKey,JSON.stringify({...resultState,view:d.view,auto:lastFinish}))
+ if(resultState)monitors.set(monitorKey,{...resultState,view:d.view,auto:lastFinish})
 }
 function revealResult(){
  const card=[...reel.children].find(el=>el.classList.contains('current'))
@@ -1582,8 +1612,10 @@ function showProjects(deleted=false){
     const action=permanent?{act:'purge',confirm:true,deletedAt:deletedTimes[target],recycleFolder:recycle.checked,token:summary.token}:{act:'delete'}
     await act('project',{pid,...action,target,expectedName:name})
     if(permanent){
-     sessionStorage.removeItem('twMonitor-'+target)
-     sessionStorage.removeItem('twPictureMonitor-'+target)
+    monitors.delete('twMonitor-'+target)
+    monitors.delete('twPictureMonitor-'+target)
+    initialResults.delete(target)
+    legacySlots.delete(target)
      srViews.delete(target)
      localStorage.removeItem('twSeedMode-'+target)
     }
@@ -1847,6 +1879,7 @@ reel.onclick=safe(async e=>{
   if(!srPage.hidden)leaveSuper()
   if(!d.prompt||askUI('用这条记录替换当前草稿？')){
    lastFinish=''
+   if(resultState)resultState.cleared=false
    set({pro:{},forceAudio:false,spectral:false,loraMode:'branch',...Object.fromEntries(Object.entries(j.params).filter(([k])=>Object.hasOwn(d,k))),view:j.status==='done'&&resultType(j)?file:''},true)
   }
  }else if(b.dataset.detail){
@@ -2177,7 +2210,7 @@ bind('reset',()=>{
   if(askUI('恢复默认生成参数？保留提示词和素材。'))set({size:'1536x864',sampler:'euler',steps:d.pro.tool==='ideogram'?12:20,cfg:1,seed:-1,vram:'auto'},true)
   return
  }
- if(askUI('恢复默认生成参数？保留提示词和素材。'))set({...defaults(),view:d.view,prompt:d.prompt,refs:d.refs,label:d.label},true)})
+ if(askUI('恢复默认生成参数？保留提示词和素材。'))set({...defaults(),view:d.view,refs:d.refs,label:d.label},true)})
 function defaults(){const turbo=cfg.defaultRef==='v2turbo';return {mode:'ref',dit:'sing',lora:'pikaref',text:'awq',audio:'a32',video:'v8',cfg:1,strength:1,size:'1024x576',frames:124,steps:6,shift:'6/3',sampler:'lcm',seed:-1,vram:'auto',sound:true,schedule:true,spark:true,spectral:false,forceAudio:false,loraMode:'fold',anchor:39,keepAudio:true,...cfg.installedDefaults,...(turbo?{dit:'sing2',lora:'pikaturbo',steps:4,shift:'12/3',sampler:'euler',schedule:false,loraMode:'fold'}:{})}}
 // The stepping preference belongs to this operator and project. Only the numeric seed is shared.
 const seedModes=[['fixed','固定'],['inc','递增'],['dec','递减'],['random','随机']]
@@ -2559,7 +2592,7 @@ function updateSuperPage(){
  const saved=srViews.get(srProject)
  const same=saved?.signature===srSnapshot()
  if(wipePanel.hidden&&srSource){
-  if(srOutput&&last!==srOutput&&(!same||saved.output!==srOutput))showSuper(srOutput)
+  if(srOutput&&last!==srOutput&&(!same||saved.output!==srOutput)&&!initialResults.get(srProject)?.has(result.id))showSuper(srOutput)
   else if(!last&&same&&saved.active!==srActive&&[srSource,srOutput,''].includes(saved.active))showSuper(saved.active)
   else if(last&&last!==srOutput&&srActive===last)showSuper(srOutput||srSource,srPlayer.currentTime,!srPlayer.paused)
   rememberSuper()
@@ -2589,7 +2622,7 @@ function updateSuperPage(){
  $('#srStart span').textContent=srBusy?'检查中…':pendingRun?(queued?'排队中':'超清处理中'):'开始超清'
  $('#srStatus').textContent=issue||(pendingRun?'':matching[0]?.status==='error'?'处理失败，请查看日志':result?'已存入生成记录':'')
 }
-function openSuper(file){
+function openSuper(file,restore=false){
  window.closePair?.()
  if(!live)return
  const src=canUpscale(item(file))?file:''
@@ -2600,7 +2633,8 @@ function openSuper(file){
  updateUpscaleNavigation(true)
  if(location.hash!=='#upscale')history.replaceState(null,'','#upscale')
  $('#srIn').textContent=$('#srOut').textContent='—'
- showSuper(src,0,false,true);updateSuperPage();syncBar()
+ const blank=restore&&!srViews.has(srProject)
+ showSuper(blank?'':src,0,false,true);updateSuperPage();syncBar()
 }
 async function sendSuper(file){
  if(!canUpscale(item(file)))return say(uiText('请选择图片或 MP4'))
@@ -2619,7 +2653,7 @@ async function importSuper(file){
  await sync(true)
  if(pid===live.pid&&!srPage.hidden)await sendSuper(input.file)
 }
-bind('srOpen',async()=>{if(srPage.hidden){await flush();openSuper(d.upscaleSource)}})
+bind('srOpen',async()=>{if(srPage.hidden){await flush();openSuper(d.upscaleSource,true)}})
 bind('srClearPreview',()=>{showSuper('');updateSuperPage()})
 bind('srClear',async()=>{set({upscaleSource:''});openSuper('');await flush()})
 bind('upscale',()=>sendSuper(showing))
@@ -2821,7 +2855,7 @@ async function boot(){
  initSuperControls()
  $('#version').textContent=cfg.version.replace('sfumato tela','Tela')
  $('#device').textContent=cfg.gpu
- await sync(true);if(location.hash==='#upscale')openSuper(d.upscaleSource);watch()
+ await sync(true);if(location.hash==='#upscale')openSuper(d.upscaleSource,true);watch()
  checkStartupUpdates()
 }
 document.addEventListener('DOMContentLoaded',safe(boot),{once:true})

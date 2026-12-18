@@ -32,6 +32,7 @@ def blank(name,blackwell=None):
     project=dict(name=name,media=[],folders=list(DEFAULT_BINS),rev=0,draft=dict(pro={},mode='ref',dit='sing',lora='pikaref',text='awq',video='v8',audio='a32',
         size='1024x576',frames=124,steps=6,strength=1,cfg=1,shift='6/3',sampler='lcm',seed=-1,vram='auto',sound=True,
         schedule=True,spark=True,spectral=False,loraMode='fold',forceAudio=False,prompt='',first='',last='',refs=[],source='',upscaleSource='',upscaleModel='relayvsr',**sr.DEFAULTS,anchor=39,keepAudio=True,view='',label=''))
+    project['draft']['promptSlots']={}
     files=scan()
     project['draft'].update(installed_defaults(files,blackwell))
     if reference_plan(files)=='v2turbo':
@@ -50,6 +51,7 @@ def describe(field,value,project):
         return next((a['name'] for a in project['media'] if a['file']==file),file or '无')
     if field=='pro':return '、'.join(pro.FIELDS[k][1] if k in pro.FIELDS else dict(shots='分镜',extraLoras='LoRA',refs='参考').get(k,k) for k in value) or '默认'
     if field=='prompt':return str(len(value))+' 字'
+    if field=='promptSlots':return str(len(value))
     if field=='refs':return '、'.join(filename(m['file']) for m in value) or '无'
     if field in ('view','source','first','last','upscaleSource'):return filename(value)
     if field=='mode':return dict(ref='全能参考',text='文生视频',frames='首尾帧',dub='视频配音',extend='视频续写').get(value,value)
@@ -93,6 +95,8 @@ class Desk:
                 if m['file'] in project.get('hidden',[]) and origins.get(m['file'])=='载入参考':
                     m.setdefault('referenceOnly',True)
             project['draft'].setdefault('pro',{})
+            project['draft'].setdefault('promptSlots',{})
+            if 'inactiveDraft' in project:project['inactiveDraft']['draft'].setdefault('promptSlots',{})
             project['draft'].setdefault('spectral',False)
             project['draft'].setdefault('loraMode','branch')
             project['draft'].setdefault('forceAudio',False)
@@ -782,6 +786,7 @@ class Desk:
                 if 'mode' in patch:s.option(patch['mode'],['ref','frames','extend','text','dub'],'模式')
                 if 'upscaleModel' in patch:s.option(patch['upscaleModel'],s.UPSCALERS,'超清模型')
                 if 'pro' in patch:pro.validate(patch['pro'])
+                if 'promptSlots' in patch:pro.validate_prompt_slots(patch['promptSlots'])
                 sr.validate_patch(patch)
                 if patch.get('upscaleSource'):
                     clip=patch['upscaleSource']
@@ -798,10 +803,16 @@ class Desk:
                         s.media(patch[k],kind)
                 if p.get('rev')!=proj['rev']:
                     s.check(all(p.get('base',{}).get(k)==d[k] or v==d[k] for k,v in patch.items()),'同一项刚被其他窗口修改，已保留本次输入')
+                    if 'prompt' in patch or 'promptSlots' in patch:
+                        s.check(p.get('promptMode')==pro.prompt_mode(d),'同一项刚被其他窗口修改，已保留本次输入')
+                # API clients can change modes without sending the browser's optimistic edits.
+                if 'promptSlots' not in patch and not self.replaying:
+                    patch=pro.switch_prompt(d,patch)
                 changed=[k for k in patch if d[k]!=patch[k]]
                 if changed:
                     changes=[]
                     for k in changed:
+                        if k=='promptSlots':continue
                         old=describe(k,d[k],proj)
                         new=describe(k,patch[k],proj)
                         changes.append(labels.get(k,k)+'  '+(old+' → ' if k not in ('refs','view') else '')+new)
@@ -875,6 +886,7 @@ class Desk:
                 p.pop('upscaleModel',None)
                 for k in sr.DEFAULTS:p.pop(k,None)
             else:s.check(dry,'请通过共享草稿提交并提供版本号')
+            p.pop('promptSlots',None)
             s.check(upscale or p.get('mode') not in s.UPSCALERS,'请通过超分入口提交')
             if not upscale:
                 p['engine']=copy.deepcopy(self.db.get('engine',{}))

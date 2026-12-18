@@ -104,6 +104,9 @@ def test():
                 assert page.evaluate('getComputedStyle(document.body).fontSize')==str(font)+'px'
                 ui(click('#resetSize'),click('#opApply'),click('#close'))
                 assert page.evaluate('getComputedStyle(document.body).fontSize')==initial
+                assert not page.evaluate('()=>showing')
+                ui(dict(op='set',target='#search',value='demo'),click('#grid [data-file="'+item['file']+'"] .assetView'))
+                page.wait_for_function('file=>showing===file',arg=item['file'])
                 ui(click('#segmentsToggle'),dict(op='wait',ms=700),dict(op='drag',target='[data-cut="1"]',dx=40))
                 assert float(page.locator('#sgLength').input_value())>5
                 ui(dict(op='media',target='#sgStrip article:first-of-type video',currentTime=1.5,muted=True))
