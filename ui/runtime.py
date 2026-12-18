@@ -176,7 +176,10 @@ def _write_serve_metadata(s,j,args,dst,log):
         if k=='offline':continue
         v=args[i];i+=1
         if k in ('checkpoint','lora','sampler','steps','shift','knots','spark','spectral','quant'):
-            opts.append(f'{k}={Path(v).name if k=="checkpoint" else v}')
+            if k in ('checkpoint','lora'):
+                # Export file names, keeping any :weight:mode suffix intact.
+                v=v.replace('\\','/').rsplit('/',1)[-1]
+            opts.append(f'{k}={v}')
     payload=dict(tela_version=getattr(s,'VERSION','') or 'tela',prompt=p.get('prompt',''),
                  size=p.get('size',''),frames=p.get('frames',0),seed=p.get('seed',0),
                  cfg=p.get('cfg',1),options=opts)
@@ -256,8 +259,10 @@ def serve_plan(s,j,args):
         for spec in lora_specs:
             if spec!='none':options.append('lora='+spec)
     elif shared_h3:
-        # Keep the exact sequence and strength of all adapters, even when
-        # the CLI placed secondary LoRAs after the quantization arguments.
+        # Sampling flags move to the request, so a matching checkpoint can
+        # trigger default.txt at startup. Reset its stack before adding paths.
+        if any(k=='lora' and v not in ('none','off') for k,v in pairs):
+            launch+=['--lora','none']
         for k,v in pairs:
             if k=='lora':launch+=['--lora',v]
     for k,v in pairs:
@@ -353,6 +358,21 @@ def picture_serve(s,j,args,dst,log):
         stop()
         raise
 
+def startup_error(path):
+    # Preserve the actual failure in the job log before the next worker
+    # truncates resident.log. Do not copy the full model search paths.
+    try:
+        with path.open('rb') as f:
+            f.seek(max(0,f.seek(0,2)-16384))
+            lines=f.read().decode('utf8','replace').splitlines()
+    except OSError:
+        lines=[]
+    for line in reversed(lines):
+        if line.startswith('tela: '):
+            reason=line[6:].partition(' (searched:')[0].strip()
+            if reason:return '模型服务启动失败\n'+reason[:500]
+    return '模型服务启动失败，请查看 local-ui/resident.log'
+
 def serve(s,j,args,dst,log):
     global worker,signature,image_log
     opts=j['params']['engine']
@@ -387,7 +407,7 @@ def serve(s,j,args,dst,log):
     try:
         for _ in range(900):
             if j.get('cancel'):stop();return 1
-            if worker.poll()!=None:raise ValueError('模型服务启动失败，请查看 local-ui/resident.log')
+            if worker.poll() is not None:raise ValueError(startup_error(s.DATA/'resident.log'))
             try:
                 if request('/health').get('status')=='ok':break
             except OSError:pass

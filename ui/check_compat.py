@@ -203,6 +203,14 @@ def test():
                 runtime._write_serve_metadata(s,job_sidecar,s.build(job_sidecar['params'],'m',files23),dst_meta,io.BytesIO())
                 meta_obj=json.loads(dst_meta.with_suffix('.json').read_text(encoding='utf8'))
                 assert meta_obj['tela_version']=='sfumato tela 0.5.23' and meta_obj['prompt']=='Studio'
+                assert 'lora=top_h3_ref2v_lora.safetensors:1:branch' in meta_obj['options']
+                portable=['tela','render','--checkpoint',r'C:\private\model.safetensors',
+                          '--lora','none','--lora',r'C:\private\one.safetensors:0.8:fold',
+                          '--lora','/private/two.safetensors:1:branch','-o',str(dst_meta)]
+                runtime._write_serve_metadata(s,job_sidecar,portable,dst_meta,io.BytesIO())
+                assert json.loads(dst_meta.with_suffix('.json').read_text(encoding='utf8'))['options']==[
+                    'checkpoint=model.safetensors','lora=none','lora=one.safetensors:0.8:fold',
+                    'lora=two.safetensors:1:branch']
                 _,launch_a,body_a=runtime.serve_plan(s,job_a,s.build(job_a['params'],'a',files23))
                 anchored=dict(params=dict(job_a['params'],pro={'first':ref_id}))
                 assert runtime.use_service(anchored,s)
@@ -241,8 +249,22 @@ def test():
             both,image=h3_plan(True,sub_lora)
             again,video=h3_plan(False,sub_lora)
             assert both==again and empty!=both and both!=h3_plan(False,sub_lora,0.5)[0]
-            assert [both[i+1] for i,k in enumerate(both) if k=='--lora']==[
+            def launch_loras(cmd):
+                return [v for k,v in zip(cmd,cmd[1:]) if k=='--lora']
+            assert launch_loras(empty)==['none']
+            assert launch_loras(both)==['none']+[
                 shared_files[k]['path']+':1:fold' for k in (top_lora,sub_lora)]
+            # A nested adapter must also work on its own regardless of basename.
+            for tool in ('', 'still'):
+                params=dict(job_a['params'],mode='text',refs=[],pro={'tool':tool} if tool else {},
+                            lora=sub_lora,loraMode='branch',strength=0.75)
+                _,cmd,body=runtime.serve_plan(s,dict(params=params),s.build(params,'solo',shared_files))
+                assert launch_loras(cmd)==['none',shared_files[sub_lora]['path']+':0.75:branch']
+                assert not any(opt.startswith('lora=') for opt in body.get('options',[]))
+            startup=Path(root)/'worker.log'
+            startup.write_text("serve listening\ntela: lora 'adapter' not found (searched: private path)\n",encoding='utf8')
+            assert runtime.startup_error(startup).splitlines()[-1]=="lora 'adapter' not found"
+            assert 'resident.log' in runtime.startup_error(Path(root)/'absent.log')
             assert not any(x.startswith('lora=') for x in video['options'])
             assert (image['cfg'],image['steps'],image['sampler'])==(3,25,'euler')
             assert (video['cfg'],video['steps'],video['sampler'])==(1,6,'lcm')
