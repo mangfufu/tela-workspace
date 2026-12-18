@@ -25,7 +25,35 @@ def test_preview():
     runtime.frame=None
     runtime.recent_frames.clear()
 
+def test_upscale_paths():
+    import upscale as sr
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp)
+        def put(rel,data=b'weight'):
+            f=root/rel
+            f.parent.mkdir(parents=True,exist_ok=True)
+            f.write_bytes(data)
+            return f
+        old=put('SEEDVR2/ema_vae_fp16.safetensors')
+        model=put('diffusion_models/nested/SeedVR2-3B-INT8.safetensors')
+        assert sr.pair(root,'seedvr2-3b',{})==(model,old)
+        put(sr.WEIGHTS['sr-seed-vae'],b'')
+        new=put('vae/more/ema_vae_fp16.safetensors')
+        assert sr.pair(root,'seedvr2-3b',{})==(model,new)
+        alt=put('other/custom.safetensors')
+        assert sr.pair(root,'seedvr2-3b',{'sr-seed-vae':'other/custom.safetensors'})==(model,alt)
+        relay=put('upscale_models/sub/'+Path(sr.WEIGHTS['sr-relay']).name)
+        vae=put('vae/'+Path(sr.WEIGHTS['sr-relay-vae']).name)
+        assert sr.pair(root,'relayvsr',{})==(relay,vae)
+        put('diffusion_models/seedvr2_7b_fp8.safetensors')
+        assert 'sr-seed7' not in sr.discover(root)
+        for name in ['../outside.safetensors','x:vae=y.safetensors','bad.exe']:
+            try:sr.checked_path(root,name)
+            except ValueError:continue
+            raise AssertionError(name)
+
 def test():
+    test_upscale_paths()
     test_preview()
     legacy=compat.parse_help('usage: tela render --prompt --frames --quant --preview <on|off|linear>\n dit=int8|w4a8 text=int8|nvfp4')
     modern=compat.parse_help('usage: tela render --prompt --frames --quant --preview --metadata --gpu-limit --cuda-graph\n dit=nvfp4|nvfp4a8|int8|bf16|w4a4|w4a8 text=int8|nvfp4|nvfp4a8\ntela serve')

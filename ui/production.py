@@ -1,6 +1,6 @@
 """Structured Tela 0.5.22+ controls (including 0.5.24 features). No user-provided command strings."""
 from pathlib import Path
-import compat
+import compat, upscale
 import re, json, os, math, subprocess, copy, time, secrets, threading, shutil
 from datetime import datetime
 
@@ -22,6 +22,9 @@ GROUPS={
  ('attn-dense','稠密注意力','f16|fp4|fp8|int8','引擎默认'),('attn-sparse','稀疏注意力','fp4|fp8|int8','引擎默认'),
  ('preview','采样画面','off|linear|on|vae','自动'),('preview-scale','预览缩放','0.5:4:0.1','1')],
  '路径与输出':[
+ ('sr-relay','RelayVSR ×2','weight','未找到匹配模型'),('sr-relay-vae','RelayVSR VAE','weight','未找到匹配模型'),
+ ('sr-seed3','SeedVR2 3B INT8','weight','未找到匹配模型'),('sr-seed7','SeedVR2 7B INT8','weight','未找到匹配模型'),
+ ('sr-seed-vae','SeedVR2 VAE','weight','未找到匹配模型'),
  ('models','模型根目录','folder','models/'),('cache','缓存目录','folder','引擎默认'),
  ('spill-dir','临时文件目录','folder','引擎默认'),('offline','离线模式','on|off','引擎默认'),
  ('name','文件命名','name','{project}-{label}-{seq}'),
@@ -134,6 +137,7 @@ def validate(o,glob=False):
         elif ':' in a:
             lo,hi,step=a.split(':')
             need(re.fullmatch(r'-?\d+(\.\d+)?',v) and float(lo)<=float(v)<=float(hi) and (step!='1' or v.lstrip('-').isdigit()),title+' 超出范围')
+        elif a=='weight':need(Path(v).suffix.lower()=='.safetensors' and not any(ord(c)<32 for c in v),title+' 格式无效')
         elif a=='folder':need(Path(v).is_absolute() and re.fullmatch('[A-Za-z]:',Path(v).drive) and Path(v).is_dir(),'请选择本机现有目录')
         elif a in TYPES or a.startswith('@'):need(not v.startswith('-') and not v.startswith('@'),title+' 无效')
         elif a=='spectral':validate_spectral(v)
@@ -269,8 +273,8 @@ def decorate(s,p,key,files,args,dst):
         return finish()
     if tool in ('relay','seed'):
         need(x.get('picture'),'请指定图片超分源')
-        modelpath,decoder=s.relay_files() if tool=='relay' else s.seed_files('seedvr2-7b')
-        need(modelpath.is_file() and decoder.is_file(),'缺少超分模型或 VAE')
+        modelpath,decoder=s.upscale_files('relayvsr' if tool=='relay' else 'seedvr2-7b',e)
+        need(upscale.usable(modelpath) and upscale.usable(decoder),'缺少超分模型或 VAE')
         scale='2' if tool=='relay' else x.get('imageScale','2')
         args=[str(s.EXE),'render','-i',m('picture'),'--upscaler',modelpath.relative_to(s.MODELS).as_posix()+':x'+scale+':vae='+decoder.relative_to(s.MODELS).as_posix(),'--offline','--vram-budget',e.get('vram',p['vram'])]
         return finish()
@@ -485,9 +489,20 @@ def ops(desk,p,who):
             opts=validate(p['options'],True)
             need(p.get('base',{})==desk.db.get('engine',{}),'设置已变化，请重新打开')
             if compat.supports(s,'resident'):opts.setdefault('resident','serve')
-            if opts.get('models')!=desk.db.get('engine',{}).get('models'):
+            previous=desk.db.get('engine',{})
+            changed_root=opts.get('models')!=previous.get('models')
+            base=Path(opts.get('models') or ORIGINAL)
+            if changed_root:need(base.parent!=base,'请选择模型文件夹')
+            for key in upscale.WEIGHTS:
+                if opts.get(key) and (changed_root or opts[key]!=previous.get(key)):
+                    file=Path(opts[key])
+                    if file.is_absolute():
+                        need(file.is_relative_to(base),'请选择模型根目录内的 safetensors 文件')
+                        file=file.relative_to(base)
+                    opts[key]=file.as_posix()
+                    need(upscale.usable(upscale.checked_path(base,opts[key])),FIELDS[key][1]+' 文件不存在或为空')
+            if changed_root:
                 need(not s.active and not desk.queue,'请在队列空闲时切换模型目录')
-                if opts.get('models'):need((Path(opts['models'])/'diffusion_models').is_dir(),'根目录下缺少 diffusion_models')
                 root(s,opts)
             if opts!=desk.db.get('engine',{}) and not s.active:
                 import runtime

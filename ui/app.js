@@ -1082,7 +1082,7 @@ function library(scope='plans'){
   $$('[data-folder]').forEach(b=>b.onclick=safe(()=>api('/api/folder',{id:b.dataset.folder})))
  }
  for(let id of ['local','all','plans']){bind(id,()=>library(id));$('#'+id).classList.toggle('on',scope===id)}
- bind('rescan',async()=>{cfg=await api('/api/state');paint();if($('#models'))draw()})
+ bind('rescan',async()=>{cfg=await api('/api/state');syncSuperModels();paint();if($('#models'))draw()})
  $('#query').oninput=draw;draw()
 }
 const reel=$('#reel')
@@ -1689,6 +1689,7 @@ const srMemory=(v)=>Number.parseFloat(v)/(/mib?$/.test(v)?1024:1)
 const srMemoryLabel=v=>v==='auto'?'自动':Number(srMemory(v).toFixed(4))+' GB'
 const memoryLimit=f=>f.key==='budget'?Math.round((live?.gpu?.total||0)/1024):cfg.ramGiB
 function srValidate(){
+ if(cfg.upscalers[d.upscaleModel||'relayvsr']?.installed===false)return '请在设置中选择超分模型和 VAE'
  const errors=[]
  if(srFamily(d.upscaleModel)==='seedvr2'){
   if(d.upscaleTile&&d.upscaleTileOverlap>=d.upscaleTile)errors.push('分块重叠需小于分块尺寸')
@@ -1710,8 +1711,13 @@ function srRow(f){
  }
  return '<div class="srField" data-super="'+f.field+'"'+(hint?' title="'+esc(hint)+'"':'')+'><label for="'+id+'">'+f.title+'</label><div class="srValue">'+body+'</div></div>'
 }
+function syncSuperModels(){
+ $('#srModel').replaceChildren(new Option('未找到匹配模型',''),...Object.entries(cfg.upscalers).filter(([,m])=>m.installed!==false).map(([id,m])=>new Option(m.name+(m.family==='relayvsr'?' ×2':''),id)))
+ $('#srModel').options[0].disabled=true
+ $('#srModel').options[0].hidden=true
+}
 function initSuperControls(){
- $('#srModel').replaceChildren(...Object.entries(cfg.upscalers).filter(([,m])=>m.installed!==false).map(([id,m])=>new Option(m.name+(m.family==='relayvsr'?' ×2':''),id)))
+ syncSuperModels()
  const groups=['模型','性能','高级','输出']
  $('#srFields').innerHTML=groups.map(group=>{
   const html=cfg.upscaleFields.filter(f=>f.group===group).map(srRow).join('')
@@ -1835,7 +1841,7 @@ function updateSuperPage(completedFile=''){
   srVersion=version
  }
  const model=d.upscaleModel||'relayvsr'
- $('#srModel').value=model
+ $('#srModel').value=cfg.upscalers[model]?.installed===false?'':model
  $('#srModel').disabled=srBusy
  const factor=superScale()
  drawSuperControls(model)

@@ -307,7 +307,13 @@ def test():
                 assert set(found)<=set(['本地项目']),found[:20]
             assert p.locator('#studioManage').get_attribute('title')==('Workspace tools' if lang.startswith('en') else '工作台工具')
             p.click('#settings');inspect()
-            assert p.locator('.studioNav button').count()==9
+            assert p.locator('.studioNav button').count()==10
+            assert p.locator('[data-weight]').count()==5
+            p.locator('.studioNav button').nth(4).click()
+            p.fill('#op-sr-seed-vae','vae/custom.safetensors')
+            p.click('[data-auto-weight="sr-seed-vae"]')
+            assert p.input_value('#op-sr-seed-vae')==''
+            p.locator('.studioNav button').first.click()
             assert 'nvfp4a8' in p.locator('#op-dit-quant option').evaluate_all('nodes=>nodes.map(n=>n.value)')
             assert p.locator('#op-text-quant').input_value()==''
             graph=p.locator('#op-cuda-graph')

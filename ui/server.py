@@ -85,10 +85,10 @@ def clip_path(name):
         return root/filename
 
 picker_lock=threading.Lock()
-def pick_output(title='选择视频输出目录'):
+def pick_output(title='选择视频输出目录',weight=False):
     check(picker_lock.acquire(blocking=False),'文件夹选择窗口已打开')
     try:
-        result=subprocess.run([sys.executable,'-I','-B',str(HERE/'pick_folder.py'),str(output_dir()),title],
+        result=subprocess.run([sys.executable,'-I','-B',str(HERE/'pick_folder.py'),str(MODELS if weight else output_dir()),title,'weight' if weight else 'folder'],
             capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW)
         check(result.returncode==0,'无法打开选择窗口，请直接输入路径')
         return dict(path=result.stdout.decode('utf8').strip())
@@ -115,13 +115,16 @@ def media(name,kind):
     check(f and f.suffix.lower() in kinds[kind],'请重新选择素材')
     return str(f)
 def relay_files():
-    return (MODELS/'diffusion_models/RelayVSR/relayvsr_x2_lightx2v_int8_convrot.safetensors',
-            MODELS/'vae/RelayVSR/relayvsr_flash_vae_x2_fp32.safetensors')
+    return upscale.pair(MODELS,'relayvsr',{})
 
 UPSCALERS={'relayvsr':'RelayVSR','seedvr2-3b':'SeedVR2 3B INT8','seedvr2-7b':'SeedVR2 7B Sharp INT8'}
 def seed_files(mode):
-    return (MODELS/'diffusion_models/SeedVR2'/upscale.SEED_WEIGHTS[mode],
-            MODELS/'SEEDVR2/ema_vae_fp16.safetensors')
+    return upscale.pair(MODELS,mode,{})
+
+def upscale_files(mode,opts):
+    if any(opts.get(k) for k in upscale.PAIRS[mode]):
+        return upscale.pair(MODELS,mode,opts)
+    return seed_files(mode) if mode in upscale.SEED_WEIGHTS else relay_files()
 
 def upscale_params(file,name,draft):
     mode=option(draft['upscaleModel'],UPSCALERS,'超清模型')
@@ -154,8 +157,8 @@ def build(p,job,files,destination=None):
         return pro.decorate(sys.modules[__name__],p,job,files,[],dst)
     if p.get('mode') in UPSCALERS:
         seed=p['mode'] in upscale.SEED_WEIGHTS
-        model,decoder=seed_files(p['mode']) if seed else relay_files()
-        check(model.is_file() and decoder.is_file(),'缺少 '+UPSCALERS[p['mode']]+' 模型或 VAE')
+        model,decoder=upscale_files(p['mode'],p.get('engine',{}))
+        check(upscale.usable(model) and upscale.usable(decoder),'缺少 '+UPSCALERS[p['mode']]+' 模型或 VAE')
         src=media(p['source'],'video')
         check(src.lower().endswith('.mp4'),'请选择 MP4 视频')
         # Keep Windows drive colons out of Tela's colon-separated modifier list.
@@ -324,12 +327,16 @@ def state():
         info.length=ctypes.sizeof(info)
         ram=round(info.total/2**30) if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(info)) else 0
     except (AttributeError,OSError):ram=0
-    models={mode:dict(name=title,family=upscale.family(mode),
-                      installed=all(f.is_file() for f in (seed_files(mode) if mode in upscale.SEED_WEIGHTS else relay_files())))
-            for mode,title in UPSCALERS.items()}
+    found=upscale.discover(MODELS)
+    opts=desk.db.get('engine',{}) if desk else {}
+    models={}
+    for mode,title in UPSCALERS.items():
+        try:installed=all(map(upscale.usable,upscale.pair(MODELS,mode,opts,found)))
+        except (ValueError,OSError,RuntimeError):installed=False
+        models[mode]=dict(name=title,family=upscale.family(mode),installed=installed)
     # Preserve details for historical probes without exposing unsupported weights.
     models['seedvr2-7b-tiny']=dict(name='SeedVR2 7B INT8 TinyVAE 测试',family=upscale.SEED,installed=False)
-    return dict(studio=pro.settings(sys.modules[__name__]),upscalers=models,upscaleFields=upscale.FIELDS,ramGiB=ram,files=files,installedDefaults=installed_defaults(files,is_blackwell(GPU,GPU_CC)),defaultRef=reference_plan(files),plans=PLANS,sizes=SIZES,sizeStep=SIZE_STEP,samplers=SAMPLERS,version=VERSION,gpu=GPU,
+    return dict(studio=pro.settings(sys.modules[__name__]),upscalers=models,upscalePaths=found,upscaleFields=upscale.FIELDS,ramGiB=ram,files=files,installedDefaults=installed_defaults(files,is_blackwell(GPU,GPU_CC)),defaultRef=reference_plan(files),plans=PLANS,sizes=SIZES,sizeStep=SIZE_STEP,samplers=SAMPLERS,version=VERSION,gpu=GPU,
                 folders={k:str(MODELS/v) for k,v in ROOTS.items()},outputs=str(output_dir()),defaultOutputs=str(OUT))
 def open_folder(key,pid=None):
     if key=='outputs':folder=desk.outputs_dir() if desk else output_dir()
@@ -486,6 +493,7 @@ class Handler(BaseHTTPRequestHandler):
                     import segments
                     return self.send(segments.edit(desk,p,who))
                 if path=='/api/studio':return self.send(pro.ops(desk,p,who))
+                if path=='/api/browse-weight':return self.send(pick_output('选择超分模型',True))
                 if path=='/api/browse-output':return self.send(pick_output())
                 if path=='/api/output-folder':
                     target=checked_output(p['path'] or str(OUT),True)

@@ -27,6 +27,8 @@ Tela Workspace 是 [Tela](https://github.com/sfumato-ai/tela) 的非官方 Windo
 
 打开 **工作台设置 → 路径**，选择包含 `diffusion_models`、`text_encoders`、`vae` 和 `loras` 的模型根目录。可以直接复用 ComfyUI 的模型库，无需启动 ComfyUI。未指定路径时，工作台读取环境变量 `TELA_UI_MODELS`，默认使用工作台下的 `models/`。
 
+超分会自动扫描子目录。建议将 SeedVR2 或 RelayVSR 的 INT8 权重放在 `diffusion_models/`，VAE 放在 `vae/`。已有的 `SEEDVR2/` 目录也能识别。文件改过名或有多份时，可在 **工作台设置 → 超分模型** 手动选择模型根目录内的文件。清空对应栏即可恢复自动识别。
+
 在 **模型库 → 本地模型** 查看本机文件，新增模型后点 **重扫**。**推荐模型** 提供下载入口。视频生成需要主模型、文本编码器、视频 VAE 和音频 VAE，部分方案还需要 LoRA。
 
 将 H3 主模型放进 `diffusion_models`。全能参考、视频配音选 Ref2VA，文生视频、首尾帧、续写选 FL2VA。自定义权重建议在文件名或子目录中注明 `Ref2VA` 或 `FL2VA`，仅识别出 H3 架构时需自行确认模式。**工作台设置 → 精度** 可调整量化，建议先用自动。NVFP4 主模型需要兼容的 Blackwell 显卡。

@@ -16,6 +16,7 @@ function studioSelect(items,val,attrs='',empty=''){
 const availableFiles=kind=>Object.values(cfg.files).filter(f=>f.kind===kind&&f.installed).map(f=>[f.id,f.title+' '+f.code])
 const mediaChoices=kind=>[...mediaIndex.values()].filter(m=>({visual:['image','video'],sound:['video','audio'],video:['video'],image:['image']}[kind]||[]).includes(m.type)).map(m=>[m.file,m.name])
 function studioRow([key,title,type,hint],obj,prefix='op-'){
+ if(type==='weight'&&cfg.upscalePaths?.[key])hint=cfg.upscalePaths[key]
  const val=obj[key]??'',attr='id="'+prefix+key+'" data-pro="'+key+'" title="'+esc(hint)+'"'
  let html
  if(type.includes('|')){
@@ -41,6 +42,7 @@ function studioRow([key,title,type,hint],obj,prefix='op-'){
    title='总时长（秒）'
    html='<input '+attr+' type="number" min="'+toSeconds(lo)+'" max="'+toSeconds(hi)+'" step="any" value="'+(val===''?'':toSeconds(val))+'" placeholder="'+esc(hint)+'">'
   }else html='<input '+attr+' '+(step?'type="number" min="'+lo+'" max="'+hi+'" step="'+step+'"':'type="text"')+' value="'+esc(val)+'" placeholder="'+esc(hint)+'">'
+  if(type==='weight')html='<div class="opPath">'+html+'<button data-weight="'+key+'" title="选择超分模型">'+icon('folder')+'</button><button data-auto-weight="'+key+'" title="自动识别">'+icon('reset')+'</button></div>'
   if(type==='folder')html='<div class="opPath">'+html+'<button data-pick="'+key+'" title="选择目录">'+icon('folder')+'</button></div>'
  }
  return '<div class="opRow"><label for="'+prefix+key+'">'+esc(title)+'</label>'+html+'</div>'
@@ -557,11 +559,11 @@ async function workspaceSettings(){
  const pid=live.pid,spec=cfg.studio
  let base=structuredClone(live.engine||{})
  const engineFields=spec.globalGroups.flatMap(group=>spec.groups[group])
- const pages={'性能':[],'精度':[],'预览':[],'路径':[],'输出':[],'服务':[],'界面':[],'快捷键':[],'更新':[]}
+ const pages={'性能':[],'精度':[],'预览':[],'路径':[],'超分模型':[],'输出':[],'服务':[],'界面':[],'快捷键':[],'更新':[]}
  for(const [i,group] of spec.globalGroups.entries()){
   for(const field of spec.groups[group]){
    const key=field[0]
-   const category=i===0?'性能':i===1?(key.startsWith('preview')?'预览':'精度'):i===2?(field[2]==='folder'?'路径':'输出'):'服务'
+   const category=field[2]==='weight'?'超分模型':i===0?'性能':i===1?(key.startsWith('preview')?'预览':'精度'):i===2?(field[2]==='folder'?'路径':'输出'):'服务'
    pages[category].push(studioRow(field,base))
   }
  }
@@ -643,6 +645,13 @@ async function workspaceSettings(){
  output.oninput=()=>{$('#defaultDirectory').disabled=output.value===cfg.defaultOutputs;output.title=output.value}
  opBind('fold',()=>api('/api/folder',{id:'outputs'}))
  opBind('defaultDirectory',()=>setOutput(cfg.defaultOutputs))
+ for(const btn of pane.querySelectorAll('[data-weight]'))btn.onclick=async()=>{
+  try{
+   const {path}=await api('/api/browse-weight',{})
+   if(path&&btn.isConnected&&dlg.open)$('#op-'+btn.dataset.weight).value=path
+  }catch(e){opError(e)}
+ }
+ for(const btn of pane.querySelectorAll('[data-auto-weight]'))btn.onclick=()=>{$('#op-'+btn.dataset.autoWeight).value=''}
  async function pick(el){
   const {path}=await api('/api/browse-output',{})
   if(path&&el.isConnected&&dlg.open){if(el===output)setOutput(path);else el.value=path}
@@ -729,6 +738,12 @@ async function workspaceSettings(){
    const saved=await studioAction('engine',{options,base})
    base=structuredClone(saved.engine)
    cfg=await api('/api/state')
+   syncSuperModels()
+   for(const [key,,type,hint] of engineFields)if(type==='weight'){
+    const el=$('#op-'+key)
+    el.value=base[key]||''
+    el.title=el.placeholder=cfg.upscalePaths?.[key]||hint
+   }
    paint()
   }
   for(const el of pane.querySelectorAll('[data-reset]'))delete el.dataset.reset

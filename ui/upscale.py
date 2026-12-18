@@ -1,5 +1,6 @@
 """Shared draft settings and validated CLI switches for the installed INT8 upscalers."""
-import math, re
+import math, re, os
+from pathlib import Path
 
 SEED='seedvr2'
 SEED_WEIGHTS={
@@ -10,6 +11,62 @@ def family(mode):
     return SEED if mode in SEED_WEIGHTS else mode
 
 RELAY='relayvsr'
+WEIGHTS={
+    'sr-relay':'diffusion_models/RelayVSR/relayvsr_x2_lightx2v_int8_convrot.safetensors',
+    'sr-relay-vae':'vae/RelayVSR/relayvsr_flash_vae_x2_fp32.safetensors',
+    'sr-seed3':'diffusion_models/SeedVR2/'+SEED_WEIGHTS['seedvr2-3b'],
+    'sr-seed7':'diffusion_models/SeedVR2/'+SEED_WEIGHTS['seedvr2-7b'],
+    'sr-seed-vae':'vae/SeedVR2/ema_vae_fp16.safetensors',
+}
+PAIRS={RELAY:('sr-relay','sr-relay-vae'),'seedvr2-3b':('sr-seed3','sr-seed-vae'),
+       'seedvr2-7b':('sr-seed7','sr-seed-vae')}
+
+def checked_path(root,value):
+    path=Path(value)
+    if (path.drive or path.root or '..' in path.parts or re.search(r'[:\x00-\x1f]',value)
+            or path.suffix.lower()!='.safetensors'):
+        raise ValueError('请选择模型根目录内的 safetensors 文件')
+    f=root/path
+    if not f.resolve().is_relative_to(root.resolve()):
+        raise ValueError('请选择模型根目录内的 safetensors 文件')
+    return f
+
+def usable(f):
+    try:return f.is_file() and f.stat().st_size>0
+    except OSError:return False
+
+def discover(root):
+    """Rank known INT8 pairs without opening model weights."""
+    best={}
+    names={Path(v).name:k for k,v in WEIGHTS.items()}
+    for folder,dirs,files in os.walk(root):
+        dirs[:]=[d for d in dirs if not d.startswith('.') and d.lower() not in ('loras','text_encoders','embeddings','cache')
+                 and not getattr(os.path,'isjunction',lambda p:False)(Path(folder)/d)]
+        for name in files:
+            n=name.lower()
+            if not n.endswith('.safetensors'):continue
+            key=names.get(n)
+            stem=re.sub('[^a-z0-9]','',n[:-12])
+            if not key:
+                if re.fullmatch(r'seedvr2[37]b(sharp)?int8(convrot)?',stem):key='sr-seed'+stem[7]
+                elif re.fullmatch(r'(seedvr2)?emavaefp16',stem):key='sr-seed-vae'
+                elif re.fullmatch(r'relayvsrx2(lightx2v)?int8(convrot)?',stem):key='sr-relay'
+                elif stem=='relayvsrflashvaex2fp32':key='sr-relay-vae'
+                else:continue
+            rel=(Path(folder)/name).relative_to(root)
+            try:f=checked_path(root,rel.as_posix())
+            except (ValueError,OSError,RuntimeError):continue
+            if not usable(f):continue
+            preferred=Path(WEIGHTS[key])
+            rank=(rel.parts[0].lower()!=preferred.parts[0],n!=preferred.name,
+                  rel.as_posix().lower()!=preferred.as_posix().lower(),len(rel.parts),rel.as_posix().lower(),rel.as_posix())
+            if key not in best or rank<best[key]:best[key]=rank
+    return {k:v[-1] for k,v in best.items()}
+
+def pair(root,mode,options,found=None):
+    if found is None:found=discover(root)
+    return tuple(checked_path(root,options.get(k) or found.get(k) or WEIGHTS[k]) for k in PAIRS[mode])
+
 def field(key,title,default,group,model='',**opts):
     return dict(key=key,field='upscale'+key[0].upper()+key[1:],title=title,default=default,group=group,model=model,**opts)
 

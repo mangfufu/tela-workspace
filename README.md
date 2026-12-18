@@ -27,6 +27,8 @@ The interface follows your browser language. Chinese locales use Simplified Chin
 
 In **Settings → Paths**, choose the model folder containing `diffusion_models`, `text_encoders`, `vae` and `loras`. An existing ComfyUI model folder works without running ComfyUI. By default the workspace scans `models/` or the folder set in `TELA_UI_MODELS`.
 
+Upscaling scans subfolders automatically. Put SeedVR2 or RelayVSR INT8 weights in `diffusion_models/` and their VAE in `vae/`. Existing files in `SEEDVR2/` also work. For renamed files or multiple copies, select each file under **Settings → Upscale models** within the model folder. Clear a field to restore detection.
+
 Check **Models → Local models** and click **Rescan** after adding files. **Recommended** provides download links. A video job needs a checkpoint, text encoder, video VAE and audio VAE. Some presets also need a LoRA.
 
 Place H3 checkpoints in `diffusion_models`. Choose Ref2VA for references or dubbing and FL2VA for text, keyframes or extension. Include `Ref2VA` or `FL2VA` in custom filenames or subfolders. Check the mode yourself if only the H3 architecture is detected. Start with automatic quantization under **Settings → Precision**. NVFP4 video checkpoints require a compatible Blackwell GPU.
