@@ -61,8 +61,10 @@ def describe(field,value,project):
     return str(value) or '无'
 
 class Desk:
-    def __init__(self,s):
+    def __init__(self,s,start_general=False):
         self.s=s
+        self.start_general=start_general
+        self.session_started=time.time()
         self.documents=project_files.Documents(self)
         self.queue=[]
         self.changes={};self.replaying=False
@@ -74,7 +76,8 @@ class Desk:
         if self.path.exists():
             self.db=json.loads(self.path.read_text(encoding='utf8'))
         else:
-            self.db=dict(projects={'local':blank('本地项目',gpu_blackwell(s))},current='local',events=[],paused=False)
+            initial='general' if start_general else 'local'
+            self.db=dict(projects={initial:blank('普通模式' if start_general else '本地项目',gpu_blackwell(s))},current=initial,events=[],paused=False)
             for f in sorted(s.IN.iterdir(),key=lambda f:f.stat().st_mtime,reverse=True):
                 for k,suffix in s.kinds.items():
                     if f.suffix in suffix and re.fullmatch(r'[a-f0-9]{32}\.[a-z0-9]+',f.name):
@@ -131,6 +134,15 @@ class Desk:
         return cand
     def ensure_project_dirs(self,pid,migrate=False):
         project=self.db['projects'][pid]
+        if pid=='general':
+            base=self.s.DATA/'general'
+            project.update(root=str(self.s.DATA),dir='general')
+            assets=base/ASSETS_SUB
+            dest=self.general_root()
+            assets.mkdir(parents=True,exist_ok=True)
+            if not dest.exists() and dest==self.s.OUT.parent/'output':
+                dest.mkdir(exist_ok=True)
+            return base,assets,dest
         out_root=self.s.output_dir()
         changed=False
         if not project.get('dir'):
@@ -176,6 +188,41 @@ class Desk:
         return self.ensure_project_dirs(pid or self.db['current'])[0]
     def assets_dir(self,pid=None):
         return self.ensure_project_dirs(pid or self.db['current'])[1]
+    def general_root(self):
+        return Path(self.db.get('generalOutput') or self.s.OUT.parent/'output')
+    def output_plan(self,pid,p,key,files):
+        base=self.outputs_dir(pid)
+        if pid!='general':return base,p
+        self.s.check(base.is_dir() and base.resolve()==base,'输出目录不可用')
+        tool=p.get('pro',{}).get('tool')
+        dit=p.get('dit','')
+        model=Path(str(files.get(dit,{}).get('name') or dit or 'MiniMax-H3')).stem
+        category='MiniMax-H3'
+        if tool=='ideogram':
+            category='Ideogram'
+            model=Path(p['pro'].get('checkpoint') or 'Ideogram4.6').stem
+            if re.fullmatch('ideogram_4.6_(?:int8|bf16)(?:_convrot)?',model,re.I):model='Ideogram4.6'
+        elif p.get('mode') in self.s.UPSCALERS or tool in ('seed','relay'):
+            family=p['mode'] if p.get('mode') in self.s.UPSCALERS else tool
+            category='RelayVSR' if family.startswith('relay') else 'SeedVR2'
+            model={'seedvr2-7b':'SeedVR2-7B','seedvr2-3b':'SeedVR2-3B'}.get(family,category)
+        elif tool=='image':
+            model=Path(p['pro'].get('checkpoint') or 'H3-Image').stem
+        elif dit in ('sing','sing2'):
+            model='Singularity-V1.3' if dit=='sing' else 'Singularity-V2'
+        day=key[3:11]
+        fields={'category':category,'model':safe_segment(model,limit=76).replace('{','_').replace('}','_'),
+                'date':day,'day':day[:4]+'-'+day[4:6]+'-'+day[6:]}
+        def render(t):
+            for k,v in fields.items():t=t.replace('{'+k+'}',v)
+            return t
+        dest=base
+        for part in self.db.get('generalFolders','{category}/{day}').split('/'):
+            dest=dest/safe_segment(render(part),limit=90)
+            self.s.check(dest.resolve()==dest,'输出目录无效')
+            dest.mkdir(exist_ok=True)
+        naming=render(self.db.get('generalName','{model}_{date}_{seq}'))
+        return dest,dict(p,engine=dict(p.get('engine',{}),name=naming))
     def outputs_dir(self,pid=None):
         return self.ensure_project_dirs(pid or self.db['current'])[2]
     def resolve_asset(self,file_id):
@@ -315,7 +362,11 @@ class Desk:
             running=None
             if a:
                 log=s.tail(a['id'])
-                stage='载入模型'
+                stage='正在装载模型' if log else '准备中'
+                # HTTP serve emits its PID only after /health is ready. The
+                # Ideogram bridge starts loading on its first actual request.
+                if re.search(r'(?m)^(?:serve pid=\d+ reuse=[01]|ideogram pid=\d+ reuse=1)$',log):
+                    stage=runtime.image_stage(a['id']) or '生成中'
                 for code,txt in [('text_encoder prefix','编码提示词'),('dit_stream','采样'),('decode video','解码'),('stages prompt','导出')]:
                     if code in log:stage=txt
                 if a.get('params',{}).get('mode') in s.UPSCALERS:stage='超分 ×'+str(a['params'].get('scale',2))
@@ -326,18 +377,34 @@ class Desk:
                 seq=packet[1] if packet and packet[0]==a['id'] else 0
                 argv=a.get('argv',[])
                 enabled='--preview' in argv and argv[argv.index('--preview')+1]!='off'
-                running=dict(preview=seq,previewEnabled=enabled,id=a['id'],start=a['start'],stage=stage,log=log,who=a['who'],label=a['label'],pid=a['pid'])
-            return copy.deepcopy(dict(engine=self.db.get("engine",{}),resident=bool(runtime.worker and runtime.worker.poll() is None),project=self.project,pid=pid,projects={k:v['name'] for k,v in self.db['projects'].items() if not v.get('deletedAt')},
+                running=dict(mode=a.get('params',{}).get('mode',''),tool=(a.get('params',{}).get('pro') or {}).get('tool',''),preview=seq,previewEnabled=enabled,id=a['id'],start=a['start'],stage=stage,log=log,who=a['who'],label=a['label'],pid=a['pid'])
+            return copy.deepcopy(dict(engine=self.db.get("engine",{}),resident=bool(runtime.worker and runtime.worker.poll() is None),project=self.project,pid=pid,projects={k:v['name'] for k,v in sorted(self.db['projects'].items(),key=lambda item:self.db.get('lastOpened',{}).get(item[0],0),reverse=True) if not v.get('deletedAt')},
                 deletedTimes={k:v['deletedAt'] for k,v in self.db['projects'].items() if v.get('deletedAt')},
                 archived=[k for k,v in self.db["projects"].items() if v.get("archived")],deletedProjects={k:v['name'] for k,v in self.db['projects'].items() if v.get('deletedAt')},
                 events=[e for e in self.db['events'] if e['pid']==pid][:50],paused=self.db['paused'],
                 running=running,queue=[{k:j[k] for k in ('id','who','label','pid')} for j in self.queue],
-                gpu=self.gpu,seq=self.counter,clock=time.time(),outputs=str(self.db.get('outputDir') or s.OUT),projectDir=str(self.project_dir(pid)),projectWarning=self.documents.warnings.get(pid,''),
+                gpu=self.gpu,seq=self.counter,clock=time.time(),sessionStarted=self.session_started,outputs=str(self.db.get('outputDir') or s.OUT),projectDir=str(self.project_dir(pid)),projectWarning=self.documents.warnings.get(pid,''),
+                generalOutput=str(self.general_root()),generalDefault=str(s.OUT.parent/'output'),
+                generalName=self.db.get('generalName','{model}_{date}_{seq}'),generalFolders=self.db.get('generalFolders','{category}/{day}'),
                 historyRev=len(self.db.get('clearedHistory',{}).get(pid,[]))))
     def set_output(self,p,who,target):
         s=self.s
         with s.lock:
             self.ensure(p,who)
+            if self.db['current']=='general':
+                s.check(p.get('base')==str(self.general_root()),'输出目录已变更，请重新打开设置')
+                folders=p.get('folders',self.db.get('generalFolders','{category}/{day}')).strip().replace('\\','/')
+                template=p.get('template',self.db.get('generalName','{model}_{date}_{seq}')).strip()
+                parts=folders.split('/')
+                s.check(1<=len(parts)<=5 and all(v and safe_segment(v)==v for v in parts),'子目录格式无效')
+                s.check(template and safe_segment(template,limit=100)==template,'文件命名格式无效')
+                for value in parts+[template]:
+                    rest=re.sub(r'\{(category|model|date|day)\}','',value)
+                    if value==template:rest=rest.replace('{seq}','').replace('{seed}','').replace('{id}','')
+                    s.check('{' not in rest and '}' not in rest,'命名变量无效')
+                self.db.update(generalOutput=str(target),generalFolders=folders,generalName=template)
+                self.record(who,'输出目录',str(target))
+                return self.snapshot()
             s.check(p.get('base')==str(s.output_dir()),'输出目录已变更，请重新打开设置')
             previous=self.db.get('outputDir')
             if target!=s.output_dir():
@@ -365,8 +432,72 @@ class Desk:
         self.dispatch()
     def ensure(self,p,who):
         self.s.check(p.get('pid',self.db['current'])==self.db['current'],'项目已切换，请重新操作')
+    def move_assets(self,updates,old='',target=''):
+        # Only move managed files. Linked render outputs keep their output paths.
+        s=self.s
+        pid=self.db['current']
+        root=self.assets_dir(pid)
+        s.check(root.is_dir() and pid not in self.documents.warnings and root.resolve()==root,'素材目录不可用')
+        def checked(folder):
+            if not folder:return root
+            self.validate_folder(folder)
+            s.check(all(safe_segment(x,limit=96)==x for x in folder.split('/')),'文件夹名称无效')
+            path=root/folder
+            s.check(path.resolve()==path and path.is_relative_to(root),'文件夹路径无效')
+            return path
+        old_dir=checked(old) if old else None
+        if old_dir and target:
+            dest=checked(target)
+            s.check(not dest.is_relative_to(old_dir),'不能移入自身目录')
+        moves=[]
+        reserved=set()
+        for asset in self.project['media']:
+            fid=asset['file']
+            if fid not in updates:continue
+            folder=updates[fid]
+            dest=checked(folder)
+            if not asset.get('diskPath'):continue
+            src=root/asset['diskPath']
+            s.check(src.is_file() and src.resolve()==src and src.is_relative_to(root) and not src.is_symlink(),'素材路径已变化')
+            if src.parent==dest:continue
+            dst=dest/src.name
+            i=2
+            while dst.exists() or dst in reserved:
+                dst=dest/f'{src.stem} ({i}){src.suffix}';i+=1
+            reserved.add(dst)
+            moves.append((asset,src,dst))
+        busy=self.queue+([s.active] if s.active else [])
+        for job in busy:
+            if job.get('pid','local')!=pid:continue
+            params=json.dumps(job.get('params',{}))
+            s.check(not any(m['file'] in params for m,_,_ in moves),'素材正在被任务使用')
+        if old_dir and old_dir.exists():
+            tracked={src for _,src,_ in moves}
+            for child in old_dir.rglob('*'):
+                s.check(child.resolve()==child and not child.is_symlink() and (child.is_dir() or child in tracked),'目录包含未管理文件，无法移动或删除')
+        moved=[]
+        try:
+            if target:checked(target).mkdir(parents=True,exist_ok=True)
+            for asset,src,dst in moves:
+                dst.parent.mkdir(parents=True,exist_ok=True)
+                s.check(not dst.exists() and dst.parent.resolve()==dst.parent,'目标路径已变化')
+                src.rename(dst)
+                moved.append((src,dst))
+            if old_dir and old_dir.is_dir():
+                for child in sorted(old_dir.rglob('*'),key=lambda p:len(p.parts),reverse=True):
+                    if child.is_dir():child.rmdir()
+                old_dir.rmdir()
+        except Exception:
+            for src,dst in reversed(moved):
+                src.parent.mkdir(parents=True,exist_ok=True)
+                if not src.exists():dst.rename(src)
+            raise
+        for asset,src,dst in moves:
+            asset.update(diskPath=dst.relative_to(root).as_posix(),name=dst.name)
+        for asset in self.project['media']:
+            if asset['file'] in updates:asset['folder']=updates[asset['file']]
+        self.project.setdefault('locations',{}).update(updates)
     def validate_folder(self,name):
-        # A bin is project metadata only. Never resolve it as a filesystem path.
         self.s.check(isinstance(name,str) and 0<len(name)<=480 and name.count('/')<24
             and all(0<len(v)<=96 and v.strip() and v not in ('.','..') and not re.search(r'[\\:\x00-\x1f]',v) for v in name.split('/')),
             '文件夹名称或层级无效')
@@ -394,12 +525,17 @@ class Desk:
             # Protect the actual inputs, including those of queued and running jobs.
             used=set()
             for params in ([v['draft'] for v in self.db['projects'].values()]+
+                           [v.get('inactiveDraft',{}).get('draft',{}) for v in self.db['projects'].values()]+
                            [j.get('params',{}) for j in self.queue+([s.active] if s.active else [])]):
                 used.update(params.get(k) for k in ('first','last','source','upscaleSource') if isinstance(params.get(k),str))
                 used.update(f for f in params.get('pro',{}).values() if isinstance(f,str))
                 used.update(r['file'] for r in params.get('refs',[]) if isinstance(r,dict) and isinstance(r.get('file'),str))
             for other_id,project in self.db['projects'].items():
                 if other_id!=pid:used.update(m['file'] for m in project['media'])
+                for group in [project.get('segments'),*project.get('segmentArchive',[])]:
+                    if not group:continue
+                    used.add(group.get('source'))
+                    used.update(v['id']+'.mp4' for r in group.get('parts',[]) for v in r.get('versions',[]) if v.get('id'))
             names={j['id']:pro.target(j['params'],j['id']) for j in s.history() if j['id'] in requested}
             targets={}
             for ident in requested:
@@ -428,13 +564,14 @@ class Desk:
                 proj['media']=[m for m in proj['media'] if m['file'] not in files]
                 if 'hidden' in proj:proj['hidden']=[f for f in proj['hidden'] if f not in files]
                 for f in files:proj.get('locations',{}).pop(f,None)
-                if proj['draft'].get('view') in files:
-                    proj['draft']['view']=''
-                    proj['rev']+=1
+                for draft in (proj['draft'],proj.get('inactiveDraft',{}).get('draft',{})):
+                    if draft.get('view') in files:
+                        draft['view']=''
+                        proj['rev']+=1
         if added:
             groups[pid]=sorted(hidden|added)
             result['cleared']=len(added)
-            detail=f"已回收 {result['recycled']} 个视频" if result['recycled'] else '文件已保留'
+            detail=f"已回收 {result['recycled']} 个文件" if result['recycled'] else '文件已保留'
             self.record(who,'清除生成记录',str(len(added))+' 条 '+detail)
         return dict(self.snapshot(),clearResult=result)
     def project_action(self,p,who):
@@ -450,12 +587,16 @@ class Desk:
         if op=='new':
             uid=secrets.token_hex(6)
             projects[uid]=blank(name,gpu_blackwell(s))
+            self.db.setdefault('lastOpened',{})[uid]=time.time()
             self.db['current']=uid
             self.ensure_project_dirs(uid)
             self.record(who,'新建项目',name)
             return
         target=p.get('target',current if op=='rename' else None)
+        if op=='switch' and target=='general' and target not in projects:
+            projects[target]=blank('普通模式',gpu_blackwell(s))
         s.check(isinstance(target,str) and target in projects,'项目不存在')
+        s.check(target!='general' or op=='switch','普通模式不支持项目管理操作')
         project=projects[target]
         if op in ('delete','purge'):
             s.check(p.get('pid')==current,'请指定当前项目')
@@ -477,6 +618,7 @@ class Desk:
                     if old.get('pid','local')==target and not old.get('documentId'):s.persist(old)
             previous=copy.deepcopy(self.db)
             del projects[target]
+            self.db.get('lastOpened',{}).pop(target,None)
             self.db.get('clearedHistory',{}).pop(target,None)
             self.db['events']=[event for event in self.db['events'] if event.get('pid')!=target]
             try:self.record(who,'彻底删除项目')
@@ -498,6 +640,7 @@ class Desk:
         s.check(p.get('expectedName',project['name'])==project['name'],'项目名称已变更，请重新打开项目列表')
         if op=='switch':
             self.db['current']=target
+            self.db.setdefault('lastOpened',{})[target]=time.time()
             self.ensure_project_dirs(target)
             self.sync_project_folder(target,force=True)
             self.record(who,'切换项目',project['name'])
@@ -525,7 +668,10 @@ class Desk:
             self.record(who,'项目更名',name,target)
         elif op=='delete':
             if target==current:
-                next_id=next((k for k,v in projects.items() if k!=target and not v.get('deletedAt')),None)
+                if self.start_general and 'general' not in projects:
+                    projects['general']=blank('普通模式',gpu_blackwell(s))
+                    self.ensure_project_dirs('general')
+                next_id='general' if self.start_general else next((k for k,v in projects.items() if k!=target and not v.get('deletedAt')),None)
                 if next_id is None:
                     next_id=secrets.token_hex(6)
                     projects[next_id]=blank('未命名项目',gpu_blackwell(s))
@@ -542,7 +688,18 @@ class Desk:
             proj=self.project
             d=proj['draft']
             pid=self.db['current']
-            if path=='project':
+            if path=='copy-result':
+                target=p.get('target')
+                dest=self.db['projects'].get(target)
+                s.check(pid=='general' and target!='general' and dest and not dest.get('deletedAt') and target not in self.documents.warnings,'请选择有效项目')
+                job=next((j for j in self.history() if j.get('id')==p.get('job') and j.get('pid')==pid and j['status']=='done'),None)
+                s.check(job and pro.extension(job['params']) in ('.mp4','.png','.wav'),'请选择有效作品')
+                source=s.clip_path(pro.target(job['params'],job['id']))
+                s.check(source.is_file() and source.resolve()==source,'文件不可用')
+                with source.open('rb') as inp:
+                    file,name,rel=self.save_upload(target,'',source.name,source.suffix,lambda out:shutil.copyfileobj(inp,out))
+                self.uploaded(target,who,dict(file=file,name=name,diskPath=rel,type={'.mp4':'video','.png':'image','.wav':'audio'}[source.suffix]))
+            elif path=='project':
                 self.project_action(p,who)
             elif path=='clear-history':
                 return self.clear_history(p,who)
@@ -628,10 +785,10 @@ class Desk:
                 sr.validate_patch(patch)
                 if patch.get('upscaleSource'):
                     clip=patch['upscaleSource']
-                    s.check(isinstance(clip,str) and clip.endswith('.mp4') and (
-                        any(m['file']==clip and m['type']=='video' for m in proj['media']) or
-                        any(j['id']+'.mp4'==clip and j['status']=='done' and j.get('pid','local')==pid for j in self.history(True))
-                    ),'请选择当前项目的 MP4')
+                    s.check(isinstance(clip,str) and Path(clip).suffix in s.kinds['image']|{'.mp4'} and (
+                        any(m['file']==clip and m['type'] in ('video','image') for m in proj['media']) or
+                        any(pro.target(j['params'],j['id'])==clip and j['status']=='done' and j.get('pid','local')==pid for j in self.history(True))
+                    ),'请选择当前项目的图片或 MP4')
                 if 'refs' in patch:
                     for ref in patch['refs']:s.media(ref['file'],s.option(ref['type'],s.kinds,'素材'))
                 for k in ('view','source','first','last','upscaleSource'):
@@ -700,14 +857,14 @@ class Desk:
                 p=copy.deepcopy(prepared)
                 upscale=p['mode'] in s.UPSCALERS
             elif upscale:
-                s.check(p.get('pid')==pid and p.get('rev')==self.project['rev'],'预览已变更，请重新选择视频')
+                s.check(p.get('pid')==pid and p.get('rev')==self.project['rev'],'预览已变更，请重新选择素材')
                 file=self.project['draft'].get('upscaleSource')
-                s.check(file and file==p.get('source'),'请先发送视频到超清页')
-                chosen=next((m for m in self.project['media'] if m['file']==file and m['type']=='video'),None)
+                s.check(file and file==p.get('source'),'请先选择图片或视频')
+                chosen=next((m for m in self.project['media'] if m['file']==file and m['type'] in ('video','image')),None)
                 if not chosen:
                     chosen=next((j for j in self.history(True) if j.get('pid','local')==pid and
-                                 j['status']=='done' and j['id']+'.mp4'==file),None)
-                s.check(chosen is not None,'请选择当前项目的视频')
+                                 j['status']=='done' and pro.target(j['params'],j['id'])==file),None)
+                s.check(chosen is not None,'请选择当前项目的图片或视频')
                 draft=self.project['draft']
                 p=s.upscale_params(file,chosen.get('name') or chosen.get('label') or file,draft)
                 p['engine']={k:v for k,v in self.db.get('engine',{}).items() if k in ('video-codec','video-preset') or k in sr.PAIRS[p['mode']]}
@@ -727,7 +884,8 @@ class Desk:
             if isinstance(p.get('label'),str):p['label']=pro.clean_name(p['label'])
             if not upscale and p['seed']==-1:p['seed']=secrets.randbelow(2147483647)
             key=datetime.now().strftime('H3_%Y%m%d_%H%M%S_')+secrets.token_hex(3)
-            destination=self.outputs_dir(pid)
+            files={} if upscale else s.scan()
+            destination,naming=self.output_plan(pid,p,key,files)
             if segment:
                 sub='分段/'+segment['group']
                 destination=destination/sub
@@ -735,9 +893,9 @@ class Desk:
             s.check(self.project_dir(pid).is_dir() and pid not in self.documents.warnings,'项目已移动，请重新打开文件夹')
             destination.mkdir(parents=True,exist_ok=True)
             s.check(s.checked_output(str(destination),True)==destination,'请重新选择项目根目录')
-            args=s.build(p,key,{} if upscale else s.scan(),destination)
+            args=s.build(p,key,files,destination)
             reserved={pro.label_file(q) for q in self.queue+([s.active] if s.active else [])}
-            filename=pro.output_name(p,key,self.project['name'],destination,reserved)
+            filename=pro.output_name(naming,key,self.project['name'],destination,reserved)
             if segment:
                 filename=f"{segment['index']+1:02}-V{segment['version']:02}-{key[-6:]}.mp4"
             args[-1]=str(destination/filename)

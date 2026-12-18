@@ -202,7 +202,8 @@ def rpc_result(req,stop):
 
 def handle(req,stop):
     try:reply(rpc_result(req,stop))
-    finally:stops.pop(ident,None)
+    finally:
+        if stops.get(req['id']) is stop:stops.pop(req['id'],None)
 
 
 
@@ -288,6 +289,9 @@ def main():
                 stop=stops.get(req.get('params',{}).get('requestId'))
                 if stop:stop.set()
             if 'id' not in req:continue
+            if type(req['id']) not in (str,int) or req['id'] in stops:
+                reply(dict(id=None,error=dict(code=-32600,message='Invalid or duplicate request ID')))
+                continue
             stop=stops[req['id']]=threading.Event()
             pool.submit(handle,req,stop)
         for stop in list(stops.values()):stop.set()

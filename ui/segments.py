@@ -1,6 +1,5 @@
 """Frame-based serial reference rendering and non-destructive assembly."""
 import copy, json, re, secrets, subprocess, threading, time
-from pathlib import Path
 from datetime import datetime
 import production as pro
 
@@ -229,6 +228,10 @@ def edit(desk, p, who):
             project['segments']=target
             desk.record(who,'打开分段',target['id'])
             return desk.snapshot()
+        if op in ('start','retry','resume'):
+            model=s.scan().get(draft.get('dit'),{})
+            require(model.get('installed') and model.get('kind')=='dit' and model.get('mode') in ('','ref'),
+                    '分段需要支持全能参考的主模型')
         if op=='start':
             require(draft.get('prompt','').strip() or (len(p.get('prompts',[]))==len(p['lengths']) and
                     all(v.strip() for v in p['prompts'])),'请输入提示词')
@@ -361,7 +364,7 @@ def merge(desk,pid,who,g,draft):
         desk.record(who,'合成片段',pid=pid)
         paths=[path_for(desk,pid,current(r)['id']) for r in g['parts']]
         src=s.media(g['source'],'video') if g['audio']=='source' else None
-        dest=desk.outputs_dir(pid)
+        dest,naming=desk.output_plan(pid,dict(draft,mode='ref',pro={}),key,s.scan()) if pid=='general' else (desk.outputs_dir(pid),None)
         require(dest.resolve()==dest and dest.is_dir(),'项目目录无效')
         tmp=dest/(key+'.tmp.mp4')
         rows=copy.deepcopy(g['parts'])
@@ -370,7 +373,7 @@ def merge(desk,pid,who,g,draft):
         with s.lock:
             params=dict(mode='ref',size=g['size'],frames=rows[-1]['end'],prompt='',label='分段合成',
                         engine={'name':desk.db.get('engine',{}).get('name','')})
-            name=pro.output_name(params,key,desk.db['projects'][pid]['name'],dest,
+            name=pro.output_name(naming or params,key,desk.db['projects'][pid]['name'],dest,
                 {pro.label_file(q) for q in desk.queue+([s.active] if s.active else [])})
             tmp.rename(dest/name)
             end=time.time()

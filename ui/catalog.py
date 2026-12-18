@@ -179,6 +179,9 @@ def installed_defaults(files,blackwell=None):
     if 'dit' not in selection:
         fl=next((k for k,f in files.items() if f['installed'] and f['kind']=='dit' and f['mode']=='fl'),None)
         if fl:selection.update(dit=fl,mode='text')
+        else:
+            generic=next((k for k,f in files.items() if f['installed'] and f['kind']=='dit' and not f['mode']),None)
+            if generic:selection['dit']=generic
     if 'dit' in selection:
         selection['loraMode']=default_lora_mode(files.get(selection['dit']))
     if 'dit' in selection and ('mode' in selection or not files['pikaref']['installed']):

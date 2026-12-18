@@ -8,7 +8,7 @@
 }
 *{box-sizing:border-box;scrollbar-color:#505257 transparent;scrollbar-width:thin}
 [hidden]{display:none!important}
-body{margin:0;height:100dvh;display:grid;grid-template-rows:clamp(44px,4.7vh,58px) minmax(0,1fr) auto 25px;overflow:hidden;gap:3px}
+body{margin:0;height:100dvh;display:grid;grid-template-rows:clamp(44px,4.7vh,58px) minmax(0,1fr) auto;overflow:hidden;gap:3px}
 button,input,select,textarea,a{color:inherit;font:inherit;min-width:0}
 button,a{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;cursor:pointer;border:none;border-radius:3px;background:none;padding:0 7px;min-height:27px;text-decoration:none;white-space:nowrap}
 button:hover:not(:disabled),a:hover{background:#ffffff12;color:#fff}
@@ -58,7 +58,8 @@ aside,.monitor,.compose,.dock{display:flex;flex-direction:column;background:var(
 .popMenu button i,.popMenu button svg{width:15px;height:15px;color:var(--sub)}
 .popMenu button:hover{background:#3c4047;color:#fff}
 .popMenu hr{border:none;border-top:1px solid var(--edge);margin:4px 2px}
-#removed{color:var(--sub);gap:3px;padding-inline:5px}
+#removed{align-self:flex-end;position:sticky;bottom:3px;margin:2px 5px 3px auto;color:var(--sub);gap:4px;padding-inline:6px}
+#removed:disabled .count{display:none}
 #removed i,#removed svg{width:16px;height:16px}
 #sort.ascending svg{transform:scaleY(-1)}
 .assetPanel #tree{max-height:clamp(36px,24%,180px)}
@@ -238,6 +239,23 @@ details[open] summary i{transform:rotate(180deg)}
 #advanced label:has([data-key=spark]),#advanced label:has([data-key=text]){border-top:1px solid var(--line);padding-top:11px}
 .submit{gap:9px;padding:11px var(--pad);border-top:1px solid var(--line);background:#282829}
 .submit button{height:clamp(32px,3.6vh,43px)}
+#batchControl{display:flex;align-items:center;flex:none;background:var(--base);border-radius:2px}
+#batchControl input{width:3.1em;padding:0 2px;text-align:center;background:none}
+#batchControl button{padding:0 2px;width:18px;height:30px}
+#batchControl svg{width:13px}
+.segmentMode #batchControl{display:none}
+#previewNotice{display:block;margin-top:4px;line-height:1.45;font-size:.86rem;color:var(--sub);text-align:right}
+#modal:has(.actionPanel){padding:0}
+#modal .actionPanel #opBody{flex:1 1 auto}
+#modal .actionPanel{max-height:65vh;min-height:0}
+#modal .actionPanel .opRow{grid-template-columns:7em minmax(0,1fr)}
+@container (width < 390px){
+ .inspector .submit{padding-inline:6px;gap:4px}
+ .inspector #openOutput span{display:none}
+ .inspector #openOutput i{display:flex}
+ .inspector #run kbd{display:none}
+ .inspector #run i{display:none}
+}
 #cmd{background:var(--raised);color:#c2c6cc;width:40px}
 #run,#openOutput{flex:1 1 0;min-width:0;gap:6px;padding-inline:4px}
 #openOutput{border:1px solid #49494b;color:var(--ink);border-radius:2px}
@@ -281,6 +299,8 @@ body:not(.more) #feed,.more #latest{display:none}
 .event .who{min-width:58px;color:var(--accent)}
 .event .what{min-width:95px}
 .qitem .cut{flex:1}
+.qitem .mono{display:flex;justify-content:center;min-width:2ch}
+.completedJobs .mono svg{width:15px;height:15px;color:var(--good)}
 .danger,.off{color:#f39790}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.95rem}
 #feed pre{margin:0;padding:10px 17px}
@@ -394,6 +414,15 @@ dialog.small{width:min(465px,94vw)}
 #filters button.on{background:var(--sel);color:var(--ink)}
 @container (max-width:320px){.inspector .group label{column-gap:8px}}
 @container (width < 290px){#total{display:none}.bin .bar{gap:0;padding-left:10px;padding-right:6px}.bin .bar button{width:29px}}
+.assetPanel>.bar>strong{white-space:nowrap;flex:none}
+@container (width < 340px){
+ body:not(.imagePage) .assetPanel>.bar{padding-inline:8px 4px;gap:0}
+ body:not(.imagePage) .assetPanel>.bar>button{flex:0 1 29px;min-width:20px;padding-inline:2px}
+ body:not(.imagePage) .assetPanel #total{display:none}
+}
+@container (width < 210px){
+ body:not(.imagePage) .assetPanel>.bar>strong{display:none}
+}
 
 
 /* Project bins and shared activity */
@@ -522,14 +551,17 @@ body:not(.more) :is(#logChoice,#logCopy){display:none}
 #modal #confirmProjectDelete:hover{background:#6b3834}
 
 /* Independent upscale workspace, shared render dock. */
-body.superPage :is(main,#leftPanel,#rightPanel,header .sep:not(.brand+.sep)){display:none}
-#srOpen{margin-left:5px;padding-inline:8px;gap:4px}
-#srOpen :is(i,svg){width:13px;height:13px}
-#srOpen[aria-pressed=true]{color:var(--accent);background:var(--sel)}
+body.superPage :is(main,#leftPanel,#rightPanel){display:none}
+
 #srPage{display:grid;grid-template-columns:minmax(0,1fr) clamp(max(328px,21rem),24vw,460px);min-height:0;gap:3px}
 .srMonitor,.srSide{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--panel)}
 .srMonitor .bar{padding-left:6px}
 #srStage{flex:1;display:grid;place-items:center;background:#101011;min-height:0;position:relative}
+#srImages,#srImages img,#srSplit{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#srImages{--split:50%}
+#srAfter{clip-path:inset(0 0 0 var(--split))}
+#srImages:has(#srAfter:not([hidden]))::after{content:'';position:absolute;left:var(--split);top:0;bottom:0;width:2px;background:#eee;pointer-events:none}
+#srStage #srSplit{opacity:0;margin:0;cursor:ew-resize;z-index:1}
 #srPlayer{display:block;position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#101011}
 .srOptions{--sr-height:max(30px,2.05em);padding:var(--pad);flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable;overscroll-behavior:contain}
 .srOptions select,.srOptions input[type=number]{width:100%;height:var(--sr-height);padding-block:0;line-height:1.25;background:var(--field);text-overflow:ellipsis;font-variant-numeric:tabular-nums}
@@ -595,3 +627,226 @@ body:not(.superPage):is(.noLeft,.focus) #openLeftPanel,body:not(.superPage):is(.
 .sidebarHandle:is(#openLeftPanel,#openRightPanel):is(:hover,:focus-visible){transform:translateX(0);color:var(--ink)}
 .sidebarHandle i,.sidebarHandle svg{width:12px;height:12px}
 @media(prefers-reduced-motion:reduce){.sidebarHandle{transition:none}}
+
+#pageSwitch{display:flex;align-items:center;gap:2px;margin-inline:6px}
+#pageSwitch button{padding-inline:13px;height:28px;color:var(--sub)}
+#pageSwitch [aria-pressed=true]{color:var(--ink);background:var(--sel);box-shadow:inset 0 -2px var(--accent)}
+.imagePage :is(#segmentsToggle,#sgWatch,#videoCompare,#videoPair,#duration,#soundRow,#forcedRow,.model-group label:has(#plan)),
+.imagePage #advanced label:has([data-key=shift],[data-key=schedule],[data-key=spark],[data-key=spectral],[data-key=audio],[data-key=video],[data-key=text]),
+.dedicatedImage :is(.model-group,#loraGroup){display:none}
+#pictureModels select,#pictureOptions select,#pictureMask select{width:100%;min-width:0;text-overflow:ellipsis}
+#pictureAmount,#pictureScale{width:3.4em;text-align:right;font-variant-numeric:tabular-nums}
+#imageModes{height:100%}
+@media(max-width:950px){#pageSwitch{margin:0}#pageSwitch button{padding-inline:6px}}
+
+/* Image workspace */
+body:not(.imagePage) :is(#pictureHistory,#pictureProgress,#imageTabs,#pictureStrip,#imageActions,#paintCurrent,#use span,.pictureDivider),
+.imagePage :is(.split,#leftPanel,#rightPanel,#openLeftPanel,#openRightPanel),
+.imagePage .monitor:not(:has(#media video,#media audio)) :is(.transport,.volumeCtrl,.controls),
+.imagePage .monitor:not(:has(#media img)) #paintCurrent,
+.imagePage .monitor:has(#pictureStrip[hidden]) #imageShelf{display:none!important}
+body.imagePage:not(.superPage) main{
+ grid-template-columns:minmax(0,1fr) 4px var(--image-width,45%);
+ grid-template-rows:var(--image-height,32%) 4px minmax(0,1fr);
+ grid-template-areas:"prompt col result" "row col result" "settings col result";
+ gap:0;position:relative
+}
+.imagePage .middle{display:contents}
+.imagePage .compose{grid-area:prompt}
+.imagePage .monitor{grid-area:result}
+.imagePage :is(.bin,.inspector){grid-area:settings}
+body.imagePage:not(.focus):not(.imageLibrary) .inspector,body.imagePage.imageLibrary:not(.focus) .bin{display:flex}
+.imagePage:not(.imageLibrary) .bin,.imagePage.imageLibrary .inspector{display:none}
+.pictureDivider{position:relative;background:var(--base);cursor:row-resize;touch-action:none;z-index:4}
+.pictureDivider:before{content:"";position:absolute;inset:-3px 0}
+.pictureDivider:is(:hover,:focus-visible,:active){background:var(--accent)}
+#imageWidth{grid-area:col;cursor:col-resize}
+#imageWidth:before{inset:0 -3px}
+#imageHeight{grid-area:row}
+#imageShelf{flex:0 0 4px}
+.imagePage .monitor>.bar,.imagePage .compose>.bar,.imagePage .inspectorBar{height:var(--bh);background:var(--bar);padding:0 10px;border-bottom:1px solid var(--line)}
+.imagePage #mediaName{display:block;position:static;transform:none;max-width:none;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.imagePage .monitor>.bar .fill:first-of-type{display:none}
+.imagePage .monitor>.bar .fill{flex:0}
+.imagePage #mediaName{margin-right:auto}
+.imagePage #stage img{-webkit-user-drag:none;user-select:none}
+.imagePage .player{padding:0 10px;min-height:var(--bh);background:var(--bar);border-top:1px solid var(--line)}
+.imagePage .monitor:not(:has(#media video,#media audio)) #dims{display:block}
+.imagePage .actions{display:flex;align-items:center;gap:5px}
+.imagePage #use{display:flex;gap:5px}
+.imagePage .monitor:fullscreen #use{display:none}
+#imageActions{display:flex;align-items:center;gap:10px;border-top:1px solid var(--line);background:var(--bar);padding:7px 12px;min-height:46px}
+#imageActions .name-group{min-width:0;flex:1;padding:0;border:0}
+#imageActions .submit{padding:0;gap:6px;background:none;border:0}
+#imageActions .submit button{flex:none;height:32px}
+#imageActions #run{order:3;min-width:clamp(102px,10vw,170px);gap:10px}
+#imageActions #openOutput span{display:none}
+#imageActions #openOutput,#imageActions #cmd{background:none;border:0;width:32px}
+.imagePage .inspectorBar [role=tablist],.imagePage .assetPanel>.bar>strong{display:none}
+.imagePage .assetPanel>.bar,.imagePage .inspectorBar{padding-inline:10px;gap:3px;height:var(--bh);background:var(--bar)}
+.imagePage .inspectorBar #imageTabs{margin-right:auto}
+.imagePage #imageTabs{display:flex;flex:none;height:100%}
+.imagePage #imageTabs button{width:auto;min-width:0;padding-inline:10px!important;height:100%;white-space:nowrap}
+@container (max-width:410px){
+ .imagePage .assetPanel>.bar #total{display:none}
+ .imagePage .assetPanel>.bar>button{width:25px;padding-inline:2px}
+ .imagePage #imageTabs button{padding-inline:5px!important}
+}
+.imagePage .inspector .group{padding:0 16px 10px;border:0;gap:10px}
+.imagePage #genPanel{padding-block:12px 2px}
+.imagePage #advanced label{margin:0}
+.imagePage #pictureMask:not([hidden]){margin-bottom:10px;border-bottom:1px solid var(--line)}
+.imagePage #entry:has(#refs:not([hidden])){grid-template-columns:clamp(98px,16%,150px) minmax(0,1fr)}
+.imagePage #refs{padding:8px;display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+.imagePage #refs .ref{width:100%;aspect-ratio:1.55;max-width:none}
+.imagePage #refs .ref img{object-fit:contain}
+.imagePage .compose #prompt{padding:12px 14px 2px;line-height:1.55}
+.imagePage #entry{grid-template-rows:minmax(0,1fr)}
+.imagePage #refs{grid-row:1/-1;min-height:0}
+.imagePage #entry:has(#negativeToggle:not([hidden])){grid-template-rows:minmax(0,1fr) 28px}
+.imagePage #entry:has(#negativePrompt:not([hidden])){grid-template-rows:minmax(0,3fr) 28px minmax(0,2fr)}
+#negativeToggle{justify-content:flex-start;border-radius:0;padding:0 14px;border-top:1px solid var(--line);color:var(--sub);font-size:.93rem}
+#negativeToggle i,#negativeToggle svg{width:15px;height:15px}
+#negativeToggle[aria-expanded=true] i{transform:rotate(180deg)}
+#negativeHint{color:var(--dim);margin-left:auto;overflow:hidden;text-overflow:ellipsis}
+#negativePrompt{width:100%;height:100%;min-height:0;resize:none;border:0;border-radius:0;padding:4px 14px;line-height:1.5;background:var(--bank)}
+#negativePrompt:disabled{color:var(--dim);cursor:not-allowed}
+#imageActions .minor{padding:0;gap:6px;white-space:nowrap}
+#imageActions #saved{display:flex;align-items:center;max-width:7em;overflow:hidden}
+body.generalMode #imageActions .minor{flex:1;min-width:0}
+@container (max-width:640px){
+ #imageActions{padding-inline:6px;gap:4px}
+ #imageActions .minor,#imageActions .submit{gap:2px}
+ #imageActions #run{min-width:100px;gap:4px}
+ #imageActions #run kbd{display:none}
+ #imageActions #clear{padding-inline:4px}
+}
+@container (max-width:480px){
+ #imageActions #run{min-width:68px}
+ #imageActions #run i,#imageActions #run svg{display:none}
+ #imageActions #cmd,#imageActions #openOutput{width:26px}
+ #imageActions #batchControl input{width:2.3em}
+}
+.imagePage .monitor .bar #mediaName{padding-left:3px}
+.monitor.sampling #clearPicture,.segmentMode .monitor #clearPicture{display:none}
+#clearPicture,#srClearPreview{flex:none}
+.imagePage .monitor>.bar .fill{display:none}
+.imagePage #pictureStrip button{cursor:pointer}
+.imagePage .inspector #genPanel label:has(#pictureDenoise),.imagePage .inspector #genPanel #pictureStack label:has(input){grid-template-columns:5em minmax(0,1fr) auto}
+.imagePage .monitor #paintCurrent,.imagePage .monitor #use{color:var(--sub)}
+.imagePage .monitor #paintCurrent:hover,.imagePage .monitor #use:hover{color:var(--ink)}
+.imagePage .monitor #paintCurrent{margin-right:4px}
+.imagePage #pictureHistory span{pointer-events:none}
+.imagePage .monitor:fullscreen #pictureProgress{display:none}
+.imagePage .inspector .size-axis,.imagePage .inspector .size-presets{column-gap:10px}
+.imagePage #pictureStack{padding-top:0}.imagePage #pictureStack :is(input,select){min-width:0;width:100%}
+
+.imagePage .inspector .group label,.imagePage .size-axis,.imagePage .size-presets{min-height:32px}
+.imagePage .inspector .group select,.imagePage .inspector .group input[type=number]{height:32px}
+.imagePage #resolution{gap:10px}
+.imagePage #pictureOptions,.imagePage #advanced,.imagePage #loraGroup{padding-top:0}
+.imagePage .pictureColumn:first-child{border-right:1px solid var(--line)}
+.pictureColumn{display:contents}
+@container (min-width:680px){
+ .imagePage #genPanel:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(min-content,1fr)}
+ .imagePage .pictureColumn{display:block;min-width:0}
+}
+@container (max-width:510px){
+ .imagePage #use span,.imagePage #run kbd{display:none}
+ .imagePage .actions{gap:0}
+ .imagePage #imageModes button{padding-inline:6px}
+}
+#pictureHistory{display:flex;gap:7px;padding:0 4px;color:var(--sub);flex:none}
+.imagePage .monitor:not(:has(#media video,#media audio)) .leftsound{
+ position:absolute;left:50%;transform:translateX(-50%);margin:0
+}
+.imagePage .player #dims{margin:0}
+.imagePage .player #paintCurrent{gap:5px}
+.imagePage #paintCurrent svg{display:none}
+.imagePage .monitor:fullscreen .player{justify-content:flex-end}
+.imagePage .player:has(#pictureProgress:not([hidden])) :is(.leftsound,.controls,.actions>:not(#fullscreen)){display:none}
+.imagePage .monitor:has(#media video,#media audio) #pictureHistory{display:none}
+@container(max-width:640px){
+ .imagePage .player :is(#paintCurrent,#use) span{display:none}
+ .imagePage .player #paintCurrent svg{display:block}
+ .imagePage .player .actions{gap:0}
+}
+@container(max-width:405px){
+ .imagePage .player{padding-inline:4px}
+ .imagePage .player #pictureHistory span{display:none}
+ .imagePage .player :is(.actions button,.actions a){padding-inline:3px}
+ .imagePage .player #dims{font-size:11px}
+}
+#pictureHistory[aria-expanded=false] svg{transform:rotate(-90deg)}
+#pictureHistory[aria-expanded=true] svg{transform:rotate(90deg)}
+#pictureStrip{display:flex;gap:7px;padding:8px 12px;background:var(--panel);overflow:auto hidden;flex:0 0 var(--image-shelf,90px)}
+#pictureStrip:empty{display:none}
+.imagePage .monitor:has(#pictureStrip:empty) #imageShelf{display:none}
+#pictureStrip .pictureEntry{position:relative;flex:none;height:100%;aspect-ratio:1.24}
+#pictureStrip .pictureDelete{position:absolute;right:3px;top:3px;width:22px;height:22px;min-height:0;padding:0;background:#161617df;color:#eee}
+#pictureStrip .pictureDelete:hover{background:#493433;color:#ffb6ac}
+#pictureStrip .pictureDelete svg{width:14px;height:14px}
+#pictureStrip button[data-file]{width:100%;height:100%;padding:2px;background:#171718;border:1px solid transparent}
+#pictureStrip img{width:100%;height:100%;object-fit:contain;pointer-events:none}
+#pictureStrip button:hover{border-color:var(--sub)}
+#pictureStrip button.current{border-color:var(--accent);background:var(--sel)}
+body.imagePage.focus:not(.superPage) main{grid-template-columns:1fr;grid-template-rows:1fr;grid-template-areas:"result"}
+body.imagePage.expand:not(.superPage) main{grid-template-columns:1fr;grid-template-rows:1fr;grid-template-areas:"prompt"}
+.imagePage.focus :is(.compose,#imageWidth,#imageHeight,#imageShelf),.imagePage.expand :is(.inspector,.bin,#imageWidth,#imageHeight,#imageShelf){display:none!important}
+.monitorProgress{display:flex;align-items:center;justify-content:center;gap:1.5ch;min-width:0;flex:1;margin:0 12px;color:#dddcd8;font:.95rem Consolas,monospace;white-space:nowrap}
+.monitorProgress code{font:inherit;display:flex;min-width:0;overflow:hidden;color:#c5d1d1}
+.monitorProgress code b{font-weight:400;display:block;width:1ch;text-align:center}
+.monitorProgress code b:empty:before{content:"·";color:#68686a}
+.monitorProgress time{color:#aaa9a6}
+@container(max-width:560px){.monitorProgress{gap:1ch;font-size:12px;margin:0 4px}.monitorProgress code{font-size:10px}}
+#paintMask{border:1px solid var(--line);background:var(--field)}
+#maskEditor{width:min(94vw,1500px);max-height:96vh}
+#maskEditor .bar{gap:10px;min-height:48px;flex-wrap:wrap}
+#maskEditor [aria-pressed=true]{background:var(--sel);color:var(--ink)}
+#maskBoard{height:calc(90vh - 110px);display:grid;place-items:center;background:#121213;container-type:size}
+#maskBoard>div{position:relative}
+#maskBoard img{display:block;max-width:100cqw;max-height:100cqh;user-select:none}
+#maskBoard canvas{position:absolute;inset:0;width:100%;height:100%;opacity:.54;touch-action:none;cursor:crosshair}
+#maskSize{width:min(22vw,260px)}
+#maskEditor output{min-width:5em}
+
+#maskBoard>div{overflow:hidden}
+.maskCursor{position:absolute;pointer-events:none;aspect-ratio:1;border:1px solid white;border-radius:50%;box-shadow:0 0 0 1px #222;transform:translate(-50%,-50%)}
+
+#maskEditor .bar{height:auto;padding:7px 14px}
+#maskEditor .bar:last-child{border:0;border-top:1px solid var(--line);gap:8px}
+#maskEditor .bar:last-child button{height:32px;min-width:76px;padding-inline:15px}
+#maskEditor #maskApply{background:#b8c6cc;color:#171d20}
+#maskEditor #maskApply:hover{background:#cbd7de}
+#maskEditor #maskClear:hover{color:#ffa6a6}
+
+#freeMemory{gap:6px;align-items:center;color:var(--sub);font-size:.92rem;line-height:18px}
+#freeMemory:enabled:hover{color:var(--ink)}
+#freeMemory i,#freeMemory svg{width:18px;height:18px}
+@media(max-width:1260px){#freeMemory span{display:none}}
+.dock .bar footer{background:transparent;min-width:0;gap:12px;white-space:nowrap;flex:none;order:0;padding-inline:10px;border-inline:1px solid var(--line)}
+.dock .bar #latest{flex:0 1 auto}
+.dock .bar #online{max-width:19em;overflow:hidden;text-overflow:ellipsis}
+.dock .bar #logChoice{max-width:20vw}
+body:not(.imagePage) #pictureFilter,.monitor:fullscreen #pictureFilter{display:none!important}
+body.generalMode #imageActions{justify-content:flex-end}
+body.generalMode #imageActions .name-group{display:none!important}
+#pictureHistory{order:-2}#pictureFilter{order:-1;margin-right:auto}
+body.generalMode:not(.imagePage) .name-group{display:none!important}
+#pictureFilter.on,#historyFilter.on{color:var(--accent)}
+#exitProject{color:var(--accent)}
+#historyOptions{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+#historyOptions select{min-width:0;width:100%}
+@media(max-width:1550px){.dock footer #device,.dock footer svg{display:none}}
+@media(max-width:1260px){.dock footer #version,.dock footer #meter{display:none}.dock .bar footer{gap:7px}}
+@media(max-width:1000px){.dock .bar #latest,.dock footer #usage{display:none}}
+@media(max-width:780px){.dock .bar footer #memory,.dock .bar footer #online{display:none}.dock .bar footer{padding:0;border:0}}
+
+#srProgress{flex:none;min-height:var(--bh);background:var(--bar);margin:0}
+.player:has(#videoProgress:not([hidden])) :is(.leftsound,.controls,.actions>:not(#fullscreen)){display:none}
+.player #videoProgress{order:-1}
+#segmentsView footer:has(#videoProgress:not([hidden])) .fill{display:none}
+#segmentsView #videoProgress{flex:1 1 180px}
+.monitorProgress code{flex-shrink:1}
+.monitorProgress time{flex:none}
+.monitorProgress span{overflow:hidden;text-overflow:ellipsis}

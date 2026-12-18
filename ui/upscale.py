@@ -130,11 +130,14 @@ def params(mode,values,draft=False):
 
 def switches(mode,values):
     p=params(mode,values)
+    image=values.get('pro',{}).get('tool') in ('seed','relay')
+    if image:p.update(batch=1,overlap=0,interval=1)
     if mode in SEED_WEIGHTS:
         mods=(':quant=int8:color-fix={color}:batch={batch}:overlap={overlap}'
               ':tile={tile}:tile-overlap={tileOverlap}:noise={noise:g}').format(**p)
     else:mods=':detail={detail:g}:interval={interval}'.format(**p)
     args=['--vram-budget',p['budget'],'--crf',str(p['crf']),'--pix-fmt',p['pixFmt'],'--cuda-graph',p['graph']]
+    if image:args=['--vram-budget',p['budget'],'--cuda-graph',p['graph']]
     if p['ram']!='auto':args+=['--ram-budget',p['ram']]
     if p['seed']!=-1:mods+=':seed='+str(p['seed'])
     if mode in SEED_WEIGHTS:

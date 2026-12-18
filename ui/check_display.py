@@ -167,6 +167,7 @@ def check_monitor(browser,files):
             runtime.capture(io.BytesIO(b'\x1b_Gf=24,s=1,v=1;YWJj\x1b\\'),io.BytesIO(),job['id'])
         page.wait_for_function('()=>live.running?.preview===1 && live.running.previewEnabled')
         page.wait_for_selector('#sampleFrame')
+        assert page.is_disabled('#freeMemory')
         page.locator('.assetView').first.click()
         page.wait_for_selector('#mediaViewer video[controls]')
         assert page.locator('#sampleFrame').is_visible()
@@ -176,6 +177,10 @@ def check_monitor(browser,files):
         assert not s.desk.db['engine'].get('preview')
         check_run('加入队列')
         assert page.locator('#sampleFrame').evaluate('img=>img.naturalWidth')==1
+        title=page.title()
+        page.evaluate('''()=>{
+            Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>false})
+        }''')
         with s.lock:
             job['outputName']='Studio sample_'+job['id']+'.mp4'
             shutil.copyfile(s.IN/files[1],s.job_dir(job)/s.pro.label_file(job))
@@ -184,7 +189,29 @@ def check_monitor(browser,files):
             s.persist(job)
             s.desk.finished(job)
         page.wait_for_function("()=>showing===newestResult && !!newestResult && moving()?.readyState>=2")
+        assert page.title()=='（1）'+title
+        page.evaluate('()=>sync(true)')
+        assert page.title()=='（1）'+title
+        page.evaluate('''()=>{
+            const done={status:'done',end:live.clock}
+            const jobs=[{...done,id:'image'},{...done,id:'upscale'},
+                {...done,id:'old',end:1},{...done,id:'cancelled',status:'cancelled'},
+                {...done,id:'failed',status:'error'},{...done,id:'deleted',cleared:true}]
+            notifyFinished(jobs,live.clock)
+            notifyFinished(jobs,live.clock)
+        }''')
+        assert page.title()=='（3）'+title
+        page.evaluate('''()=>{
+            delete document.hasFocus
+            window.dispatchEvent(new Event('focus'))
+        }''')
+        assert page.title()==title
         check_run('生成')
+        page.evaluate("()=>openTab('queue')")
+        done=page.locator('.completedJobs .qitem').filter(has=page.locator('[data-inspect="'+job['id']+'"]'))
+        assert done.count()==1 and '已完成' in done.inner_text() and '01:21' in done.inner_text()
+        assert not done.locator('[data-cancel],[data-up],[data-down]').count()
+        assert page.inner_text('#qcount')=='0'
         assert duration.input_value()=='5.5'
         assert page.locator('#download').get_attribute('title')=='另存为'
         page.evaluate("""()=>{window.showSaveFilePicker=async ({suggestedName})=>{
@@ -203,6 +230,8 @@ def check_monitor(browser,files):
         page.reload()
         page.wait_for_function('()=>!!live && !!showing && showing===newestResult')
         assert page.evaluate('moving().volume===.37')
+        page.evaluate("()=>openTab('queue')")
+        assert done.count()==1 and '已完成' in done.inner_text()
         page.locator('.assetView').first.click()
         page.wait_for_function("()=>showing!==newestResult && moving()?.readyState>=2")
         assert page.locator('#mediaViewer').is_hidden()
@@ -305,9 +334,32 @@ def test():
                 found=p.evaluate(r"""()=>{let nodes=[...document.querySelectorAll('body *:not(script,style,pre)')]
                 return [...new Set(nodes.flatMap(el=>[el.title,el.placeholder,el.getAttribute('aria-label'),...[...el.childNodes].filter(n=>n.nodeType===3).map(n=>n.nodeValue)]).filter(s=>s&&(/[\u00b7\u2022]/.test(s)||(englishUI&&/[一-龥]/.test(s)&&!s.includes('.mp4')))))]}""")
                 assert set(found)<=set(['本地项目']),found[:20]
-            assert p.locator('#studioManage').get_attribute('title')==('Workspace tools' if lang.startswith('en') else '工作台工具')
+            assert p.locator('#studioManage').count()==0
+            assert p.locator('#freeMemory + footer #online').count()==1
+            assert p.locator('#freeMemory').is_enabled()
+            p.click('#freeMemory')
+            p.wait_for_function("()=>!releasingMemory && live.events[0]?.what==='释放显存'")
+            assert p.is_enabled('#freeMemory')
             p.click('#settings');inspect()
             assert p.locator('.studioNav button').count()==10
+            p.click('[data-page="服务"]')
+            en=lang.startswith('en')
+            assert p.inner_text('#online')==('No model loaded' if en else '模型未装载')
+            assert p.inner_text('#opFree')==('Unload model' if en else '卸载模型')
+            assert p.is_disabled('#opFree')
+            assert '常驻' not in p.inner_text('#opBody')
+            if p.locator('#op-resident').count():
+                assert p.locator('label[for=op-resident]').inner_text()==('After generation' if en else '生成后')
+                assert p.locator('#op-resident option[value=serve]').inner_text()==('Keep model loaded' if en else '保留模型')
+                assert p.locator('#op-resident option[value=render]').inner_text()==('Unload model' if en else '卸载模型')
+            assert p.evaluate('''()=>{const button=document.querySelector('#opFree')
+                syncModelState({resident:true})
+                const ok=!button.disabled && document.querySelector('#modelState').textContent===uiText('模型已装载')
+                syncModelState({resident:true,running:{}})
+                const blocked=button.disabled
+                syncModelState(live)
+                return ok && blocked
+            }''')
             assert p.locator('[data-weight]').count()==5
             p.locator('.studioNav button').nth(4).click()
             p.fill('#op-sr-seed-vae','vae/custom.safetensors')
@@ -357,10 +409,93 @@ def test():
             apply_settings()
             assert 'crf' not in s.desk.db['engine'] and 'cuda-graph' not in s.desk.db['engine']
             p.click('#close')
-            p.click('#studioManage')
-            assert p.locator('.studioNav button').count()==4
-            for btn in p.locator('.studioNav button').all():btn.click();inspect()
-            p.click('#close')
+            def run_colors():
+                return p.locator('#run').evaluate("e=>[getComputedStyle(e).backgroundColor,getComputedStyle(e).color]")
+            p.mouse.move(0,0)
+            video_colors=run_colors()
+            original=p.input_value('#prompt')
+            p.click('#imagePage')
+            p.wait_for_selector('#pictureModels')
+            assert run_colors()==video_colors
+            def tab_positions():
+                return [p.locator(sel).bounding_box() for sel in ['#backParams','#imageLibrary']]
+            positions=tab_positions()
+            p.click('#imageLibrary')
+            assert p.locator('#librarySidebar').is_visible() and tab_positions()==positions
+            p.click('#backParams')
+            assert p.locator('#genPanel').is_visible() and tab_positions()==positions
+            divider=p.locator('#imageWidth')
+            x=divider.bounding_box()['x']
+            for sel in ['.compose','#parameterSidebar']:
+                rect=p.locator(sel).bounding_box()
+                assert abs(rect['x']+rect['width']-x)<1
+            assert p.locator('.monitor').bounding_box()['x']>x
+            divider.press('ArrowRight')
+            assert divider.bounding_box()['x']>x
+            divider.press('Home')
+            assert p.locator('#fit').is_visible() and p.get_attribute('#fit','aria-pressed')=='false'
+            p.click('#fit')
+            assert p.evaluate("document.querySelector('#stage').classList.contains('inspecting')")
+            p.click('#fit')
+            assert not p.locator('#duration').is_visible()
+            assert not p.locator('#shotTab').is_visible()
+            p.select_option('#pictureFamily','ideogram')
+            p.click('[data-still=mask]')
+            p.wait_for_selector('#pictureMask')
+            if lang=='zh-CN':
+                p.evaluate("""async()=>{
+                  await flush()
+                  const c=document.createElement('canvas')
+                  c.width=480;c.height=320
+                  const blob=await new Promise(r=>c.toBlob(r))
+                  const a=await api('/upload/png',{},new File([blob],'fixture.png'))
+                  await sync(true)
+                  pictureField('canvas',a.file)
+                }""")
+                p.click('#paintMask')
+                p.wait_for_selector('#maskEditor[open]')
+                assert p.locator('#maskApply').bounding_box()['y']>p.locator('#maskUndo').bounding_box()['y']
+                board=p.locator('#maskBoard canvas')
+                board.click(position={'x':100,'y':100})
+                p.click('#maskErase')
+                board.click(position={'x':100,'y':100})
+                p.click('#maskUndo')
+                p.click('#maskApply')
+                p.wait_for_function("()=>!!document.querySelector('#pictureMatte').value")
+                p.wait_for_function("()=>!document.querySelector('#maskEditor').open")
+                assert p.evaluate("""async()=>{
+                  const pic=new Image()
+                  pic.src=url({file:d.pro.mask})
+                  await pic.decode()
+                  const c=document.createElement('canvas'),ctx=c.getContext('2d')
+                  ctx.drawImage(pic,0,0)
+                  return pic.width===480&&pic.height===320&&ctx.getImageData(100,100,1,1).data[0]===255&&ctx.getImageData(1,1,1,1).data[0]===0
+                }""")
+                p.click('#pictureHistory')
+                assert p.locator('#pictureStrip').is_hidden()
+                assert p.locator('#pictureHistory svg').evaluate('el=>new DOMMatrix(getComputedStyle(el).transform).b')==-1
+                p.click('#pictureHistory')
+            inspect()
+            p.click('[data-still=text]')
+            p.fill('#prompt','Light test')
+            p.click('#videoPage')
+            p.wait_for_selector('#duration')
+            assert p.input_value('#prompt')==original
+            p.click('#imagePage')
+            p.wait_for_selector('#pictureModels')
+            assert p.input_value('#prompt')=='Light test'
+            p.click('#srOpen')
+            p.wait_for_selector('#srPage')
+            assert p.locator('#pageSwitch [aria-pressed=true]').count()==1
+            p.click('#imagePage')
+            assert p.input_value('#prompt')=='Light test'
+            p.click('#videoPage')
+            p.wait_for_selector('#duration')
+            for route in [('#batchOptions',),('#recipes',),('#import','[data-import-act=manage]'),('#binProject','#projectFiles')]:
+                for selector in route:p.click(selector)
+                p.wait_for_selector('.actionPanel')
+                inspect()
+                p.click('#close')
             assert p.evaluate("""()=>['width','height'].every(k=>['Range','Value'].every(s=>document.getElementById(k+s).step==='32'))
                 && snapSize('1280 × 720')==='1280x736' && snapSize('1280x768')==='1280x768'
                 && cfg.sizes.every(x=>snapSize(x)===x)""")
@@ -475,9 +610,12 @@ def test():
             p.click('#srResult');p.wait_for_function('()=>srPlayer.readyState>=2')
             p.click('#srCompare')
             p.wait_for_function('()=>!wipePanel.hidden && wipeVideo.readyState>=2 && srActive===srSource && wipeFile===srOutput')
-            assert p.locator('.brand + .sep + #srOpen').count()==1
-            assert p.locator('#srOpen').inner_text()==('Back' if lang=='en-US' else '返回')
+            assert p.locator('#srOpen').is_visible()
+            assert p.locator('#pageSwitch [aria-pressed=true]').count()==1
             p.click('#srOpen')
+            assert p.locator('#srPage').is_visible()
+            p.click('#videoPage')
+            assert p.locator('#srPage').is_hidden()
             assert p.locator('#srOpen').inner_text()==('Upscale' if lang=='en-US' else '超分高清')
             assert p.evaluate("wipeVideo.paused && !wipeVideo.hasAttribute('src')")
             assert not errors,errors

@@ -65,6 +65,22 @@ def test():
             blob=json.dumps(header or {}).encode()
             path.write_bytes(len(blob).to_bytes(8,'little')+blob)
             return path
+        with patch.object(s,'VERSION','0.5.24'):
+            import runtime
+            ck=weight('diffusion_models/ideogram_4.6_int8_convrot.safetensors')
+            p=dict(mode='text',refs=[],prompt='Still',engine={'resident':'serve','metadata':'embed'},steps=12,seed=4,
+                   size='1536x864',cfg=1,sampler='euler',pro=dict(tool='ideogram',checkpoint=ck.name))
+            assert runtime.use_service({'params':p},s)
+            args=s.build(p,'test',{})
+            _,launch,body=runtime.serve_plan(s,{'params':p},args)
+            assert str(ck) in launch and body['output_format']=='png' and 'frames' not in body
+            q=dict(p,mode='ref',seed=5,refs=[],pro=dict(p['pro'],canvas='x',mask='y',invert='on',feather='8'))
+            with patch.object(s.pro,'media',side_effect=lambda server,file,typ:file+'.png'):
+                _,edit_launch,edit=runtime.serve_plan(s,{'params':q},s.build(q,'edit',{}))
+            assert launch==edit_launch and edit['canvas']=='x.png' and edit['mask']=='y.png'
+            assert edit['mask_invert'] and edit['mask_feather']==8 and edit['seed']==5
+            assert not runtime.use_service({'params':dict(p,engine={'resident':'render'})},s)
+            ck.unlink()
         for k in ('awq','a32','v8','refnv'):
             f=catalog.lib[k]
             weight(catalog.ROOTS[f['kind']]+'/'+f['name'])
@@ -124,6 +140,16 @@ def test():
         assert 'text=int8' in build()
         a=build(resident='serve')
         assert a[a.index('--preview')+1]=='off'
+        # A dedicated image checkpoint must not depend on an installed video checkpoint.
+        only_image={k:v for k,v in files.items() if v['kind']!='dit'}
+        p=dict(draft,dit='',lora='',pro={'tool':'image','checkpoint':files['imagenv']['name']})
+        a=s.build(p,'image',only_image)
+        assert a.count('--checkpoint')==1 and a[a.index('--checkpoint')+1]==files['imagenv']['path']
+        draft.update(pro={'tool':'still'})
+        for image_setting,expected in [('on','linear'),('off','off')]:
+            a=build(resident='serve',**{'preview-image':image_setting})
+            assert a[a.index('--preview')+1]==expected and a[a.index('--frames')+1]=='1'
+        draft.update(pro={})
         a_explicit=build(resident='serve',preview='linear')
         assert a_explicit[a_explicit.index('--preview')+1]=='linear'
         # Tela 0.5.23: --spectral, step-cache/spark version-at-least check, latent_upscale_models, and serve per-request LoRA.
@@ -190,6 +216,38 @@ def test():
                 job_sub=dict(params=dict(job_a['params'],lora=sub_lora))
                 _,launch_sub,body_sub=runtime.serve_plan(s,job_sub,s.build(job_sub['params'],'c',files23))
                 assert any('sub_h3_ref2v_lora.safetensors' in a for a in launch_sub) and body_sub['spectral']=='on'
+        # H3 single-frame and video requests should share a service with
+        # identical model settings, including a nested second Fold adapter.
+        with patch.object(s,'CAPS',v0523),patch.object(s,'VERSION','0.5.24'),patch.object(s,'IN',Path(root)):
+            weight('diffusion_models/'+catalog.lib['sing']['name'])
+            shared_files=s.scan()
+            def h3_plan(still,adapter=None,strength=1):
+                x={'tool':'still'} if still else {}
+                if adapter:x['extraLoras']=[{'id':adapter,'strength':strength,'load':'fold'}]
+                params=dict(job_a['params'],mode='text' if still else 'ref',refs=[] if still else job_a['params']['refs'],
+                            dit='sing',lora=top_lora if adapter else '',loraMode='fold',pro=x,
+                            sampler='euler' if still else 'lcm',steps=25 if still else 6,cfg=3 if still else 1,
+                            spark=not still,shift='12/3' if still else '6/3',spectral=False,
+                            engine={'resident':'serve','preview':'off','preview-image':'off'})
+                job={'params':params}
+                assert runtime.use_service(job,s)
+                argv=s.build(params,'shared',shared_files)
+                assert argv[argv.index('--preview')+1]=='off'
+                return runtime.serve_plan(s,job,argv)[1:]
+            empty,image=h3_plan(True)
+            video_launch,video=h3_plan(False)
+            assert empty==video_launch and 'frames' not in image and video['frames']>1
+            assert image['output_format']=='png' and 'output_format' not in video
+            both,image=h3_plan(True,sub_lora)
+            again,video=h3_plan(False,sub_lora)
+            assert both==again and empty!=both and both!=h3_plan(False,sub_lora,0.5)[0]
+            assert [both[i+1] for i,k in enumerate(both) if k=='--lora']==[
+                shared_files[k]['path']+':1:fold' for k in (top_lora,sub_lora)]
+            assert not any(x.startswith('lora=') for x in video['options'])
+            assert (image['cfg'],image['steps'],image['sampler'])==(3,25,'euler')
+            assert (video['cfg'],video['steps'],video['sampler'])==(1,6,'lcm')
+            assert 'shift=6/3' in video['options'] and 'shift=12/3' in image['options']
+            assert not compat.resident_pro(s,{'extraLoras':[{'load':'ref'}]})
         weight('latent_upscale_models/TaoMate-RefVSR/upsampler.safetensors')
         v24=compat.parse_help('usage: tela render --frames --spectral --step-cache --video-codec --video-preset --latent-upscaler --spark')
         engine24={'step-cache':'liteca','video-codec':'h264_nvenc','video-preset':'p4'}

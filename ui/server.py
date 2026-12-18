@@ -1,6 +1,6 @@
 """Single-user local Tela UI, Python 3.10+, no pip dependencies."""
 import struct, ctypes, upscale, production as pro, runtime, compat, updates
-import hashlib, json, math, mimetypes, os, re, secrets, shutil, socket, subprocess
+import json, mimetypes, os, re, secrets, shutil, socket, subprocess
 import sys, tempfile, threading, time, traceback, urllib.parse, webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -71,7 +71,7 @@ def job_dir(j):
 
 def clip_path(name):
     check(isinstance(name,str) and re.fullmatch(r'H3_[0-9a-f_]+\.(?:mp4|png|wav|safetensors)',name),'输出编号无效')
-    key=name[:-4]
+    key=Path(name).stem
     with lock:
         meta=JOBS/(key+'.json')
         if not meta.is_file():return job_dir(dict(outputName=name))/name
@@ -128,8 +128,17 @@ def upscale_files(mode,opts):
 
 def upscale_params(file,name,draft):
     mode=option(draft['upscaleModel'],UPSCALERS,'超清模型')
+    if Path(file).suffix in kinds['image']:draft=dict(draft,upscaleBatch=1,upscaleOverlap=0,upscaleInterval=1)
     settings=upscale.params(mode,draft,draft=True)
     scale=settings['scale']
+    if Path(file).suffix in kinds['image']:
+        from PIL import Image
+        with Image.open(media(file,'image')) as im:
+            width,height=im.size
+            im.verify()
+        def edge(n):return max(1,int(n*scale+.5))
+        return dict(mode=mode,source=file,**settings,label=UPSCALERS[mode]+f' ×{scale:g} '+name[:64],
+                    pro={'tool':'relay' if mode=='relayvsr' else 'seed'},size=f'{edge(width)}x{edge(height)}',frames=1)
     source=media(file,'video')
     check(source.lower().endswith('.mp4'),'请选择 MP4 视频')
     check(shutil.which('ffmpeg'),'找不到 ffmpeg，无法保留原声音轨')
@@ -153,17 +162,18 @@ def upscale_params(file,name,draft):
 def build(p,job,files,destination=None):
     dst=(destination or OUT)/pro.target(p,job)
     tool=p.get('pro',{}).get('tool')
-    if tool in ('relay','seed','refmod'):
+    if tool in ('relay','seed','refmod') and p.get('mode') not in UPSCALERS:
         return pro.decorate(sys.modules[__name__],p,job,files,[],dst)
     if p.get('mode') in UPSCALERS:
         seed=p['mode'] in upscale.SEED_WEIGHTS
         model,decoder=upscale_files(p['mode'],p.get('engine',{}))
         check(upscale.usable(model) and upscale.usable(decoder),'缺少 '+UPSCALERS[p['mode']]+' 模型或 VAE')
-        src=media(p['source'],'video')
-        check(src.lower().endswith('.mp4'),'请选择 MP4 视频')
+        image=pro.extension(p)=='.png'
+        src=media(p['source'],'image' if image else 'video')
+        if not image:check(src.lower().endswith('.mp4'),'请选择 MP4 视频')
         # Keep Windows drive colons out of Tela's colon-separated modifier list.
         mods,args=upscale.switches(p['mode'],p)
-        pro.video_encoding(sys.modules[__name__],args,pro.validate(p.get('engine',{}),True))
+        if not image:pro.video_encoding(sys.modules[__name__],args,pro.validate(p.get('engine',{}),True))
         scale=p.get('scale',2) if seed else 2
         spec=model.relative_to(MODELS).as_posix()+f':x{scale:g}:vae='+decoder.relative_to(MODELS).as_posix()
         return [str(EXE),'render','-i',src,'--upscaler',spec+mods,*args,'--offline','-o',str(dst)]
@@ -172,15 +182,29 @@ def build(p,job,files,destination=None):
         check(obj and obj['installed'] and obj['kind']==kind,'请检查已选文件 '+field)
         return obj
     mode=option(p.get('mode'),['text','frames','ref','dub','extend'],'生成模式')
-    dit=pick('dit','dit')
+    if tool=='ideogram':
+        check(mode in ('ref','text'),'请选择图片生成模式')
+        check(isinstance(p.get('prompt'),str) and 0<len(p['prompt'].strip())<=32000,'请输入提示词')
+        resolution(p['size'])
+        number(p['seed'],-1,4294967295,'种子',True)
+        number(p['steps'],1,100,'步数',True)
+        number(p['cfg'],0,20,'CFG')
+        option(p['sampler'],SAMPLERS,'采样器')
+        check(len(p.get('refs',[]))<=12,'最多 12 个参考素材')
+        return pro.decorate(sys.modules[__name__],p,job,files,[],dst)
+    # Dedicated checkpoints are selected and validated in production.decorate.
+    dedicated=tool in ('image','remake')
+    dit={} if dedicated else pick('dit','dit')
+    if dedicated:check(not p.get('lora') and not p['pro'].get('extraLoras'),'请关闭视频 LoRA，再使用专用底模')
     te=pick('text','text')
     vae=pick('video','video')['path']
     av=pick('audio','audio')['path']
-    family='ref' if mode in ('ref','dub') else 'fl'
-    check(dit['mode'] in ('',family) or tool in ('image','ideogram','still'),'主模型与生成模式不匹配')
+    family=compat.h3_family(mode,tool,dit)
+    check(dedicated or dit['mode'] in ('',family),'主模型与生成模式不匹配')
     check(isinstance(p.get('prompt'),str) and 0<len(p['prompt'].strip())<=32000,'请输入提示词')
     steps=number(p['steps'],1,100,'步数',True)
-    args=[str(EXE),'render','--checkpoint',dit['path'],'--text-encoder',te['path'],
+    checkpoint=[] if dedicated else ['--checkpoint',dit['path']]
+    args=[str(EXE),'render',*checkpoint,'--text-encoder',te['path'],
           '--video-vae',vae,'--video-vae-decode',vae,'--audio-vae',av,
           '--size',resolution(p['size']),'--frames',number(p['frames'],2,651,'帧数',True),
           '--seed',number(p['seed'],-1,4294967295,'种子',True),'--steps',steps,
@@ -201,6 +225,7 @@ def build(p,job,files,destination=None):
     else: args+=['--lora','none']
     if mode=='frames':
         check(p.get('first') or p.get('last'),'请选择首帧或尾帧')
+        check(p['frames']>=5,'首尾帧至少需要 5 帧')
         for k in ['first','last']:
             if p.get(k): args+=['--'+k+'-frame',media(p[k],'image')]
     if mode=='ref':
@@ -278,7 +303,7 @@ def run(j,args):
             else:
                 if preview:runtime.capture(process.stdout,log,key)
                 rc=process.wait()
-            if rc==0 and not j.get('cancel') and j.get('params',{}).get('mode') in UPSCALERS:
+            if rc==0 and not j.get('cancel') and j.get('params',{}).get('mode') in UPSCALERS and dst.suffix.lower()=='.mp4':
                 relay_audio(media(j['params']['source'],'video'),dst,log,j['params'].get('audio','copy'))
             j['status']='done' if rc==0 and dst.exists() and dst.stat().st_size else 'error'
     except Exception as ex:
@@ -336,10 +361,14 @@ def state():
         models[mode]=dict(name=title,family=upscale.family(mode),installed=installed)
     # Preserve details for historical probes without exposing unsupported weights.
     models['seedvr2-7b-tiny']=dict(name='SeedVR2 7B INT8 TinyVAE 测试',family=upscale.SEED,installed=False)
-    return dict(studio=pro.settings(sys.modules[__name__]),upscalers=models,upscalePaths=found,upscaleFields=upscale.FIELDS,ramGiB=ram,files=files,installedDefaults=installed_defaults(files,is_blackwell(GPU,GPU_CC)),defaultRef=reference_plan(files),plans=PLANS,sizes=SIZES,sizeStep=SIZE_STEP,samplers=SAMPLERS,version=VERSION,gpu=GPU,
+    return dict(studio=pro.settings(sys.modules[__name__]),h3Modes=compat.H3_MODES,upscalers=models,upscalePaths=found,upscaleFields=upscale.FIELDS,ramGiB=ram,files=files,installedDefaults=installed_defaults(files,is_blackwell(GPU,GPU_CC)),defaultRef=reference_plan(files),plans=PLANS,sizes=SIZES,sizeStep=SIZE_STEP,samplers=SAMPLERS,version=VERSION,gpu=GPU,
                 folders={k:str(MODELS/v) for k,v in ROOTS.items()},outputs=str(output_dir()),defaultOutputs=str(OUT))
 def open_folder(key,pid=None):
     if key=='outputs':folder=desk.outputs_dir() if desk else output_dir()
+    elif key=='packages':
+        folder=output_dir()/'Tela Projects'
+        check(folder.resolve()==folder,'项目包目录无效')
+        folder.mkdir(exist_ok=True)
     elif key=='project':
         with lock:
             if pid is not None:
@@ -417,6 +446,8 @@ class Handler(BaseHTTPRequestHandler):
                 frame=runtime.frame
                 if frame:
                     query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                    if query.get('job',[frame[0]])[0]!=frame[0]:
+                        return self.send(b'','image/jpeg',204)
                     requested=query.get('frame',[''])[0]
                     if requested.isdigit() and len(requested)<=9:
                         for packet in runtime.recent_frames.copy():
@@ -501,7 +532,7 @@ class Handler(BaseHTTPRequestHandler):
                 if path in ['/api/upscale-check','/api/upscale']:
                     return self.send(desk.submit(p,who,path=='/api/upscale-check',upscale=True))
                 if path in ['/api/render','/api/check']:return self.send(desk.submit(p,who,path=='/api/check'))
-                if path in ['/api/clear-history','/api/library','/api/bins','/api/edit','/api/project','/api/pause','/api/manual','/api/note','/api/cancel']:
+                if path in ['/api/copy-result','/api/clear-history','/api/library','/api/bins','/api/edit','/api/project','/api/pause','/api/manual','/api/note','/api/cancel']:
                     return self.send(desk.action(path[5:],p,who))
             if path=='/api/folder':return self.send(open_folder(p['id'],p.get('pid')))
             if path in ['/api/render','/api/check']:return self.send(execute(p,path=='/api/check'))
@@ -551,7 +582,7 @@ if __name__=='__main__':
         print('Tela Workspace   '+URL+'   已在运行')
         sys.exit(0)
     from workspace import Desk
-    desk=Desk(sys.modules[__name__])
+    desk=Desk(sys.modules[__name__],start_general=True)
     print('Tela Workspace   '+URL+'   Ctrl+C 退出',flush=True)
     if '--quiet' not in sys.argv:threading.Timer(.5,webbrowser.open,args=[URL]).start()
     try:server.serve_forever()

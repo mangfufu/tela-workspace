@@ -82,7 +82,7 @@ def main():
         # Apply explicit draft changes in observable, revision-checked groups. Never render here.
         changes=json.loads(v)
         if not isinstance(changes,dict) or not changes.keys()<=proj['draft'].keys():raise SystemExit('只接受草稿字段')
-        groups=[('label','mode'),('refs','first','last','source','view',*[k for k in proj['draft'] if k.startswith('upscale')]),('dit','lora','loraMode','strength','text','video','audio'),('size','frames','anchor','sound','keepAudio','forceAudio'),('sampler','cfg','shift','steps','schedule','spark','spectral','vram','seed'),('prompt',)]
+        groups=[('label','mode','pro'),('refs','first','last','source','view',*[k for k in proj['draft'] if k.startswith('upscale')]),('dit','lora','loraMode','strength','text','video','audio'),('size','frames','anchor','sound','keepAudio','forceAudio'),('sampler','cfg','shift','steps','schedule','spark','spectral','vram','seed'),('prompt',)]
         result=[]
         for group in groups:
             part={k:changes[k] for k in group if k in changes and changes[k]!=proj['draft'][k]}

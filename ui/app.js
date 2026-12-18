@@ -30,7 +30,7 @@ layers:'M2 7l10-5 10 5-10 5Z M2 12l10 5 10-5 M2 17l10 5 10-5',import:'M12 16V3m-
 list:'M4 6h1m4 0h12M4 12h1m4 0h12M4 18h1m4 0h12',sort:'M3 6h12M3 11h8M3 16h5m10-9v13m-4-4 4 4 4-4',monitor:'M2 4h20v13H2ZM12 17v4m-5 0h10',grid:'M3 3h18v18H3ZM9 3v18m6 0V3M3 9h18m0 6H3',expand:'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',back:'M5 5v14m13-14L8 12l10 7Z',next:'M19 5v14M6 5l10 7-10 7Z',play:'M6 4v16l14-8Z',pause:'M6 4h3v16H6zm9 0h3v16h-3Z',loop:'M4 11V6h15l-3-3m3 3-3 3m4 4v5H5l3 3m-3-3 3-3',
 audio:'M3 9h4l5-5v16l-5-5H3Zm13-1q4 4 0 8m3-11q7 7 0 14',silent:'M3 9h4l5-5v16l-5-5H3Zm13-1 6 8m0-8-6 8',plus:'M5 12h14M12 5v14',download:'M12 3v12m-5-5 5 5 5-5M3 16v5h18v-5',
 trash:'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',sliders:'M3 6h7m4 0h7M3 12h12m4 0h2M3 18h3m4 0h11M10 4h4v4h-4ZM15 10h4v4h-4ZM6 16h4v4H6Z',reset:'M4 11a8 8 0 1 1 2 7M4 4v7h7',dice:'M4 4h16v16H4Zm4 4h.5M12 12h.5M16 16h.5M8 16h.5M16 8h.5',
-terminal:'M4 5l7 7-7 7m9-1h8',run:'M4 5l10 7-10 7Zm14 1v12',activity:'M2 12h5l3-8 4 16 3-8h5',stack:'M3 5h18v6H3ZM3 15h18m-18 4h18',x:'M5 5l14 14M5 19 19 5',
+memory:'M2 6h20v11H2zM6 10v3m4-3v3m4-3v3m4-3v3M4 20h6m4 0h6',terminal:'M4 5l7 7-7 7m9-1h8',run:'M4 5l10 7-10 7Zm14 1v12',activity:'M2 12h5l3-8 4 16 3-8h5',stack:'M3 5h18v6H3ZM3 15h18m-18 4h18',x:'M5 5l14 14M5 19 19 5',
 image:'M3 4h18v16H3ZM3 17l5-5 5 5 3-3 5 5M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0',video:'M3 5h13v14H3Zm13 5 5-3v10l-5-3',sync:'M3 10a9 9 0 0 1 16-4l2 3m0-6v6h-6m6 5a9 9 0 0 1-16 4l-2-3m0 6v-6h6',hand:'M8 12V5a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-12 5l-5-7q-1-3 2-2l3 3'}
 const icon=id=>'<i><svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="'+icons[id]+'"/></svg></i>'
 $$('[data-i]').forEach(el=>el.outerHTML=icon(el.dataset.i))
@@ -38,7 +38,7 @@ $$('[title]').forEach(b=>b.setAttribute('aria-label',b.title))
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const modenames={ref:'全能参考',text:'文生视频',frames:'首尾帧',extend:'视频续写',dub:'视频配音'},kinds={all:'全部',image:'图片',video:'视频',audio:'音频'}
 const stat={running:'渲染中',queued:'等待',cancelled:'已取消',error:'失败',done:'已完成',missing:'文件缺失',interrupted:'已中断'}
-let cfg,live,d={},jobs=[],pool=[],mediaIndex=new Map(),showing='',filter='all',sortNew=localStorage.twSortNew!=='0',tab='queue',tick=0,clock=0,pending={},writing=false,delay,notification,conflict=false,uploadSlot='',lastFinish='',listMode=localStorage.twList!=='0',targetSeq=0
+let cfg,live,d={},jobs=[],pool=[],mediaIndex=new Map(),showing='',filter='all',sortNew=localStorage.twSortNew!=='0',tab='queue',tick=0,pending={},writing=false,delay,notification,conflict=false,uploadSlot='',lastFinish='',listMode=localStorage.twList!=='0',targetSeq=0
 let following=localStorage.twFollow!=='0', lastEvent=0, jobStamp='', mediaStamp='', logKey='', logText=''
 const api=async(path,p,file)=>{
  const r=await fetch(path,{method:p?'POST':'GET',headers:{'X-Local-UI':key,...(file?{'X-Project':live.pid,'X-Name':encodeURIComponent(file.name),'X-Folder':encodeURIComponent(p.folder||''),'X-Reference-Only':p.referenceOnly?'1':'0'}:{'Content-Type':'application/json'})},body:file||(p?JSON.stringify(p):undefined)})
@@ -58,6 +58,27 @@ function stamp(t){let f=Math.floor((t||0)*24);return [Math.floor(f/86400),Math.f
 function elapsed(t){let n=Math.max(0,Math.floor(t));return pad(Math.floor(n/60))+':'+pad(n%60)}
 function range(e){e.style.setProperty('--pc',(e.value-e.min)/(e.max-e.min)*100+'%')}
 function set(p,redraw=false){
+ // Until an older server restarts, keep inactive text out of its strict CFG validator.
+ if(cfg?.studio?.imageNegativeSupported===undefined&&isImagePage()&&('cfg' in p||p.pro)){
+  const key='twNegative-'+live.pid,pro=p.pro||d.pro
+  if(pro.tool==='ideogram'||(p.cfg??d.cfg)<=1){
+   if(pro.negative){
+    sessionStorage.setItem(key,pro.negative)
+    p.pro={...pro};delete p.pro.negative
+   }
+  }else if(!pro.negative&&sessionStorage.getItem(key)){
+   p.pro={...pro,negative:sessionStorage.getItem(key)}
+   sessionStorage.removeItem(key)
+  }
+ }
+ // Model switches, presets and history restores can also carry a LoRA stack.
+ if((p.dit||p.lora||p.pro?.extraLoras)&&!canFold(p.dit||d.dit)){
+  if((p.loraMode??d.loraMode)==='fold')p.loraMode='branch'
+  const pro=p.pro??d.pro
+  if(pro?.extraLoras?.some(r=>r.load==='fold')){
+   p.pro={...pro,extraLoras:pro.extraLoras.map(r=>r.load==='fold'?{...r,load:'branch'}:r)}
+  }
+ }
  Object.assign(d,p);Object.assign(pending,p);clearTimeout(delay)
  $('#saved').textContent='正在保存…';if(redraw)paint()
  delay=setTimeout(safe(flush),260)
@@ -94,6 +115,28 @@ async function act(path,values={}){
  await apply(a,true)
  return a
 }
+// Count each new result once, even when a background poll spans several jobs.
+const notifyFinished=(()=>{
+ const title=document.title,seen=new Set()
+ let since=null,unread=0
+ const focused=()=>!document.hidden&&document.hasFocus()
+ function acknowledge(){
+  if(unread&&focused()){unread=0;document.title=title}
+ }
+ window.addEventListener('focus',acknowledge)
+ document.addEventListener('visibilitychange',acknowledge)
+ return (tasks,now)=>{
+  const initial=since===null
+  if(initial)since=now
+  const before=unread
+  for(const job of tasks){
+   if(job.status!=='done'||!(job.end>=since)||seen.has(job.id))continue
+   seen.add(job.id)
+   if(!initial&&!job.cleared&&!focused())unread++
+  }
+  if(unread!==before)document.title=(englishUI?'('+unread+') ':'（'+unread+'）')+title
+ }
+})()
 async function apply(a,force){
  const changed=force||!live||live.pid!==a.pid||live.project.rev!==a.project.rev
  const switched=!live||live.pid!==a.pid
@@ -106,11 +149,12 @@ async function apply(a,force){
  if(update&&done)cfg=await api('/api/state')
  if(writing||Object.keys(pending).length||conflict||a.seq<(live?.seq||0))return
  if(a.seq<targetSeq&&!force)return
+ if(incomingJobs!==jobs)notifyFinished(incomingJobs,a.clock)
  jobs=incomingJobs;jobStamp=stamp;mediaStamp=mStamp
  const incoming=live?a.events.filter(e=>e.at>lastEvent&&isAgent(e.who)):[]
  lastEvent=Math.max(lastEvent,a.events[0]?.at||0)
  targetSeq=a.seq
- live=a;clock=Date.now()
+ live=a
  let completed=false
  if(changed)d={...a.project.draft}
  if(update){
@@ -122,6 +166,7 @@ async function apply(a,force){
   const removedCount=removedMedia().length
   $('#removed').disabled=!removedCount
   $('#removed .count').textContent=removedCount
+  $('#removed').title=uiText('回收站')+' ('+removedCount+')'
   if(dlg.open&&$('#removedList')&&$('#removedList').dataset.pid!==a.pid)closeDlg()
   completed=syncResult(switched,viewChanged)
   if(changed||(showing&&!item(showing))||(hidden.has(showing)&&!d.view)){$('#saved').innerHTML=icon('check');$('#saved').title='草稿已同步';paint()}
@@ -136,7 +181,7 @@ async function apply(a,force){
  window.syncPair?.()
  syncBar()
  if(!srPage.hidden&&live.pid===srProject&&changed&&srSource!==d.upscaleSource)openSuper(d.upscaleSource)
- else updateSuperPage(completed?newestResult:'')
+ else updateSuperPage()
  if(incoming.length&&following)followActions(incoming)
 }
 async function sync(force=false){
@@ -149,8 +194,34 @@ async function watch(){
  catch(e){$('#online').className='off';$('#online').textContent=e.message.includes('重启')?'服务已重启，请刷新':'连接中断'}
  finally{setTimeout(watch,document.hidden?1500:450)}
 }
+let releasingMemory=false
+async function releaseMemory(){
+ if(releasingMemory||live.running)return
+ releasingMemory=true
+ syncBar()
+ try{
+  const result=await studioAction('release')
+  say(uiText(result.memoryCleared?'工作台资源已释放':result.resident?'模型已装载':'模型未装载'))
+ }finally{
+  releasingMemory=false
+  syncBar()
+ }
+}
+bind('freeMemory',releaseMemory)
+function syncModelState(a){
+ const button=$('#opFree'),quick=$('#freeMemory')
+ const text=releasingMemory?'正在释放显存':a.running?'任务运行中':a.resident?'模型已装载':'模型未装载'
+ quick.disabled=!!(releasingMemory||a.running)
+ quick.title=uiText(a.running?'生成结束后可释放显存':'释放显存')
+ if(button){
+  button.disabled=quick.disabled||!a.resident
+  $('#modelState').textContent=uiText(text)
+ }
+ return text
+}
 function syncBar(){
  drawSampling(live.running)
+ monitorProgress(live.running)
  const a=live,r=a.running,g=a.gpu
  const run=$('#run'),label=uiText(r?'加入队列':'生成')
  if(run.title!==label){
@@ -158,8 +229,14 @@ function syncBar(){
   run.querySelector('span').textContent=label
  }
  $('#online').className=''
- $('#online').textContent=r?r.stage+'  '+elapsed(a.clock-r.start):a.paused?'队列已暂停':a.resident?'模型常驻':'服务在线'
- $('#binProject span').textContent=a.project.name
+ const modelState=syncModelState(a)
+ $('#online').textContent=r?r.stage+'  '+elapsed(a.clock-r.start):a.paused?'队列已暂停':uiText(modelState)
+ if(!r&&isImagePage()&&cfg.studio.imagePreviewSupported===undefined){
+  $('#online').className='off'
+  $('#online').textContent=uiText('后台版本较旧，请重启工作台并刷新')
+ }
+ document.body.classList.toggle('generalMode',a.pid==='general')
+ $('#binProject span').textContent=a.pid==='general'?uiText('项目'):a.project.name
  $('#binProject').classList.toggle('projectWarning',!!a.projectWarning)
  $('#binProject').title=a.projectWarning||uiText('切换项目')
  const agent=a.events.find(e=>isAgent(e.who))
@@ -283,12 +360,43 @@ function drawFeed(){
    return
  }
  delete feed.dataset.log;feed.lastRead=null
- const running=r?[r,...a.queue]:a.queue
+ if(tab==='queue'){
+   drawQueue(feed,a,r?[r,...a.queue]:a.queue)
+   return
+ }
  const row=(time,who,what,detail,job)=>'<div class="event'+(isAgent(who)?' agent':'')+'"><time>'+esc(time)+'</time><span class="who">'+esc(who)+'</span><span class="what">'+esc(what)+'</span><span class="change">'+esc(detail)+'</span>'+(job?'<button data-inspect="'+esc(job)+'" title="查看任务参数">'+icon('sliders')+'</button>':'')+'</div>'
  const banner=r&&tab==='events'?row(elapsed(a.clock-r.start),r.who,r.stage,r.label,r.id):''
- const html=tab==='events'?banner+a.events.map(e=>row(new Date(e.at*1000).toTimeString().slice(0,8),e.who,e.what,e.detail,e.job)).join('') :
- running.map((j,i)=>'<div class="qitem"><span class="mono">'+pad(i+1)+'</span><span>'+esc(j.who)+'</span><span>'+esc(a.projects[j.pid])+'</span><span class="cut">'+esc(j.label)+'</span><span>'+esc(j.stage||'等待')+'</span><time>'+(j.start?elapsed(a.clock-j.start):'')+'</time>'+(!j.start&&j.pid===a.pid?'<button data-up="'+j.id+'" title="上移">↑</button><button data-down="'+j.id+'" title="下移">↓</button>':'')+'<button data-inspect="'+esc(j.id)+'" title="查看任务参数">'+icon('sliders')+'</button><button class="danger" data-cancel="'+j.id+'">取消</button></div>').join('')||'<div class="emptymsg">队列为空</div>'
+ const html=banner+a.events.map(e=>row(new Date(e.at*1000).toTimeString().slice(0,8),e.who,e.what,e.detail,e.job)).join('')
  if(feed.rendered!==html||feed.querySelector('pre')){feed.rendered=html;feed.innerHTML=html}
+}
+// A server still running the previous version has only the startup event.
+let legacySessionStart
+function drawQueue(feed,a,active){
+ if(!feed.querySelector('.activeJobs')){
+  feed.rendered=null
+  feed.innerHTML='<div class="activeJobs"></div><div class="completedJobs"></div><div class="emptymsg">队列为空</div>'
+ }
+ const [current,completed,empty]=feed.children
+ function taskRow(j,i,done){
+  const id=esc(j.id),pid=j.pid||'local'
+  const order=!done&&!j.start&&pid===a.pid?'<button data-up="'+id+'" title="上移">↑</button><button data-down="'+id+'" title="下移">↓</button>':''
+  const cancel=done?'':'<button class="danger" data-cancel="'+id+'">取消</button>'
+  const duration=done?renderTime(j):j.start?elapsed(a.clock-j.start):''
+  return '<div class="qitem"><span class="mono">'+(done?icon('check'):pad(i+1))+'</span><span>'+esc(j.who||'')+'</span><span>'+esc(a.projects[pid]||'')+'</span><span class="cut">'+esc(j.label||j.outputName||j.id)+'</span><span>'+esc(done?uiText(stat.done):j.stage||'等待')+'</span><time>'+duration+'</time>'+order+'<button data-inspect="'+id+'" title="查看任务参数">'+icon('sliders')+'</button>'+cancel+'</div>'
+ }
+ const html=active.map((j,i)=>taskRow(j,i,false)).join('')
+ if(current.rendered!==html){current.rendered=html;current.innerHTML=html}
+ // Keep finished rows intact while the running timer ticks.
+ const started=a.sessionStarted??(legacySessionStart??=a.events.find(e=>e.who==='系统'&&e.what==='工作台已连接')?.at??a.clock)
+ const key=JSON.stringify([started,a.pid,a.projects[a.pid],active.map(j=>j.id)])
+ if(completed.jobs!==jobs||completed.key!==key){
+  const ids=new Set(active.map(j=>j.id))
+  completed.innerHTML=historyJobs().filter(j=>j.status==='done'&&j.end>=started&&!ids.has(j.id))
+    .sort((x,y)=>y.end-x.end).map((j,i)=>taskRow(j,i,true)).join('')
+  completed.jobs=jobs
+  completed.key=key
+ }
+ empty.hidden=!!(active.length||completed.childElementCount)
 }
 function thumb(a){return a.type==='video'?'<video preload="metadata" muted src="'+url(a)+'#t=0.2"></video>':a.type==='image'?'<img loading="lazy" alt="" src="'+url(a)+'">':icon('audio')}
 const projectCategories=['角色','场景']
@@ -412,7 +520,7 @@ $('#grid').oncontextmenu=e=>{
  const key=e.target.closest('.tile')?.dataset.file;if(!key||!pool.some(a=>a.file===key))return
  e.preventDefault()
  modal('素材操作','<div class="row"><input id="displayName" aria-label="素材名称" maxlength="180" value="'+esc(item(key).name)+'"><button id="removeAsset">'+icon('x')+'移出素材库</button></div><div class="row">'+pathChoices(binFor(item(key)))+'<button id="moveBin" class="primary">移动</button></div>',true)
- if(isMp4(item(key))){
+ if(canUpscale(item(key))){
   $('#modal').insertAdjacentHTML('beforeend','<div class="row"><button id="sendSuper">'+icon('upscale')+'发送到超清</button></div>')
   bind('sendSuper',()=>{closeDlg();return sendSuper(key)})
  }
@@ -521,25 +629,34 @@ function player(){
  $('#seek').value=v?.duration?v.currentTime/v.duration*1000:0;range($('#seek'))
 }
 // Follow completed outputs locally. A render must not edit the shared draft or its undo stack.
-let newestResult='',resultState
+let newestResult='',resultState,monitorKey=''
+function monitorFile(){
+ if(resultState?.cleared)return ''
+ if(!isImagePage())return lastFinish||(item(d.view)?d.view:newestResult)
+ return lastFinish||(item(d.view)?.type==='image'?d.view:newestResult)
+}
 function syncResult(switched,viewChanged){
- const latest=historyJobs().filter(j=>!j.segment&&j.status==='done'&&resultType(j))
+ const key=(isImagePage()?'twPictureMonitor-':'twMonitor-')+live.pid
+ switched=switched||key!==monitorKey
+ monitorKey=key
+ const latest=pageJobs().filter(j=>jobPage(j)!=='upscale'&&!j.segment&&j.status==='done'&&resultType(j))
    .sort((x,y)=>(y.end||y.start)-(x.end||x.start))[0]
  newestResult=latest?resultFile(latest):''
  if(switched){
-  resultState=JSON.parse(sessionStorage.getItem('twMonitor-'+live.pid)||'null')
+  $('#batchCount').value='1'
+  resultState=JSON.parse(sessionStorage.getItem(key)||'null')
   lastFinish=resultState?.view===d.view?resultState?.auto||'':''
  }else if(viewChanged)lastFinish=''
  if(!resultState&&latest&&!live.events.some(e=>e.at>latest.end&&e.fields?.includes('view')))lastFinish=newestResult
  const completed=!!latest&&!!resultState&&latest.id!==resultState.id&&(latest.end||latest.start)>resultState.time
  if(completed)lastFinish=newestResult
  if(lastFinish!==newestResult)lastFinish=''
- resultState={id:latest?.id||'',time:latest?(latest.end||latest.start):0}
+ resultState={cleared:!!resultState?.cleared&&!completed&&(switched?resultState.view===d.view:!viewChanged),id:latest?.id||'',time:latest?(latest.end||latest.start):0}
  rememberMonitor()
  return completed
 }
 function rememberMonitor(){
- if(resultState)sessionStorage.setItem('twMonitor-'+live.pid,JSON.stringify({...resultState,view:d.view,auto:lastFinish}))
+ if(resultState)sessionStorage.setItem(monitorKey,JSON.stringify({...resultState,view:d.view,auto:lastFinish}))
 }
 function revealResult(){
  const card=[...reel.children].find(el=>el.classList.contains('current'))
@@ -589,29 +706,44 @@ mediaViewer.onclose=()=>{
  surface.replaceChildren()
 }
 bind('viewerClose',()=>mediaViewer.close())
+bind('clearPicture',async()=>{preview('',true);await flush()})
 function preview(f,share=false){
+ if(isImagePage()&&f&&item(f)?.type!=='image'){
+  if(share)say(uiText('图片监视器仅支持图片'))
+  return
+ }
  if(share||f!==showing)window.closePair?.()
- if(share||f!==showing)window.segmentsUI?.monitorChanged()
+ if(share||f!==showing)window.segmentsUI?.monitorChanged(share?'':f)
  const a=item(f)
+ const displayName=jobs.find(j=>resultFile(j)===a?.file)?.outputName||a?.name||(isImagePage()?'':'未选择素材')
  showing=a?.file||''
  window.syncPair?.()
  drawReel()
+ $('#clearPicture').disabled=!a
+ $('#paintCurrent').disabled=!a
  if(share){
+  if(resultState)resultState.cleared=!a
   lastFinish=''
   if(d.view!==showing)set({view:showing})
  }
  rememberMonitor()
  grid()
- if($('#media').dataset.current===showing&&!$('#media').dataset.failed){$('#mediaName').textContent=a?.name||'未选择素材';return}
+ if($('#media').dataset.current===showing&&!$('#media').dataset.failed&&(showing||$('#media').dataset.emptyPage===String(isImagePage()))){$('#mediaName').textContent=displayName;return}
  moving()?.pause()
  resetInspection()
  delete $('#media').dataset.failed
  $('#media').dataset.current=showing
- $('#mediaName').textContent=a?.name||'未选择素材'
+ $('#mediaName').textContent=displayName
  $('#dims').textContent=''
  $('#download').hidden=!a;$('#use').disabled=!a
- $('#upscale').hidden=a?.type!=='video'||!a.file.endsWith('.mp4')
- if(!a){$('#media').innerHTML='<div class="emptymsg">'+icon('monitor')+'<button id="browse">选择文件或拖入素材</button></div>';player();return}
+ $('#upscale').hidden=!canUpscale(a)
+ if(!a){
+  const media=$('#media')
+  media.dataset.emptyPage=String(isImagePage())
+  media.replaceChildren()
+  if(!isImagePage())media.innerHTML='<div class="emptymsg">'+icon('monitor')+'<button id="browse">'+uiText('选择文件或拖入素材')+'</button></div>'
+  player();return
+ }
  const download=$('#download')
  const job=jobs.find(j=>resultFile(j)===a.file)
  download.href=url(a)
@@ -658,6 +790,10 @@ function refs(){
 }
 function add(a,slot=''){
  if(!a)return
+ if(isImagePage()){
+  if(a.type!=='image')return say('请选择图片')
+  if(d.mode==='text')set(imageModeChanges('ref',{...d.pro}))
+ }
  if(d.mode==='ref'){
    let refs=d.refs.slice(),idx=refs.findIndex(r=>r.file===a.file)
    if(idx>=0&&(!slot||slot==='refs'))return say('素材已在参考中')
@@ -672,12 +808,21 @@ function add(a,slot=''){
  else if(a.type==='video')set({source:a.file},true)
  else say('请使用视频素材')
 }
+const mediaAccept=$('#files').accept,imageAccept='.png,.jpg,.jpeg,.webp'
 let uploadTarget=null
-function browse(slot='',target=null){uploadSlot=slot;uploadTarget=target;$('#files').value='';$('#files').click()}
-async function upload(files,slot,target=selectedBin){
+function browse(slot='',target=null){
+ uploadSlot=slot;uploadTarget=target
+ const picker=$('#files')
+ picker.accept=slot&&(isImagePage()||d.mode==='frames')?imageAccept:mediaAccept
+ picker.value='';picker.click()
+}
+async function upload(files,slot,target=selectedBin,imagesOnly=false){
  if(slot||target.startsWith('/'))target=''
- const types=$('#files').accept.split(',')
+ const types=(imagesOnly||(isImagePage()||d.mode==='frames')&&slot?imageAccept:mediaAccept).split(',')
  const valid=files.filter(f=>types.includes('.'+f.name.split('.').pop().toLowerCase())&&f.size>0&&f.size<=512*1024*1024)
+ if(d.mode==='frames'&&slot&&valid.length>(slot==='first'?2:1))return say('请按首尾帧顺序选择图片')
+ if(!valid.length&&d.mode==='frames'&&slot)return say('首尾帧需要图片')
+ if(!valid.length&&imagesOnly&&!files.some(f=>types.includes('.'+f.name.split('.').pop().toLowerCase())))return say(uiText('图片监视器仅支持图片'))
  if(!valid.length)return say('没有可导入的文件，单个文件上限 512 MB')
  await flush()
  const pid=live.pid
@@ -692,31 +837,55 @@ async function upload(files,slot,target=selectedBin){
  filter='all';$('#search').value='';await sync(true)
  if(!added.length||pid!==live.pid)return
  if(!slot)selectBin(binFor(added[0]))
- preview(added[0].file,true)
- if(slot)for(let a of added) {add(a,slot);if(d.mode!=='ref')break}
+ if(!isImagePage())preview(added[0].file,true)
+ if(slot)for(let a of added) {
+  add(a,slot)
+  if(d.mode==='frames'&&slot==='first'&&added.length>1){slot='last';continue}
+  if(d.mode!=='ref')break
+ }
  say((slot?'已载入临时参考 ':'已导入 ')+added.length+' 项'+(files.length>valid.length?'，跳过 '+(files.length-valid.length)+' 项':''))
 }
 function choosePlan(p,mode){
  const m=mode||(cfg.files[p.dit].mode==='fl'?'text':'ref')
  const pro={...d.pro}
  if(pro.extraLoras){
-  pro.extraLoras=pro.extraLoras.filter(r=>r.id!==p.lora&&(!cfg.files[r.id]?.mode||cfg.files[r.id].mode===cfg.files[p.dit].mode))
+  pro.extraLoras=pro.extraLoras.filter(r=>r.id!==p.lora&&(r.id!=='flowfl'||m==='text')&&(!cfg.files[r.id]?.mode||cfg.files[r.id].mode===cfg.files[p.dit].mode))
   if(!pro.extraLoras.length)delete pro.extraLoras
  }
  set({pro,mode:m,dit:p.dit,lora:p.lora,steps:p.steps,cfg:p.cfg,sampler:p.sampler,shift:p.lora&&p.lora!=='pikaturbo'?'6/3':'12/3',strength:1,schedule:p.lora!=='pikaturbo'},true)
 }
+function modeFamilies(mode){
+ // Pre-matrix servers still validate a single video family.
+ return cfg.h3Modes?.[mode]||(['ref','dub'].includes(mode)?['ref']:['fl'])
+}
+function matchingModels(mode){
+ const families=modeFamilies(mode)
+ return Object.values(cfg.files).filter(f=>f.kind==='dit'&&f.installed&&(!f.mode||families.includes(f.mode)))
+}
 function changeMode(mode){
  if(mode===d.mode)return
- const fl=['text','frames','extend'].includes(mode)
- if(fl===['text','frames','extend'].includes(d.mode)){
-  set(mode==='frames'&&d.lora==='flowfl'?{mode,lora:'',sampler:'euler',cfg:4.5,steps:32,schedule:false}:{mode},true)
-  return
+ const models=matchingModels(mode)
+ if(!models.length)return say($('#modes [data-mode='+mode+']').title)
+ const patch={mode}
+ if(mode==='frames'&&d.mode==='ref'){
+  for(const key of ['first','last'])if(!d[key]&&d.pro[key])patch[key]=d.pro[key]
  }
- const plan=cfg.plans.find(p=>p.id===(fl?'base':cfg.defaultRef||'pika'))
+ if(models.some(f=>f.id===d.dit)){
+  if(mode!=='text'){
+   if(d.lora==='flowfl')Object.assign(patch,{lora:'',sampler:'euler',cfg:4.5,steps:32,schedule:false})
+   if(d.pro.extraLoras?.some(r=>r.id==='flowfl')){
+    patch.pro={...d.pro,extraLoras:d.pro.extraLoras.filter(r=>r.id!=='flowfl')}
+    if(!patch.pro.extraLoras.length)delete patch.pro.extraLoras
+   }
+  }
+  return set(patch,true)
+ }
+ const prefer=modeFamilies(mode)[0]==='fl'?'base':cfg.defaultRef||'pika'
+ const plan=cfg.plans.find(p=>p.id===prefer)
  if(isReady(plan))return choosePlan(plan,mode)
- const available=Object.values(cfg.files).find(f=>f.kind==='dit'&&f.installed&&f.mode===(fl?'fl':'ref'))
- const fallback=cfg.plans.find(p=>p.id===(fl?'base':'baseref'))
- choosePlan(available?{...fallback,dit:available.id}:fallback,mode)
+ const available=models[0]
+ const fallback=cfg.plans.find(p=>p.id===(available.mode==='ref'?'baseref':'base'))
+ choosePlan({...fallback,dit:available.id},mode)
 }
 const isReady=p=>cfg.files[p.dit]?.installed&&(!p.lora||cfg.files[p.lora]?.installed)
 const visiblePlans=()=>cfg.plans.filter(p=>!['pikaturbo','lr','l4','l8'].includes(p.lora)||cfg.files[p.lora]?.installed)
@@ -735,8 +904,9 @@ function showSize(){
  const sides=d.size.split('x').map(Number),step=cfg.sizeStep||32
  const gcd=(x,y)=>y?gcd(y,x%y):x
  const ratio=sides.map(n=>n/gcd(...sides)).join(':')
- const presets=cfg.sizes.filter(x=>snapSize(x)===x).map(x=>[x,x.replace('x',' × ')])
- if(!cfg.sizes.includes(d.size))presets.unshift([d.size,'自定义 '+ratio,true])
+ const sizes=isImagePage()?['1024x1024','1536x864','864x1536','1280x960','960x1280','2048x1152','1152x2048','2048x2048']:cfg.sizes
+ const presets=sizes.filter(x=>snapSize(x)===x).map(x=>[x,x.replace('x',' × ')])
+ if(!sizes.includes(d.size))presets.unshift([d.size,'自定义 '+ratio,true])
  opts('#sizePreset',presets,d.size)
  $('#sizePreset').title=ratio
  axes.forEach(({slider,value},i)=>{
@@ -776,13 +946,32 @@ axes.forEach(({slider,value},i)=>{
    commit(aligned)
  }
 })
+function canFold(id=d.dit){
+ const model=cfg.files[id]
+ return model?.quant==='int8'||/int8/i.test(model?.name||'')
+}
+function h3Family(dit=d.dit){
+ const families=modeFamilies(d.mode),family=cfg.files[dit]?.mode
+ if(d.pro?.tool==='still'&&d.mode==='text'&&family==='ref')return 'ref'
+ return families.includes(family)?family:families[0]
+}
+function stillModels(mode){
+ return Object.values(cfg.files).filter(f=>f.kind==='dit'&&f.installed&&(!f.mode||f.mode==='ref'||mode==='text'&&f.mode==='fl'))
+}
+function stillSelection(mode){
+ const files=stillModels(mode)
+ if(!files.length||files.some(f=>f.id===d.dit))return {}
+ const pick=files.find(f=>f.id==='sing')||files[0]
+ return {dit:pick.id,lora:'',loraMode:canFold(pick.id)?'fold':'branch'}
+}
 function fillControls(){
- const family=['ref','dub'].includes(d.mode)?'ref':'fl'
- const plans=visiblePlans().filter(p=>cfg.files[p.dit].mode===family&&(p.lora!=='flowfl'||d.mode==='text'))
+ const family=h3Family()
+ const plans=visiblePlans().filter(p=>modeFamilies(d.mode).includes(cfg.files[p.dit].mode)&&(p.lora!=='flowfl'||d.mode==='text'))
  let selected=plans.find(p=>p.dit===d.dit&&p.lora===d.lora&&p.steps===d.steps&&p.sampler===d.sampler&&p.cfg===d.cfg)
  opts('#plan',[['','自定义',true],...plans.map(p=>[p.id,p.title+(isReady(p)?'':' (未安装)'),!isReady(p)])],selected?.id||'')
  for(let k of ['dit','text','video','audio','lora']){
- let choices=Object.values(cfg.files).filter(o=>o.kind===k&&o.installed&&(!o.mode||o.mode===family)&&(o.id!=='flowfl'||d.mode==='text')).map(o=>[o.id,o.title+' '+o.code])
+ const models=k==='dit'?(d.pro?.tool==='still'?stillModels(d.mode):matchingModels(d.mode)):Object.values(cfg.files).filter(o=>o.kind===k&&o.installed&&(!o.mode||o.mode===family)&&(o.id!=='flowfl'||d.mode==='text'))
+ let choices=models.map(o=>[o.id,o.title+' '+o.code])
  if(k==='lora'){
   choices=choices.filter(([id])=>!d.pro?.extraLoras?.some(r=>r.id===id))
   choices.unshift(['',d.lora?'无':'选择 LoRA'])
@@ -804,12 +993,405 @@ function inputValue(el){
  const value=d[el.dataset.key]
  return el.hasAttribute('data-seconds')?toSeconds(value):value
 }
+const imageTool=tool=>['ideogram','image','still'].includes(tool)
+function isImagePage(){return imageTool(d.pro?.tool)}
+function imageMode(){
+ return Object.hasOwn(d.pro||{},'canvas')?'mask':d.mode==='ref'?'ref':'text'
+}
+function imageWeights(tool){
+ const rx=tool==='ideogram'?/ideogram/i:/h3[-_ ]?image/i
+ return Object.keys(cfg.studio.weights.extra).filter(k=>rx.test(k)).sort((a,b)=>Number(/int8/i.test(b))-Number(/int8/i.test(a))||a.localeCompare(b))
+}
+async function changePage(page){
+ if(!srPage.hidden)leaveSuper()
+ if((page==='image')===isImagePage())return
+ await flush()
+ await studioAction('page',{page})
+}
+bind('videoPage',()=>changePage('video'))
+bind('imagePage',()=>changePage('image'))
+function pictureTool(tool){
+ const pro={tool}
+ if(d.pro.negative)pro.negative=d.pro.negative
+ if(tool!=='still')pro.checkpoint=imageWeights(tool)[0]||''
+ const refs=(d.refs||[]).filter(r=>r.type==='image')
+ const mode=refs.length?'ref':'text'
+ set({pro,mode,refs,...(tool==='still'?stillSelection(mode):{}),lora:'',steps:tool==='ideogram'?12:20,sampler:'euler',cfg:1},true)
+}
+$('#pictureFamily').onchange=e=>pictureTool(e.target.value)
+function pictureField(key,value){
+ const pro={...d.pro,[key]:value}
+ if(key==='canvas'&&value!==d.pro.canvas)delete pro.mask
+ set({pro},true)
+}
+for(const [id,key] of Object.entries({pictureCheckpoint:'checkpoint',pictureCanvas:'canvas',pictureMatte:'mask',pictureDenoise:'denoise',pictureFeather:'feather',pictureGrow:'grow',pictureDiff:'diff-diffusion'}))
+ $('#'+id).onchange=e=>pictureField(key,e.target.value)
+for(const key of ['pictureText','pictureVae','pictureQuant']){
+ $('#'+key).onchange=e=>pictureField(key,e.target.value)
+}
+$('#snapback').onchange=e=>pictureField('snapback',e.target.checked?'on':'off')
+function pictureLoraRows(){
+ const p=d.pro
+ return [...(p.pictureLora?[{id:p.pictureLora,strength:p.pictureStrength||'1'}]:[]),...(p.pictureLoras||[])]
+}
+function drawPictureStack(){
+ const stack=$('#pictureStack')
+ stack.hidden=!['ideogram','image'].includes(d.pro?.tool)
+ if(stack.hidden)return
+ const files=Object.keys(cfg.studio.weights.pictureLora||{}),rows=pictureLoraRows()
+ const choices=files.filter(id=>!rows.some(r=>r.id===id))
+ const sig=JSON.stringify([files,rows])
+ if(stack.signature===sig)return
+ stack.signature=sig
+ stack.replaceChildren()
+ for(let i=0;i<rows.length+Number(!rows.length||choices.length>0&&rows.length<64);i++){
+  const r=rows[i],label=document.createElement('label'),sel=document.createElement('select')
+  sel.id=i?'pictureLora'+i:'pictureLora'
+  label.append('LoRA'+(i?' '+(i+1):''),sel);stack.append(label)
+  opts('#'+sel.id,[['','无'],...(r?[r.id]:[]),...choices],r?.id||'')
+  sel.onchange=()=>updatePictureLora(i,sel.value,r?.strength||'1')
+  if(!r)continue
+  const field=document.createElement('label')
+  field.innerHTML=uiText('强度')+'<input type="range" min="-2" max="2" step=".05"><output></output>'
+  stack.append(field)
+  const slider=field.querySelector('input'),value=field.querySelector('output')
+  slider.id='pictureStrength'+(i||'')
+  slider.oninput=()=>{range(slider);value.textContent=slider.value}
+  slider.value=r.strength;slider.oninput()
+  slider.onchange=()=>updatePictureLora(i,r.id,slider.value)
+ }
+}
+function updatePictureLora(i,id,strength){
+ const rows=pictureLoraRows(),pro={...d.pro}
+ if(id)rows[i]={id,strength}
+ else rows.splice(i,1)
+ delete pro.pictureLora;delete pro.pictureStrength;delete pro.pictureLoras
+ if(rows.length){pro.pictureLora=rows[0].id;pro.pictureStrength=rows[0].strength}
+ if(rows.length>1)pro.pictureLoras=rows.slice(1)
+ set({pro},true)
+}
+$('#pictureInvert').onchange=e=>pictureField('invert',e.target.checked?'on':'off')
+$('#pictureDenoise').oninput=e=>{range(e.target);$('#pictureAmount').textContent=e.target.value}
+$('#imageModes').onclick=e=>{
+ const mode=e.target.closest('[data-still]')?.dataset.still
+ if(!mode||mode===imageMode())return
+ const pro={...d.pro}
+ if(mode==='text')delete pro.snapback
+ for(const k of ['canvas','mask','grow','invert','denoise','feather','diff-diffusion'])delete pro[k]
+ if(mode==='mask')pro.canvas=(item(showing)?.type==='image'?showing:d.refs[0]?.file)||''
+ const next=mode==='text'?'text':'ref'
+ set(imageModeChanges(next,pro),true)
+}
+function imageModeChanges(mode,pro){
+ const changes=pro.tool==='still'?stillSelection(mode):{}
+ if(changes.dit)delete pro.extraLoras
+ return {mode,pro,...changes}
+}
+function setupMaskEditor(){
+ const dialog=$('#maskEditor'),photo=$('#maskBoard img'),canvas=$('#maskBoard canvas')
+ const cursor=document.createElement('span')
+ cursor.className='maskCursor'
+ canvas.after(cursor)
+ canvas.onpointerleave=()=>{cursor.hidden=true}
+ cursor.hidden=true
+ const ctx=canvas.getContext('2d'),size=$('#maskSize'),apply=$('#maskApply')
+ let source,pid,erase=false,strokes=[],active=null
+ function tool(value){
+  erase=value
+  $('#maskBrush').setAttribute('aria-pressed',String(!value))
+  $('#maskErase').setAttribute('aria-pressed',String(value))
+ }
+ function line(stroke,a,b){
+  ctx.globalCompositeOperation=stroke.erase?'destination-out':'source-over'
+  ctx.strokeStyle=ctx.fillStyle='#ff4058'
+  ctx.lineCap='round'
+  ctx.lineWidth=stroke.width
+  ctx.beginPath()
+  if(!b){ctx.arc(a.x,a.y,stroke.width/2,0,Math.PI*2);ctx.fill()}
+  else{ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke()}
+ }
+ function replay(){
+  ctx.clearRect(0,0,canvas.width,canvas.height)
+  for(const s of strokes){
+   line(s,s.points[0])
+   for(let i=1;i<s.points.length;i++)line(s,s.points[i-1],s.points[i])
+  }
+  $('#maskUndo').disabled=!strokes.length
+ }
+ function point(e){
+  const r=canvas.getBoundingClientRect()
+  return {x:(e.clientX-r.left)*canvas.width/r.width,y:(e.clientY-r.top)*canvas.height/r.height}
+ }
+ canvas.onpointerdown=e=>{
+  if(e.button!==0||active||apply.disabled)return
+  canvas.setPointerCapture(e.pointerId)
+  active={id:e.pointerId,erase,width:Number(size.value),points:[point(e)]}
+  strokes.push(active)
+  line(active,active.points[0])
+  $('#maskUndo').disabled=false
+ }
+ canvas.onpointermove=e=>{
+  const rect=canvas.getBoundingClientRect()
+  cursor.hidden=false
+  cursor.style.width=(size.value*rect.width/canvas.width)+'px'
+  cursor.style.left=(e.clientX-rect.left)+'px'
+  cursor.style.top=(e.clientY-rect.top)+'px'
+  if(active?.id!==e.pointerId)return
+  const b=point(e)
+  line(active,active.points.at(-1),b)
+  active.points.push(b)
+ }
+ canvas.onlostpointercapture=e=>{if(active?.id===e.pointerId)active=null}
+ size.oninput=()=>{$('#maskEditor output').textContent=size.value+' px';range(size)}
+ bind('maskErase',()=>tool(true))
+ bind('maskBrush',()=>tool(false))
+ bind('maskClear',()=>{active=null;strokes=[];replay()})
+ bind('maskUndo',()=>{active=null;strokes.pop();replay()})
+ bind('maskCancel',()=>dialog.close())
+ dialog.onclose=()=>{cursor.hidden=true;active=null;strokes=[];canvas.width=canvas.height=1;photo.removeAttribute('src')}
+ bind('paintMask',async()=>{
+  source=$('#pictureCanvas').value
+  pid=live.pid
+  if(!source)return say(uiText('请先选择原始画面'))
+  photo.src=url({file:source})
+  await photo.decode()
+  canvas.width=photo.naturalWidth
+  canvas.height=photo.naturalHeight
+  strokes=[];tool(false);replay();size.oninput()
+  dialog.showModal()
+ })
+ bind('maskApply',async()=>{
+  if(!strokes.length)return say(uiText('请先绘制蒙版'))
+  const valid=()=>dialog.open&&live.pid===pid&&d.pro?.canvas===source
+  apply.disabled=true
+  try{
+   const out=document.createElement('canvas')
+   out.width=canvas.width;out.height=canvas.height
+   const target=out.getContext('2d')
+   target.drawImage(canvas,0,0)
+   const pixels=target.getImageData(0,0,out.width,out.height),data=pixels.data
+   let painted=false
+   for(let i=0;i<data.length;i+=4){
+    if(data[i+3])painted=true
+    data[i]=data[i+1]=data[i+2]=data[i+3];data[i+3]=255
+   }
+   if(!painted)return say(uiText('请先绘制蒙版'))
+   target.putImageData(pixels,0,0)
+   const blob=await new Promise(resolve=>out.toBlob(resolve,'image/png'))
+   if(!blob)throw Error('PNG export failed')
+   await flush()
+   if(!valid())return dialog.close()
+   const file=new File([blob],'mask-'+Date.now()+'.png',{type:'image/png'})
+   const res=await api('/upload/png',{folder:'Masks'},file)
+   await sync(true)
+   if(valid())pictureField('mask',res.file)
+   dialog.close()
+  }finally{apply.disabled=false}
+ })
+}
+setupMaskEditor()
+function imageLibrary(open){
+ document.body.classList.toggle('imageLibrary',open)
+ const tabs=$('#imageTabs'),bar=$(open?'.assetPanel>.bar':'.inspectorBar')
+ if(tabs.parentElement!==bar)bar.prepend(tabs)
+ for(const button of tabs.children){
+  const selected=(button.id==='imageLibrary')===open
+  button.classList.toggle('on',selected)
+  button.setAttribute('aria-pressed',String(selected))
+ }
+}
+bind('imageLibrary',()=>imageLibrary(true))
+bind('backParams',()=>imageLibrary(false))
+function pictureHistory(open){
+ requestAnimationFrame(()=>pictureSizing())
+ $('#pictureHistory').setAttribute('aria-expanded',String(open))
+ $('#pictureStrip').hidden=!open
+}
+pictureHistory(localStorage.twImageHistory!=='0')
+bind('pictureHistory',()=>{
+ const open=$('#pictureStrip').hidden
+ pictureHistory(open)
+ localStorage.twImageHistory=open?'1':'0'
+})
+const progressBoxes={image:$('#pictureProgress')}
+for(const [page,id,parent] of [['video','videoProgress','.player'],['upscale','srProgress','.srMonitor']]){
+ const box=progressBoxes.image.cloneNode(true)
+ box.id=id
+ $(parent).append(box)
+ progressBoxes[page]=box
+}
+let progressPulse
+function monitorProgress(r){
+ const page=monitorPage()
+ const box=monitorOwns(r)?progressBoxes[page]:null
+ const video=progressBoxes.video
+ const slot=window.segmentsUI?.active()&&$('#segmentsView footer .fill')
+ if(slot&&slot.nextElementSibling!==video)slot.after(video)
+ else if(!slot&&video.parentElement!==$('.player'))$('.player').append(video)
+ for(const el of Object.values(progressBoxes))el.hidden=el!==box
+ clearInterval(progressPulse);progressPulse=null
+ if(!box)return
+ const stage=r.stage||''
+ const step=stage.match(/(\d+)\s*\/\s*(\d+)/),pct=stage.match(/(\d+(?:\.\d+)?)%/)
+ const completed=['解码','导出'].includes(stage)&&r.log?.match(/(?:^|\n)step (\d+)\/\1(?=\s|$)/)
+ const value=completed?100:pct?Number(pct[1]):step&&+step[2]?100*step[1]/step[2]:null
+ const bar=box.querySelector('code')
+ const count=Math.max(8,Math.min(64,Math.floor((box.clientWidth-215)/10)))
+ if(bar.childElementCount!==count)bar.innerHTML='<b></b>'.repeat(count)
+ const label=step?(englishUI?'step ':'采样 ')+step[1]+'/'+step[2]:uiText(stage)+(completed?' '+completed[1]+'/'+completed[1]:'')
+ box.querySelector('span').textContent=label
+ box.setAttribute('aria-label',label)
+ box.querySelector('time').textContent=r.start?Math.max(0,live.clock-r.start).toFixed(1)+' s':''
+ function render(fraction){
+  const pulse=fraction==null
+  const width=bar.childElementCount,span=width-1
+  const center=pulse?span-Math.abs(performance.now()/100%(span*2)-span):width*fraction
+  for(let i=0;i<width;i++){
+   const level=pulse?4-Math.floor(Math.abs(i-center)):fraction>=1?4:fraction<=0?0:Math.ceil(center-i+1)
+   const glyph=['','░','▒','▓','█'][Math.min(4,Math.max(0,level))]
+   if(bar.children[i].textContent!==glyph)bar.children[i].textContent=glyph
+  }
+ }
+ if(value==null){
+  box.removeAttribute('aria-valuenow')
+  render(null);progressPulse=setInterval(()=>render(null),100)
+ }else{
+  box.setAttribute('aria-valuenow',Math.round(value))
+  render(value/100)
+ }
+}
+function pictureStrip(jobs){
+ const strip=$('#pictureStrip')
+ const images=jobs.filter(j=>j.status==='done'&&resultExt(j)==='.png')
+ const key=JSON.stringify(images.map(j=>[j.id,j.label]))
+ if(strip.signature!==key){
+  strip.signature=key
+  strip.innerHTML=images.map(j=>`<div class="pictureEntry"><button draggable="true" data-file="${esc(j.id)}.png" data-id="${esc(j.id)}" title="${esc(j.outputName||j.label||j.id)}"><img loading="lazy" alt="${esc(j.label||j.id)}" src="/clip/${esc(j.id)}.png"></button><button class="pictureDelete" data-delete="${esc(j.id)}" title="${uiText('删除这条记录')}" aria-label="${uiText('删除这条记录')}">${icon('x')}</button></div>`).join('')
+ }
+ for(const el of strip.querySelectorAll('button[data-file]')){
+  const selected=showing===el.dataset.file
+  if(selected&&!el.classList.contains('current'))el.scrollIntoView({block:'nearest',inline:'nearest'})
+  el.classList.toggle('current',selected)
+ }
+}
+$('#pictureStrip').onclick=e=>{
+ const button=e.target.closest('button')
+ if(button?.dataset.delete){
+  const job=historyJobs().find(j=>j.id===button.dataset.delete&&resultType(j)==='image')
+  if(job)confirmHistoryClear(job)
+  return
+ }
+ const id=button?.dataset.id
+ if(id)viewMedia(id+'.png')
+}
+function drawNegativePrompt(){
+ const toggle=$('#negativeToggle'),field=$('#negativePrompt')
+ const visible=['still','image'].includes(d.pro?.tool)&&cfg.studio.imageNegativeSupported!==false
+ toggle.hidden=!visible
+ field.hidden=!visible||toggle.getAttribute('aria-expanded')!=='true'
+ if(!visible)return
+ const saved=cfg.studio.imageNegativeSupported===undefined&&d.cfg<=1?sessionStorage.getItem('twNegative-'+live.pid):''
+ const text=d.pro.negative||saved||''
+ if(field.value!==text)field.value=text
+ field.disabled=d.cfg<=1
+ $('#negativeHint').textContent=field.disabled?uiText('CFG 大于 1 时生效'):text.trim()?text.length+' / 6000':''
+}
+bind('negativeToggle',()=>{
+ const open=$('#negativePrompt').hidden
+ $('#negativeToggle').setAttribute('aria-expanded',String(open))
+ drawNegativePrompt()
+ if(open&&!$('#negativePrompt').disabled)$('#negativePrompt').focus()
+})
+$('#negativePrompt').oninput=e=>{
+ const pro={...d.pro,negative:e.target.value}
+ if(!pro.negative)delete pro.negative
+ set({pro})
+ drawNegativePrompt()
+}
+function drawPicturePage(){
+ const on=isImagePage(),body=document.body
+ if(on!==body.classList.contains('imagePage')){
+  $('#batchCount').value='1'
+  body.classList.toggle('imagePage',on)
+  imageLibrary(false)
+  const submitBar=$('.submit')
+  expandPrompt(false)
+  body.classList.remove('focus')
+  $('#focus').classList.remove('on')
+  const name=$('.name-group'),status=$('.compose .minor')
+  if(on)$('#imageActions').append(name,status,submitBar)
+  else{
+   $('#entry').append(status)
+   $('.pictureColumn').prepend(name)
+   $('#parameterSidebar').append(submitBar)
+  }
+  $('#label').placeholder=uiText(on?'图片名称':'镜头名称')
+  $('#label').setAttribute('aria-label',$('#label').placeholder)
+  resetInspection()
+  $('#stage').classList.remove('inspecting')
+  $('#fit').classList.remove('on')
+  $('#fit').setAttribute('aria-pressed','false')
+  requestAnimationFrame(pictureSizing)
+  if(on&&live)pictureStrip(filteredHistory().sort((a,b)=>(b.end||b.start)-(a.end||a.start)))
+  window.segmentsUI?.leave()
+  showInspector('genTab')
+ }
+ updateUpscaleNavigation(!srPage.hidden)
+ drawNegativePrompt()
+ $('#imageModes').hidden=!on
+ $('#modes').hidden=on
+ drawPreviewParams()
+ drawPictureStack()
+ $('#pictureOptions').hidden=!on||d.pro.tool!=='ideogram'
+ $('#pictureModels').hidden=!on
+ $('#pictureMask').hidden=!on||imageMode()!=='mask'
+ $('#paintMask').disabled=!d.pro?.canvas
+ $('#paintCurrent').hidden=!on||(d.pro.tool==='ideogram'&&!cfg.studio.ideogramMask)
+ for(const id of ['shotTab','toolsTab','referenceTab'])$('#'+id).hidden=on
+ body.classList.toggle('dedicatedImage',on&&d.pro.tool!=='still')
+ if(!on)return
+ const x=d.pro,mode=imageMode()
+ for(const b of $$('#imageModes button')){
+  b.classList.toggle('on',mode===b.dataset.still)
+  b.setAttribute('aria-pressed',String(mode===b.dataset.still))
+  b.hidden=b.dataset.still==='mask'&&x.tool==='ideogram'&&!cfg.studio.ideogramMask
+ }
+ $('#pictureFamily').value=x.tool
+ $('#pictureCheckpoint').parentElement.hidden=x.tool==='still'
+ if(x.tool==='ideogram'){
+  for(const key of ['pictureText','pictureVae']){
+   const files=Object.keys(cfg.studio.weights[key]||{})
+   opts('#'+key,[['','自动'],...files],x[key]||'')
+  }
+  $('#snapback').parentElement.hidden=mode==='text'
+  $('#snapback').checked=x.snapback!=='off'
+  $('#pictureQuant').value=x.pictureQuant||''
+
+ }
+ const files=imageWeights(x.tool)
+ opts('#pictureCheckpoint',[['','请选择模型',true],...files],files.includes(x.checkpoint)?x.checkpoint:'')
+ if(mode==='mask'){
+  const imgs=mediaChoices('image')
+  opts('#pictureCanvas',[['','请选择图片'],...imgs],x.canvas||'')
+  opts('#pictureMatte',[['','请选择图片'],...imgs.filter(([f])=>/\.png$/i.test(f))],x.mask||'')
+  $('#pictureDenoise').value=$('#pictureAmount').textContent=x.denoise||'1'
+  range($('#pictureDenoise'))
+  $('#pictureInvert').checked=x.invert==='on'
+  $('#pictureFeather').value=x.feather||0
+  $('#pictureGrow').value=x.grow||0
+  $('#pictureDiff').value=x['diff-diffusion']||'auto'
+ }
+}
 function paint(){
+ drawPicturePage()
  $('#modes').innerHTML=Object.entries(modenames).map(([k,v])=>'<button title="'+v+'" aria-label="'+v+'" data-mode="'+k+'" aria-pressed="'+(k===d.mode)+'" class="'+(k===d.mode?'on':'')+'">'+icon(k)+(k===d.mode?'<span>'+v+'</span>':'')+'</button>').join('')
  for(const el of $$('#modes [data-mode]')){
-  const family=['ref','dub'].includes(el.dataset.mode)?'ref':'fl'
-  const ready=Object.values(cfg.files).some(f=>f.kind==='dit'&&f.installed&&(!f.mode||f.mode===family))
-  if(!ready){el.title='缺少 '+(family==='fl'?'FL2VA':'Ref2VA')+' 底模';el.style.opacity='.55'}
+  if(!matchingModels(el.dataset.mode).length){
+   const names=modeFamilies(el.dataset.mode).map(k=>k==='fl'?'FL2VA':'Ref2VA')
+   el.title=uiText('缺少')+' '+names.join(' / ')+' '+uiText('底模')
+   el.setAttribute('aria-disabled','true')
+   el.style.opacity='.55'
+  }
  }
  $('#refs').hidden=d.mode==='text'
  $('#anchorRow').hidden=$('#audioRow').hidden=d.mode!=='extend'
@@ -823,8 +1405,11 @@ function paint(){
  fast.hidden=fast.disabled=!cfg.studio.spectralSpeed
  spectral.options[0].textContent=englishUI?'Off':'关闭'
  const spec=(d.pro?.spectral||'').toLowerCase()
- spectral.value=spec==='off'?'off':cfg.studio.spectralSpeed&&spec.startsWith('speed')?'speed':spec||d.spectral?'on':'off'
+ spectral.disabled=['dub','extend'].includes(d.mode)||['remake','wav'].includes(d.pro?.tool)
+ spectral.title=spectral.disabled?(englishUI?'Spectral is unavailable in this mode':'当前模式不支持 Spectral'):''
+ spectral.value=spectral.disabled||spec==='off'?'off':cfg.studio.spectralSpeed&&spec.startsWith('speed')?'speed':spec||d.spectral?'on':'off'
  $('#loraLoad').hidden=$('#strengthrow').hidden=!d.lora
+ $('[data-key=loraMode] option[value=fold]').disabled=!canFold()
  $('[data-key=loraMode]').value=d.loraMode
  $('#forcedRow').hidden=d.mode!=='ref'
  fillControls()
@@ -839,7 +1424,7 @@ function paint(){
  if($('#prompt').value!==d.prompt)$('#prompt').value=d.prompt
  $('#chars').textContent=d.prompt.length+' 字'
  refreshShotPanel();drawLoras()
- refs();preview(lastFinish||(item(d.view)?d.view:newestResult||pool[0]?.file))
+ refs();preview(monitorFile())
 }
 const dlg=$('#workspaceDialog')
 function modal(title,html,small=false){
@@ -867,9 +1452,11 @@ dlg.addEventListener('click',e=>{
 bind('binProject',()=>showProjects())
 function showProjects(deleted=false){
  const pid=live.pid,trash=live.deletedProjects||{},deletedTimes=live.deletedTimes||{}
- const list=deleted?trash:live.projects
+ const list=deleted?trash:Object.fromEntries(Object.entries(live.projects).filter(([id])=>id!=='general'))
  const toolbar=deleted?'<button id="projectBack">'+icon('left')+'项目列表</button>':
   '<button id="new">'+icon('plus')+'新建项目</button><button id="openProject">'+icon('folderIn')+'打开已有项目</button><div class="fill"></div>'+
+  '<button id="projectFiles" title="项目文件" aria-label="项目文件">'+icon('layers')+'</button>'+
+  (pid==='general'?'':'<button id="exitProject">退出项目</button>')+
   (Object.keys(trash).length?'<button id="projectTrash">'+icon('trash')+'已删除</button>':'')
  const rows=Object.entries(list).map(([id,name])=>{
   const label=esc(name),target=esc(id)
@@ -996,6 +1583,8 @@ function showProjects(deleted=false){
     await act('project',{pid,...action,target,expectedName:name})
     if(permanent){
      sessionStorage.removeItem('twMonitor-'+target)
+     sessionStorage.removeItem('twPictureMonitor-'+target)
+     srViews.delete(target)
      localStorage.removeItem('twSeedMode-'+target)
     }
     if(confirm.isConnected&&dlg.open)showProjects(permanent&&Object.keys(live.deletedProjects||{}).length>0)
@@ -1011,7 +1600,9 @@ function showProjects(deleted=false){
  }
  if(deleted)bind('projectBack',()=>showProjects())
  else{
+  if($('#exitProject'))bind('exitProject',()=>change({act:'switch',target:'general'},closeDlg))
   bind('new',()=>startEdit())
+  bind('projectFiles',()=>{closeDlg();return openPanel('项目文件')})
   bind('openProject',()=>change({act:'open'},closeDlg))
   if($('#projectTrash'))bind('projectTrash',()=>showProjects(true))
  }
@@ -1164,8 +1755,35 @@ function reelCard(j,kept){
    '<div class="mediaActions">'+(done&&resultType(j)&&!kept?action('keep','加入素材库','plus'):'')+action('detail','任务详情','sliders')+
    (j.assembly||j.segment?action('sequence','分段','stack'):isUpscale(p)?'':action('load','复用参数和参考','reset'))+(finished(j)?action('dismiss','删除这条记录','x'):'')+'</div></article>'
 }
+const historyFilters=new Map()
+function historyDate(j){
+ const stamp=j.id.match(/^H3_(\d{4})(\d{2})(\d{2})_/)
+ return stamp?stamp.slice(1).join('-'):new Date(j.start*1000).toLocaleDateString()
+}
+function historyModel(j){
+ const p=j.params||{}
+ return p.pro?.checkpoint||((isUpscale(p)||j.assembly)?(j.assembly?'分段合成':p.mode):cfg.files[p.dit]?.name||p.dit||p.pro?.tool||'')
+}
+const historyScope=()=>live.pid+(isImagePage()?'/image':'/video')
+const pageJobs=()=>historyJobs().filter(j=>(resultExt(j)==='.png')===isImagePage())
+function filteredHistory(){
+ const f=historyFilters.get(historyScope())||{}
+ for(const id of ['historyFilter','pictureFilter'])$('#'+id).classList.toggle('on',!!(f.date||f.model))
+ return pageJobs().filter(j=>(!f.date||historyDate(j)===f.date)&&(!f.model||historyModel(j)===f.model))
+}
+function filterHistory(){
+ const pid=historyScope(),all=pageJobs(),f=historyFilters.get(pid)||{}
+ modal('筛选生成记录','<div id="historyOptions"><select id="dateFilter" aria-label="日期"></select><select id="modelFilter" aria-label="模型"></select></div><div class="row"><div class="fill"></div><button id="filterReset">重置</button><button id="filterApply">应用</button></div>',true)
+ opts('#dateFilter',[['','全部日期'],...[...new Set(all.map(historyDate))].sort().reverse()],f.date||'')
+ opts('#modelFilter',[['','全部模型'],...[...new Set(all.map(historyModel).filter(Boolean))].sort()],f.model||'')
+ bind('filterReset',()=>{historyFilters.delete(pid);closeDlg();drawReel()})
+ bind('filterApply',()=>{historyFilters.set(pid,{date:$('#dateFilter').value,model:$('#modelFilter').value});closeDlg();drawReel()})
+}
+bind('historyFilter',filterHistory)
+bind('pictureFilter',filterHistory)
 function drawReel(){
- const visible=historyJobs().sort((x,y)=>(y.end||y.start)-(x.end||x.start))
+ const visible=filteredHistory().sort((x,y)=>(y.end||y.start)-(x.end||x.start))
+ if(document.body.classList.contains('imagePage'))pictureStrip(visible)
  $('#recordCount').textContent=visible.length
  $('#clearHistory').disabled=!visible.some(finished)
  const kept=new Set(pool.map(m=>m.file))
@@ -1239,7 +1857,7 @@ reel.onclick=safe(async e=>{
 })
 bind('clearHistory',()=>confirmHistoryClear())
 function confirmHistoryClear(job){
- const pid=live.pid,entries=job?[job]:historyJobs().filter(finished)
+ const pid=live.pid,entries=job?[job]:filteredHistory().filter(finished)
  const ids=entries.map(j=>j.id),clips=entries.filter(j=>!j.segment&&j.status==='done').map(j=>j.id)
  if(!ids.length)return
  const title=job?'删除这条生成记录':'清除生成记录'
@@ -1252,7 +1870,7 @@ function confirmHistoryClear(job){
   const recycle=!!check?.checked
   button.classList.toggle('danger',recycle)
   button.textContent=recycle?'删除记录并回收文件':job?'仅删除这条记录':'仅清除记录'
-  $('#clearInfo').textContent=recycle?'成片将移入回收站，并从素材库移除。草稿或队列正在引用的视频及其记录会保留。':
+  $('#clearInfo').textContent=recycle?'输出文件将移入回收站，并从素材库移除。草稿或队列正在引用的文件及其记录会保留。':
    '只移除记录，保留本地文件。'
  }
  if(check)check.onchange=update
@@ -1268,9 +1886,9 @@ function confirmHistoryClear(job){
   if(!result)return say('请刷新工作台并检查文件状态')
   const parts=[]
   if(result.cleared)parts.push('已清除 '+result.cleared+' 条记录')
-  if(result.recycled)parts.push('已回收 '+result.recycled+' 个视频')
-  if(result.protected)parts.push(result.protected+' 个视频正在被引用，已保留文件和记录')
-  if(result.failed)parts.push(result.failed+' 个视频回收失败，已保留记录')
+  if(result.recycled)parts.push('已回收 '+result.recycled+' 个文件')
+  if(result.protected)parts.push(result.protected+' 个文件正在被引用，已保留文件和记录')
+  if(result.failed)parts.push(result.failed+' 个文件回收失败，已保留记录')
   say(parts.join('  '))
  })
 }
@@ -1285,7 +1903,37 @@ function applySize(size=localStorage.twSize){
  range(slider)
  $('#fontValue').value=slider.value+' px'
 }
-bind('studioManage',()=>studioManage())
+bind('recipes',()=>openPanel('生成预设'))
+bind('batchOptions',()=>openPanel('批量生成'))
+function drawPreviewParams(){
+ const tool=d.pro?.tool,engine=live.engine||{},spec=cfg.studio
+ const image=['image','still'].includes(tool)&&spec.imagePreviewSupported
+ const video=!isImagePage()&&tool!=='wav'&&spec.previewSupported
+ $('#previewParams').hidden=!image&&!video
+ $('#picturePreviewToggle').hidden=!image
+ $('#videoPreviewToggle').hidden=!video
+ $('#picturePreview').checked=engine['preview-image']!=='off'
+ $('#videoPreview').value=engine.preview||''
+ const enabled=image?$('#picturePreview').checked:video&&!!engine.preview&&engine.preview!=='off'
+ $('#previewNotice').hidden=!(enabled&&spec.residentSupported&&engine.resident==='serve')
+}
+function previewControl(selector,key){
+ const input=$(selector)
+ input.onchange=safe(async()=>{
+  const value=input.type==='checkbox'?(input.checked?'on':'off'):input.value
+  input.disabled=true
+  try{
+   await flush()
+   const base=live.engine||{},options={...base}
+   if(value)options[key]=value
+   else delete options[key]
+   await studioAction('engine',{base,options})
+  }finally{input.disabled=false;drawPreviewParams()}
+  if(!$('#previewNotice').hidden)$('#previewParams').scrollIntoView({block:'nearest'})
+ })
+}
+previewControl('#picturePreview','preview-image')
+previewControl('#videoPreview','preview')
 initInspector()
 bind('settings',workspaceSettings)
 
@@ -1353,7 +2001,7 @@ $('#feed').onclick=safe(async e=>{
   return
  }
  const imgs=(p.refs||[]).map(v=>item(v.file)).filter(Boolean)
- modal(job.label||id,'<div class="row">'+esc([job.who,p.size,toSeconds(p.pro?.longFrames||p.frames)+' 秒',cfg.files[p.dit]?.title,p.dit,cfg.files[p.lora]?.title,p.loraMode||'branch',p.sampler,p.steps+' 步'].join('  '))+'</div><div class="row">'+imgs.map(a=>'<span class="inspectRef" title="'+esc(a.name)+'">'+thumb(a)+'</span>').join('')+'</div><pre>'+esc(p.prompt)+'</pre><details><summary>完整参数</summary><pre>'+esc(JSON.stringify(p,null,2))+'</pre></details><button id="showLog">运行日志</button>')
+ modal(job.label||id,'<div class="row">'+esc((resultExt(job)==='.png'?[job.who,p.size,p.pro?.checkpoint||cfg.files[p.dit]?.title,p.sampler,p.steps+' 步']:[job.who,p.size,toSeconds(p.pro?.longFrames||p.frames)+' 秒',cfg.files[p.dit]?.title,p.dit,cfg.files[p.lora]?.title,p.loraMode||'branch',p.sampler,p.steps+' 步']).join('  '))+'</div><div class="row">'+imgs.map(a=>'<span class="inspectRef" title="'+esc(a.name)+'">'+thumb(a)+'</span>').join('')+'</div><pre>'+esc(p.prompt)+'</pre><details><summary>完整参数</summary><pre>'+esc(JSON.stringify(p,null,2))+'</pre></details><button id="showLog">运行日志</button>')
  bind('showLog',()=>{closeDlg();openTab('log');$('#logChoice').value=id;drawFeed()})
 })
 $('#tools').onclick=e=>{
@@ -1375,6 +2023,7 @@ function toggleImportMenu(){
  rows.push('<hr>')
  rows.push('<button type="button" role="menuitem" data-import-act="folder">'+icon('folderIn')+'<span>'+esc(uiText('导入整个文件夹'))+'</span></button>')
  rows.push('<button type="button" role="menuitem" data-import-act="newbin">'+icon('newBin')+'<span>'+esc(uiText('新建分类文件夹'))+'</span></button>')
+ rows.push('<hr><button type="button" role="menuitem" data-import-act="manage">'+icon('layers')+'<span>'+esc(uiText('素材管理'))+'</span></button>')
  m.innerHTML=rows.join('')
  m.hidden=false
  $('#import').setAttribute('aria-expanded','true')
@@ -1387,6 +2036,7 @@ $('#importMenu').onclick=safe(async e=>{
  closeImportMenu()
  if('importTo' in b.dataset)return browse('',b.dataset.importTo)
  const a=b.dataset.importAct
+ if(a==='manage')return openPanel('素材管理')
  if(a==='folder')return openFolderImport()
  if(a==='newbin')return openNewBin()
 })
@@ -1402,7 +2052,7 @@ bind('sort',()=>setBinView(listMode,!sortNew))
 bind('layout',()=>setBinView(!listMode,sortNew))
 $('#filters').onclick=e=>{let b=e.target.closest("[data-filter]");if(b){filter=b.dataset.filter;grid()}}
 $('#search').oninput=grid
-$('#files').onchange=safe(e=>{const target=uploadTarget;uploadTarget=null;return upload([...e.target.files],uploadSlot,target??selectedBin)})
+$('#files').onchange=safe(e=>{const target=uploadTarget;uploadTarget=null;return upload([...e.target.files],uploadSlot,target??selectedBin,e.target.accept===imageAccept)})
 $('#grid').onclick=e=>{
  let a=e.target.closest('[data-file]')
  if(a){if(e.target.closest('.remove-tile'))return safe(removeTile)(a.dataset.file);if(e.target.closest('.add'))add(item(a.dataset.file));else if(e.target.closest('.assetView'))viewMedia(a.dataset.file)}
@@ -1429,7 +2079,7 @@ $('#refs').onclick=e=>{
  }else viewMedia(t.dataset.file)
 }
 document.ondragstart=e=>{let el=e.target.closest('[data-file]');if(el)e.dataTransfer.setData('application/tela',el.dataset.file)}
-document.ondragover=e=>{e.preventDefault();let el=e.target.closest('.compose,.bin,#stage');if(el)el.classList.add('drag')}
+document.ondragover=e=>{e.preventDefault();if(isImagePage()&&e.target.closest('.monitor')){e.dataTransfer.dropEffect='none';return}let el=e.target.closest('.compose,.bin,#stage');if(el)el.classList.add('drag')}
 document.ondragleave=e=>{e.target.closest('.drag')?.classList.remove('drag')}
 document.ondrop=safe(async e=>{
  e.preventDefault();$$('.drag').forEach(x=>x.classList.remove('drag'))
@@ -1437,6 +2087,7 @@ document.ondrop=safe(async e=>{
   const clip=e.dataTransfer.getData('application/tela')
   return clip?sendSuper(clip):importSuper(e.dataTransfer.files[0])
  }
+ if(isImagePage()&&e.target.closest('.monitor'))return
  let file=e.dataTransfer.getData('application/tela'),slot=e.target.closest('[data-slot]')?.dataset.slot||(e.target.closest('.compose')?{frames:'first',ref:'refs',dub:'source',extend:'source'}[d.mode]:'')
  const bin=e.target.closest('[data-bin]')?.dataset.bin
  if(file&&bin){
@@ -1444,12 +2095,13 @@ document.ondrop=safe(async e=>{
    if(!pool.some(a=>a.file===file))return say('请先将文件加入素材库')
    await act('bins',{folder:bin.startsWith('/')?'':bin,file});selectBin(bin);return
  }
+ if(isImagePage()&&e.target.closest('.compose')&&!slot)slot='refs'
  if(file)return slot?add(item(file),slot):preview(file,true)
  const entries=[...e.dataTransfer.items].map(i=>i.webkitGetAsEntry?.()).filter(Boolean)
  const grouped=entries.some(i=>i.isDirectory),files=[...e.dataTransfer.files]
  if(bin==='/refs')slot='refs'
   const target=bin??(grouped?'':selectedBin)
- if(files.length||entries.length)await upload(grouped?await droppedFiles(entries):files,slot,target)
+ if(files.length||entries.length)await upload(grouped?await droppedFiles(entries):files,slot,target,isImagePage()&&!!e.target.closest('.compose'))
 })
 function expandPrompt(expanded){
  const button=$('#editor')
@@ -1492,7 +2144,17 @@ $$('input[data-key],select[data-key]').forEach(el=>{
    else pro.spectral=v+(suffix?':'+suffix:'')
    return set({spectral:v!=='off',pro},true)
   }
-  if(k==='dit')p.loraMode=cfg.files[v]?.quant==='int8'?'fold':'branch'
+  if(k==='dit'){
+   p.loraMode=canFold(v)?'fold':'branch'
+   if(h3Family(v)!==h3Family()){
+    const fits=id=>!cfg.files[id]?.mode||cfg.files[id].mode===h3Family(v)
+    if(!fits(d.lora))Object.assign(p,{lora:'',sampler:'euler',cfg:4.5,steps:32,schedule:false,shift:'12/3'})
+    if(d.pro.extraLoras){
+     p.pro={...d.pro,extraLoras:d.pro.extraLoras.filter(r=>fits(r.id))}
+     if(!p.pro.extraLoras.length)delete p.pro.extraLoras
+    }
+   }
+  }
   if(k==='lora'){
    if(!v&&d.pro?.extraLoras?.length){
     const [first,...rest]=d.pro.extraLoras
@@ -1510,7 +2172,12 @@ $$('input[data-key],select[data-key]').forEach(el=>{
   set(p,true)
  }
 })
-bind('reset',()=>{if(askUI('恢复默认生成参数？保留提示词和素材。'))set({...defaults(),view:d.view,prompt:d.prompt,refs:d.refs,label:d.label},true)})
+bind('reset',()=>{
+ if(isImagePage()){
+  if(askUI('恢复默认生成参数？保留提示词和素材。'))set({size:'1536x864',sampler:'euler',steps:d.pro.tool==='ideogram'?12:20,cfg:1,seed:-1,vram:'auto'},true)
+  return
+ }
+ if(askUI('恢复默认生成参数？保留提示词和素材。'))set({...defaults(),view:d.view,prompt:d.prompt,refs:d.refs,label:d.label},true)})
 function defaults(){const turbo=cfg.defaultRef==='v2turbo';return {mode:'ref',dit:'sing',lora:'pikaref',text:'awq',audio:'a32',video:'v8',cfg:1,strength:1,size:'1024x576',frames:124,steps:6,shift:'6/3',sampler:'lcm',seed:-1,vram:'auto',sound:true,schedule:true,spark:true,spectral:false,forceAudio:false,loraMode:'fold',anchor:39,keepAudio:true,...cfg.installedDefaults,...(turbo?{dit:'sing2',lora:'pikaturbo',steps:4,shift:'12/3',sampler:'euler',schedule:false,loraMode:'fold'}:{})}}
 // The stepping preference belongs to this operator and project. Only the numeric seed is shared.
 const seedModes=[['fixed','固定'],['inc','递增'],['dec','递减'],['random','随机']]
@@ -1648,6 +2315,13 @@ async function saveMediaAs(e){
 }
 for(const id of ['download','srDownload','viewerSave'])bind(id,saveMediaAs)
 bind('openOutput',()=>api('/api/folder',{id:'outputs'}))
+bind('paintCurrent',()=>{
+ if(item(showing)?.type!=='image')return
+ if(imageMode()!=='mask')$('[data-still=mask]').click()
+ imageLibrary(false)
+ pictureField('canvas',showing)
+ $('#paintMask').click()
+})
 bind('use',()=>add(item(showing)));bind('play',play)
 $('#media').onclick=safe(async e=>{if(e.target.tagName==='VIDEO')await play()})
 for(const id of ['mute','wipeMute'])bind(id,toggleMute)
@@ -1666,11 +2340,14 @@ srPlayer.onvolumechange=()=>{
 const isUpscale=p=>Object.hasOwn(cfg.upscalers,p.mode)
 const srFamily=model=>cfg.upscalers[model]?.family
 const isMp4=m=>m?.type==='video'&&m.file.endsWith('.mp4')
+const canUpscale=m=>isMp4(m)||m?.type==='image'
+const srIsImage=()=>item(srSource)?.type==='image'
+const videoFields=new Set(['interval','audio','pixFmt','crf','batch','overlap'])
 let srProject='',srSource='',srOutput='',srBusy=false,srActive='',srVersion=''
 function updateUpscaleNavigation(open){
- const button=$('#srOpen')
- button.setAttribute('aria-pressed',String(open))
- button.innerHTML=open?icon('left')+'<span>返回</span>':'<span>超分高清</span>'+icon('right')
+ $('#srOpen').setAttribute('aria-pressed',String(open))
+ $('#videoPage').setAttribute('aria-pressed',String(!open&&!isImagePage()))
+ $('#imagePage').setAttribute('aria-pressed',String(!open&&isImagePage()))
 }
 function leaveSuper(){
  closeWipe()
@@ -1679,10 +2356,11 @@ function leaveSuper(){
  document.body.classList.remove('superPage')
  updateUpscaleNavigation(false)
  srProject=srSource=srOutput=srActive=srVersion=''
+ syncBar()
  if(location.hash==='#upscale')history.replaceState(null,'',location.pathname)
 }
 const srRemember=new Map()
-const activeFields=(model=d.upscaleModel)=>cfg.upscaleFields.filter(f=>!f.model||f.model===srFamily(model))
+const activeFields=(model=d.upscaleModel,image=srIsImage())=>cfg.upscaleFields.filter(f=>(!image||!videoFields.has(f.key))&&(!f.model||f.model===srFamily(model)))
 const srId=f=>'sr'+f.field.slice(7)
 const srSnapshot=()=>JSON.stringify([live.pid,srSource,d.upscaleModel,...activeFields().map(f=>d[f.field])])
 const srMemory=(v)=>Number.parseFloat(v)/(/mi?b$/i.test(v)?1024:1)
@@ -1693,7 +2371,7 @@ function srValidate(){
  const errors=[]
  if(srFamily(d.upscaleModel)==='seedvr2'){
   if(d.upscaleTile&&d.upscaleTileOverlap>=d.upscaleTile)errors.push('分块重叠需小于分块尺寸')
-  if(d.upscaleBatch&&d.upscaleOverlap>=(d.upscaleBatch-1)/4+1)errors.push('请减小时间重叠或增加每批帧数')
+  if(!srIsImage()&&d.upscaleBatch&&d.upscaleOverlap>=(d.upscaleBatch-1)/4+1)errors.push('请减小时间重叠或增加每批帧数')
  }
  return errors[0]||''
 }
@@ -1761,7 +2439,7 @@ function drawSuperControls(model){
  if(fixed)$('#srFixedScale').value=superScale()+'×'
  for(const f of cfg.upscaleFields){
   const id=srId(f),el=$('#'+id),row=el.closest('.srField'),auto=$('#'+id+'Auto'),slider=$('#'+id+'Range')
-  row.hidden=!!f.model&&f.model!==srFamily(model)
+  row.hidden=!!f.model&&f.model!==srFamily(model)||srIsImage()&&videoFields.has(f.key)
   if(row.hidden)continue
   const value=d[f.field]??f.default,automatic=!!auto&&value===(f.memory?'auto':0)
   if(auto){
@@ -1781,16 +2459,17 @@ function drawSuperControls(model){
    range(slider)
   }
  }
+ for(const group of $$('#srFields details'))group.hidden=!group.querySelector('.srField:not([hidden])')
 }
 function superScale(){return srFamily(d.upscaleModel)==='seedvr2'?(d.upscaleScale??2):2}
 function superSize(){
  const factor=Math.fround(superScale())
- const edge=n=>Math.max(2,Math.floor(n*factor+.5)&~1)
+ const edge=n=>srIsImage()?Math.max(1,Math.round(n*factor)):Math.max(2,Math.floor(n*factor+.5)&~1)
  const dims=$('#srIn').textContent.split(' × ').map(Number)
  if(dims.length===2)$('#srOut').textContent=dims.map(edge).join(' × ')
 }
 function superInfo(p){
- const rows=activeFields(p.mode).map(f=>{
+ const rows=activeFields(p.mode,['relay','seed'].includes(p.pro?.tool)).map(f=>{
   const v=p[f.key]??f.default
   const label=f.memory?srMemoryLabel(v):f.values?.[v]??(f.automatic&&v===0?'自动':f.key==='seed'&&v===-1?'随机':String(v)+(f.unit||''))
   return '<dt>'+f.title+'</dt><dd>'+esc(label)+'</dd>'
@@ -1803,12 +2482,35 @@ bind('srReset',async()=>{
  updateSuperPage()
  await flush()
 })
-function showSuper(file,at=0,playing=false){
+function pictureCompare(on){
+ $('#srAfter').hidden=$('#srSplit').hidden=!on
+ $('#srCompare').classList.toggle('on',on)
+ $('#srCompare').setAttribute('aria-pressed',String(on))
+ if(on)$('#srAfter').src=url(item(srOutput))
+ else $('#srAfter').removeAttribute('src')
+}
+$('#srSplit').oninput=e=>$('#srImages').style.setProperty('--split',e.target.value+'%')
+const srViews=new Map()
+function rememberSuper(){
+ if(srProject&&srSource)srViews.set(srProject,{signature:srSnapshot(),active:srActive,output:srOutput})
+}
+function showSuper(file,at=0,playing=false,opening=false){
  closeWipe()
  const clip=item(file)
  srActive=clip?file:''
+ if(!opening)rememberSuper()
+ $('#srClearPreview').disabled=!clip
  $('#srName').textContent=clip?.name||''
- srPlayer.hidden=!clip;$('#srBrowse').hidden=!!clip
+ const image=clip?.type==='image'
+ pictureCompare(false)
+ $('#srImages').hidden=!image
+ const pic=$('#srPicture')
+ pic.onload=null;pic.removeAttribute('src')
+ if(image){
+  pic.onload=()=>{if(srActive===file&&file===srSource){$('#srIn').textContent=pic.naturalWidth+' × '+pic.naturalHeight;superSize()}}
+  pic.src=url(clip)
+ }
+ srPlayer.hidden=!clip||image;$('#srBrowse').hidden=!!clip||!!srSource
  $('#srOriginal').classList.toggle('on',!!clip&&file===srSource)
  $('#srResult').classList.toggle('on',!!clip&&file===srOutput)
  srPlayer.pause()
@@ -1822,22 +2524,22 @@ function showSuper(file,at=0,playing=false){
   if(at)srPlayer.currentTime=Math.min(at,srPlayer.duration)
   if(playing)srPlayer.play().catch(()=>{})
  }
- if(clip)srPlayer.src=url(clip)
+ if(clip&&!image)srPlayer.src=url(clip)
  else {srPlayer.removeAttribute('src');srPlayer.load()}
 }
-function updateSuperPage(completedFile=''){
+function updateSuperPage(){
  if(srPage.hidden)return
  if(!live||live.pid!==srProject){leaveSuper();return}
- const available=new Set([...pool.map(m=>m.file),...historyJobs().filter(j=>resultExt(j)==='.mp4').map(resultFile),srSource])
- const clips=[...mediaIndex.values()].filter(m=>isMp4(m)&&available.has(m.file))
- if(!isMp4(item(srSource))){
+ const available=new Set([...pool.map(m=>m.file),...historyJobs().filter(j=>['image','video'].includes(resultType(j))).map(resultFile),srSource])
+ const clips=[...mediaIndex.values()].filter(m=>canUpscale(m)&&available.has(m.file))
+ if(!canUpscale(item(srSource))){
   srSource='';srOutput=''
   if(srActive)showSuper('')
   $('#srIn').textContent=$('#srOut').textContent='—'
  }
  const version=JSON.stringify([srSource,clips.map(m=>[m.file,m.name])])
  if(srVersion!==version){
-  opts('#srSelect',[['','选择项目视频',true],...clips.map(m=>[m.file,m.name])],srSource)
+  opts('#srSelect',[['','选择图片或 MP4',true],...clips.map(m=>[m.file,m.name])],srSource)
   srVersion=version
  }
  const model=d.upscaleModel||'relayvsr'
@@ -1854,15 +2556,27 @@ function updateSuperPage(completedFile=''){
  const result=matching.filter(j=>j.status==='done').sort((a,b)=>(b.end||b.start)-(a.end||a.start))[0]
  const last=srOutput
  srOutput=result?resultFile(result):''
- if(completedFile&&completedFile===srOutput&&wipePanel.hidden)showSuper(srOutput)
- else if(last&&last!==srOutput&&srActive===last)showSuper(srOutput||srSource,srPlayer.currentTime,!srPlayer.paused)
+ const saved=srViews.get(srProject)
+ const same=saved?.signature===srSnapshot()
+ if(wipePanel.hidden&&srSource){
+  if(srOutput&&last!==srOutput&&(!same||saved.output!==srOutput))showSuper(srOutput)
+  else if(!last&&same&&saved.active!==srActive&&[srSource,srOutput,''].includes(saved.active))showSuper(saved.active)
+  else if(last&&last!==srOutput&&srActive===last)showSuper(srOutput||srSource,srPlayer.currentTime,!srPlayer.paused)
+  rememberSuper()
+ }
  $('#srDownload').hidden=!result
  $('#srResult').hidden=!result
- refreshWipe(clips,result)
+ $('#srOriginal').textContent=uiText(srIsImage()?'原图':'原片')
+ if(srIsImage()){
+  $('#compareFiles').hidden=true
+  $('#srSwitch').hidden=$('#srCompare').hidden=!result
+  if(last!==srOutput)pictureCompare(false)
+ }else refreshWipe(clips.filter(isMp4),result)
+ if(srSource&&!srActive)$('#srSwitch').hidden=false
  if(result){
   $('#srDownload').href='/clip/'+srOutput
-  $('#srDownload').download=cleanLabel(item(srSource).name).replace(/\.mp4$/i,'')+'-'+model+'-'+factor+'x'+
-    (model==='relayvsr'?'-d'+d.upscaleDetail+'-i'+d.upscaleInterval:'')+'.mp4'
+  $('#srDownload').download=cleanLabel(item(srSource).name).replace(/\.[^.]+$/i,'')+'-'+model+'-'+factor+'x'+
+    (model==='relayvsr'?'-d'+d.upscaleDetail+(srIsImage()?'':'-i'+d.upscaleInterval):'')+resultExt(result)
  }
  const pendingRun=runs.find(j=>(j.id===live.running?.id||live.queue.some(q=>q.id===j.id))&&
    activeFields(model).every(f=>{
@@ -1878,7 +2592,7 @@ function updateSuperPage(completedFile=''){
 function openSuper(file){
  window.closePair?.()
  if(!live)return
- const src=isMp4(item(file))?file:''
+ const src=canUpscale(item(file))?file:''
  moving()?.pause()
  srProject=live.pid;srSource=src;srOutput=''
  srPage.hidden=false
@@ -1886,10 +2600,10 @@ function openSuper(file){
  updateUpscaleNavigation(true)
  if(location.hash!=='#upscale')history.replaceState(null,'','#upscale')
  $('#srIn').textContent=$('#srOut').textContent='—'
- showSuper(src);updateSuperPage()
+ showSuper(src,0,false,true);updateSuperPage();syncBar()
 }
 async function sendSuper(file){
- if(!isMp4(item(file)))return say('请选择 MP4 视频')
+ if(!canUpscale(item(file)))return say(uiText('请选择图片或 MP4'))
  const pid=live.pid
  if(d.upscaleSource!==file)set({upscaleSource:file})
  await flush()
@@ -1897,15 +2611,16 @@ async function sendSuper(file){
 }
 async function importSuper(file){
  if(!file)return
- if(!/\.mp4$/i.test(file.name)||file.size>512*1024*1024||!file.size)return say('请选择不超过 512 MB 的 MP4')
+ if(!/\.(mp4|png|jpe?g|webp)$/i.test(file.name)||file.size>512*1024*1024||!file.size)return say(uiText('请选择不超过 512 MB 的图片或 MP4'))
  const pid=live.pid
  await flush()
  if(pid!==live.pid)return
- const input=await api('/upload/mp4',{referenceOnly:true},file)
+ const input=await api('/upload/'+file.name.split('.').pop().toLowerCase(),{referenceOnly:true},file)
  await sync(true)
  if(pid===live.pid&&!srPage.hidden)await sendSuper(input.file)
 }
-bind('srOpen',()=>srPage.hidden?openSuper(d.upscaleSource):leaveSuper())
+bind('srOpen',async()=>{if(srPage.hidden){await flush();openSuper(d.upscaleSource)}})
+bind('srClearPreview',()=>{showSuper('');updateSuperPage()})
 bind('srClear',async()=>{set({upscaleSource:''});openSuper('');await flush()})
 bind('upscale',()=>sendSuper(showing))
 bind('srOriginal',()=>showSuper(srSource,srPlayer.currentTime,!srPlayer.paused))
@@ -1919,15 +2634,30 @@ $('#srModel').onchange=safe(async e=>{
  updateSuperPage()
  await flush()
 })
-reel.oncontextmenu=e=>{
- const card=e.target.closest('.take')
- if(!card)return
- const file=card.dataset.id+'.mp4'
- if(!isMp4(item(file)))return
+function resultActions(e){
+ const card=e.target.closest('[data-id]')
+ const j=card&&historyJobs().find(j=>j.id===card.dataset.id)
+ if(!j||j.status!=='done'||!resultType(j))return
+ const file=resultFile(j),video=canUpscale(item(file))
+ const projects=Object.entries(live.projects).filter(([k])=>k!=='general')
+ const copy=live.pid==='general'&&projects.length
+ if(!video&&!copy)return
  e.preventDefault()
- modal('视频操作','<div class="row"><span class="cut grow">'+esc(item(file).name)+'</span><button id="sendSuper">'+icon('upscale')+'发送到超清</button></div>',true)
- bind('sendSuper',()=>{closeDlg();return sendSuper(file)})
+ modal('作品操作','<div class="row"><span class="cut grow">'+esc(j.outputName||j.label||file)+'</span>'+
+ (video?'<button id="sendSuper">'+icon('upscale')+'发送到超清</button>':'')+'</div>'+
+ (copy?'<div class="row"><select id="copyTarget" class="grow" aria-label="项目"></select><button id="copyResult">加入项目</button></div>':''),true)
+ if(video)bind('sendSuper',()=>{closeDlg();return sendSuper(file)})
+ if(copy){
+  opts('#copyTarget',projects,projects[0][0])
+  bind('copyResult',async()=>{
+   const btn=$('#copyResult');btn.disabled=true
+   try{await act('copy-result',{target:$('#copyTarget').value,job:j.id});closeDlg();say(uiText('已复制到项目素材库'))}
+   finally{btn.disabled=false}
+  })
+ }
 }
+reel.oncontextmenu=resultActions
+$('#pictureStrip').oncontextmenu=resultActions
 bind('srStart',async()=>{
  if(srBusy||!srSource||srPage.hidden)return
  if(srValidate())return say(srValidate())
@@ -1948,7 +2678,10 @@ bind('srStart',async()=>{
 })
 
 async function submit(dry){
- if(window.segmentsUI?.active())return window.segmentsUI.submit(dry)
+ if(isImagePage()){
+  if(d.pro.tool!=='still'&&!$('#pictureCheckpoint').value)return say('请选择模型')
+  if(imageMode()==='mask'&&(!$('#pictureCanvas').value||!$('#pictureMatte').value))return say('请选择原图和遮罩')
+ }else if(window.segmentsUI?.active())return window.segmentsUI.submit(dry)
  for(const el of $$('label:not([hidden]) input[data-seconds]'))if(!el.checkValidity()){showInspector('genTab');el.reportValidity();return}
  if(!d.prompt.trim()&&!d.pro?.shots?.length&&!['relay','seed','refmod'].includes(d.pro?.tool))return $('#prompt').focus(),say('请输入提示词')
  if(d.mode==='ref'&&!d.refs.length&&!['still','image','ideogram','relay','seed'].includes(d.pro?.tool)&&!['refmod','first','last','canvas','control','shots'].some(k=>d.pro?.[k]))return say('从素材库拖入参考，或选择文生视频')
@@ -1957,6 +2690,15 @@ async function submit(dry){
  $('#run').disabled=true
  try{
   await flush()
+  if(!dry){
+   const count=$('#batchCount')
+   if(!count.value||!count.reportValidity())return count.focus()
+   if(+count.value>1){
+    const mode=seedMode()
+    await studioAction('batch',{variants:batchVariants(+count.value,mode),seedStep:seedStep(mode)})
+    openTab('queue');return
+   }
+  }
   const j=await api(dry?'/api/check':'/api/render',{pid:live.pid,rev:live.project.rev,seedStep:seedStep(seedMode())})
   if(dry){modal('命令预览','<pre>'+esc(j.cmd)+'</pre><button class="linebtn" id="copy">复制命令</button>');bind('copy',()=>navigator.clipboard.writeText(j.cmd));return}
   openTab('queue');await sync(true);say('任务已提交')
@@ -1964,7 +2706,7 @@ async function submit(dry){
 }
 bind('cmd',()=>submit(true));bind('run',()=>submit(false))
 document.onkeydown=e=>{
- if(dlg.open||mediaViewer.open||runShortcut(e))return
+ if(dlg.open||mediaViewer.open||$('#maskEditor').open||runShortcut(e))return
  if(!srPage.hidden){
   if(e.key==='Escape'&&!document.fullscreenElement)leaveSuper()
   return
@@ -2020,6 +2762,58 @@ function sizing(){
  window.addEventListener('resize',fit);fit();return reset
 }
 const resetLayout=sizing()
+const pictureSizing=(()=>{
+ const main=$('main'),strip=$('#pictureStrip')
+ const controls=[
+  ['imageShelf','--image-shelf',false],
+  ['imageWidth','--image-width',true],
+  ['imageHeight','--image-height',false]
+ ]
+ const store=key=>'tw'+key
+ function fit(){
+  if(!document.body.classList.contains('imagePage')||!main.clientWidth)return
+  const w=main.clientWidth,h=main.clientHeight
+  function dimension(index,min,max,def){
+   const [id,key]=controls[index],el=$('#'+id)
+   const px=Math.round(Math.max(min,Math.min(max,Number(localStorage.getItem(store(key)))||def)))
+   main.style.setProperty(key,px+'px')
+   for(const [attr,value] of Object.entries({min,max,now:px}))el.setAttribute('aria-value'+attr,Math.round(value))
+   return px
+  }
+  dimension(0,54,Math.max(64,Math.min(340,h-242)),Math.min(115,h*.135))
+  dimension(1,Math.min(320,w*.36),Math.max(w*.43,w-485),w*.45)
+  dimension(2,Math.min(178,h*.43),Math.max(180,h-200),Math.max(216,h*.32))
+ }
+ for(const [id,key,horizontal] of controls){
+  const el=$('#'+id)
+  const current=()=>Number(el.getAttribute('aria-valuenow'))
+  const sign=id==='imageHeight'?1:-1
+  const save=px=>{localStorage.setItem(store(key),Math.max(1,px));fit()}
+  el.title=uiText('拖动调整大小，双击还原布局')
+  el.ondblclick=()=>{localStorage.removeItem(store(key));fit()}
+  el.onkeydown=e=>{
+   const keys=horizontal?['ArrowLeft','ArrowRight']:['ArrowUp','ArrowDown']
+   if(e.key==='Home')el.ondblclick()
+   else if(keys.includes(e.key))save(current()+sign*(keys[0]===e.key?-1:1)*(e.shiftKey?32:8))
+   else return
+   e.preventDefault();e.stopPropagation()
+  }
+  el.onpointerdown=e=>{
+   if(e.button!==0)return
+   e.preventDefault()
+   const pos=ev=>horizontal?ev.clientX:ev.clientY,start=pos(e),base=current()
+   el.setPointerCapture(e.pointerId)
+   el.onpointermove=ev=>save(base+sign*(pos(ev)-start))
+   el.onlostpointercapture=()=>el.onpointermove=null
+  }
+ }
+ new ResizeObserver(fit).observe(main)
+ strip.onwheel=e=>{
+  if(strip.scrollWidth<=strip.clientWidth||Math.abs(e.deltaX)>=Math.abs(e.deltaY))return
+  e.preventDefault();strip.scrollLeft+=e.deltaY
+ }
+ return fit
+})()
 async function boot(){
 
  applySize()

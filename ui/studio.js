@@ -6,7 +6,7 @@ const toFrames=seconds=>Math.round(seconds*h3Fps)
 const resultExt=j=>({still:'.png',image:'.png',ideogram:'.png',relay:'.png',seed:'.png',refmod:'.safetensors',wav:'.wav'}[j?.params?.pro?.tool]||'.mp4')
 const resultFile=j=>j.id+resultExt(j)
 const resultType=j=>({'.png':'image','.wav':'audio','.mp4':'video'}[resultExt(j)])
-const studioNames={liteca:'LiteCa',h264_nvenc:'NVENC',libx264:'x264',render:'单次渲染',serve:'常驻服务',off:'关闭',on:'开启',auto:'自动',host:'内存',sidecar:'独立 JSON',embed:'嵌入文件',none:'无',linear:'线性',vae:'TAEH3',still:'单帧输出',image:'H3 Image',ideogram:'Ideogram 4.6',relay:'RelayVSR 图片超分',seed:'SeedVR2 7B 图片超分',remake:'Viggle Remake',refmod:'创建 RefMod',wav:'配音导出 WAV'}
+const studioNames={liteca:'LiteCa',h264_nvenc:'NVENC',libx264:'x264',render:'卸载模型',serve:'保留模型',off:'关闭',on:'开启',auto:'自动',host:'内存',sidecar:'独立 JSON',embed:'嵌入文件',none:'无',linear:'线性',vae:'TAEH3',still:'单帧输出',image:'H3 Image',ideogram:'Ideogram 4.6',relay:'RelayVSR 图片超分',seed:'SeedVR2 7B 图片超分',remake:'Viggle Remake',refmod:'创建 RefMod',wav:'配音导出 WAV'}
 const studioAction=(actName,data={})=>act('studio',{act:actName,rev:live.project.rev,...data})
 function studioSelect(items,val,attrs='',empty=''){
  const opts=(empty?['<option value="">'+esc(empty)+'</option>']:[]).concat(items.map(([k,t])=>'<option '+(k===val?'selected ':'')+'value="'+esc(k)+'">'+esc(t)+'</option>'))
@@ -16,11 +16,12 @@ function studioSelect(items,val,attrs='',empty=''){
 const availableFiles=kind=>Object.values(cfg.files).filter(f=>f.kind===kind&&f.installed).map(f=>[f.id,f.title+' '+f.code])
 const mediaChoices=kind=>[...mediaIndex.values()].filter(m=>({visual:['image','video'],sound:['video','audio'],video:['video'],image:['image']}[kind]||[]).includes(m.type)).map(m=>[m.file,m.name])
 function studioRow([key,title,type,hint],obj,prefix='op-'){
+ if(key==='resident')title='生成后'
  if(type==='weight'&&cfg.upscalePaths?.[key])hint=cfg.upscalePaths[key]
  const val=obj[key]??'',attr='id="'+prefix+key+'" data-pro="'+key+'" title="'+esc(hint)+'"'
  let html
  if(type.includes('|')){
-  const keys=type.split('|')
+  const keys=type.split('|').filter(v=>key!=='tool'||!['still','image','ideogram'].includes(v))
   // A default that is already a choice needs no separate placeholder.
   const preset=key==='resident'?'serve':keys.find(v=>v===hint||studioNames[v]===hint)
   const items=keys.filter(Boolean).map(v=>{
@@ -49,8 +50,21 @@ function studioRow([key,title,type,hint],obj,prefix='op-'){
 }
 let lastPreview='',previewJob='',previewIndex=0
 const seenPreviews=new Set()
+function jobPage(job){
+ const params=job.params||(!job.mode&&jobs.find(entry=>entry.id===job.id)?.params)
+ const tool=job.tool||params?.pro?.tool
+ if(isUpscale(params||job)||['relay','seed'].includes(tool))return 'upscale'
+ return imageTool(tool)?'image':'video'
+}
+function monitorPage(){
+ return !srPage.hidden?'upscale':isImagePage()?'image':'video'
+}
+function monitorOwns(job){
+ return !!job&&(job.pid||'local')===live.pid&&jobPage(job)===monitorPage()
+}
 function usesSamplingMonitor(job){
- return !!job&&job.pid===live.pid&&!isUpscale(jobs.find(entry=>entry.id===job.id)?.params||{})
+ if(!monitorOwns(job)||!srPage.hidden)return false
+ return !isImagePage()||!!(job.previewEnabled||job.preview)
 }
 async function drawSampling(r){
  const pic=$('#sampleFrame'),button=$('#livePreview')
@@ -60,8 +74,8 @@ async function drawSampling(r){
  const monitor=pic.closest('.monitor')
  if(local&&!monitor.classList.contains('sampling'))moving()?.pause()
  monitor.classList.toggle('sampling',Boolean(local))
- button.hidden=!local
- const message=enabled?'等待首张预览':'当前任务未输出预览帧'
+ button.hidden=!enabled
+ const message=enabled?(!r.preview&&/step [1-9]\d*\//.test(r.log||'')?'引擎未返回预览帧':'等待首张预览'):'当前任务未输出预览帧'
  if(status.textContent!==uiText(message))status.textContent=uiText(message)
  if(!local||!enabled||!r.preview||previewJob!==r.id){
   pic.hidden=true
@@ -78,7 +92,7 @@ async function drawSampling(r){
  if(lastPreview===tag)return
  lastPreview=tag
  try{
-  const res=await fetch('/api/preview?frame='+index,{headers:{'X-Local-UI':key},cache:'no-store'})
+  const res=await fetch('/api/preview?frame='+index+'&job='+encodeURIComponent(r.id),{headers:{'X-Local-UI':key},cache:'no-store'})
   if(lastPreview!==tag)return
   if(res.status!==200){lastPreview='';return}
   // The workspace allows data images, but not blob URLs.
@@ -120,9 +134,9 @@ function activate(page){
 let loraSig=''
 function drawLoras(){
  const box=$('#loraStack'),rows=d.pro?.extraLoras||[]
- const mode=['ref','dub'].includes(d.mode)?'ref':'fl'
+ const mode=h3Family()
  const choices=Object.values(cfg.files).filter(f=>f.kind==='lora'&&f.installed&&(!f.mode||f.mode===mode)&&f.id!==d.lora&&(f.id!=='flowfl'||d.mode==='text'))
- const key=JSON.stringify([live.pid,d.lora,mode,rows,choices.map(f=>[f.id,f.title,f.code])])
+ const key=JSON.stringify([live.pid,d.lora,mode,canFold(),rows,choices.map(f=>[f.id,f.title,f.code])])
  if(key===loraSig)return
  loraSig=key
  const available=i=>choices.filter(f=>!rows.some((v,j)=>j!==i&&v.id===f.id)).map(f=>[f.id,f.title+' '+f.code])
@@ -135,6 +149,7 @@ function drawLoras(){
    '<input type="number" min="-2" max="2" step="0.05" data-val="strength" aria-label="强度" value="'+esc(r.strength)+'"></label>'+
    '<label>加载方式'+studioSelect([['branch','Branch'],['fold','Fold'],['ref','Ref']],r.load,'data-val="load" aria-label="加载方式"')+'</label></div>'
  }).join('')
+ for(const fold of box.querySelectorAll('[data-val=load] option[value=fold]'))fold.disabled=!canFold()
  for(const slider of box.querySelectorAll('input[type=range]'))range(slider)
  const items=available(-1)
  $('#nextLoraRow').hidden=!d.lora||!items.length||rows.length>=64
@@ -157,7 +172,7 @@ function initLoras(){
   const rows=structuredClone(d.pro?.extraLoras||[])
   if(el.id==='nextLora'){
    if(!el.value||rows.some(r=>r.id===el.value)||d.lora===el.value)return
-   rows.push({id:el.value,strength:1,load:cfg.files[d.dit]?.quant==='int8'?'fold':'branch'})
+   rows.push({id:el.value,strength:1,load:canFold()?'fold':'branch'})
   }else{
    const i=+el.closest('.stackRow').dataset.idx
    if(el.dataset.val==='id'&&!el.value)rows.splice(i,1)
@@ -206,7 +221,7 @@ function showInspector(id){
  refreshShotPanel()
 }
 function shotState(){
- return JSON.stringify([live.pid,d.pro,d.refs,[...mediaIndex.values()].map(m=>[m.file,m.name])])
+ return JSON.stringify([live.pid,d.mode,d.pro,d.refs,[...mediaIndex.values()].map(m=>[m.file,m.name])])
 }
 function refreshShotPanel(){
  const panel=activeTools()
@@ -218,6 +233,7 @@ function refreshShotPanel(){
  const scroll=panel.scrollTop,x=d.pro||{}
  const tao=/taomate|^upsampler[.]safetensors$/i.test(x.latent||'')
  const visible=([k])=>{
+  if(['first','last','pins','ref-mask','refmod'].includes(k))return d.mode==='ref'
   if(k==='taoSteps'||k==='taoDenoise')return tao
   if(k==='split')return !tao
   if(k==='checkpoint')return ['image','ideogram','remake'].includes(x.tool)
@@ -388,7 +404,7 @@ async function startFolder(){
  if(!window.showDirectoryPicker)throw Error('需要使用本机 Edge 或 Chrome')
  const root=await showDirectoryPicker({mode:'read'}),pid=live.pid
  if(!askUI('同步「'+root.name+'」中的媒体到当前项目？新增或修改的文件将作为新素材导入，关闭网页停止同步。'))return
- const state=watchDir={pid,root},types=$('#files').accept.split(',')
+ const state=watchDir={pid,root},types=mediaAccept.split(',')
  async function scanFolder(h,path){
   for await(const child of h.values()){
    if(watchDir!==state||live.pid!==pid)return
@@ -409,7 +425,20 @@ async function startFolder(){
 }
 const presetKeys='mode dit lora text video audio size frames steps strength cfg shift sampler seed vram sound schedule spark spectral loraMode forceAudio anchor keepAudio'.split(' ')
 const getPresets=()=>JSON.parse(localStorage.twRecipes||'[]')
-const paramsOf=draft=>Object.fromEntries(presetKeys.filter(k=>Object.hasOwn(draft,k)).map(k=>[k,draft[k]]))
+const savedProKeys='tool checkpoint pictureVae pictureText pictureQuant pictureLora pictureStrength pictureLoras snapback extraLoras spectral shift knots guidance slg'.split(' ')
+function paramsOf(draft,restore=false){
+ const values=Object.fromEntries(presetKeys.filter(k=>Object.hasOwn(draft,k)).map(k=>[k,draft[k]]))
+ const pro=restore?{...d.pro}:{}
+ for(const k of savedProKeys){
+  if(Object.hasOwn(draft.pro||{},k))pro[k]=structuredClone(draft.pro[k])
+  else if(draft.pro)delete pro[k]
+ }
+ if(restore&&isImagePage()){
+  delete values.mode
+  if(draft.pro?.tool!==d.pro.tool&&imageMode()==='mask')throw Error(uiText('请先退出局部重绘'))
+ }
+ return {...values,pro}
+}
 const shortcuts={undoEdit:['撤销草稿','Ctrl+KeyZ'],redoEdit:['重做草稿','Ctrl+KeyY'],play:['播放 / 暂停','Space'],back:['上一帧','ArrowLeft'],next:['下一帧','ArrowRight'],run:['生成','Ctrl+Enter'],focus:['专注视图',''],settings:['工作台设置','']}
 const hotkey=e=>(e.ctrlKey?'Ctrl+':'')+(e.altKey?'Alt+':'')+(e.shiftKey?'Shift+':'')+e.code
 function runShortcut(e){
@@ -441,10 +470,26 @@ function runShortcut(e){
  }
  return false
 }
-async function studioManage(page='批量生成'){
+function batchVariants(n,mode,axis='',values=[]){
+ const first=initialSeed()
+ return Array.from({length:n},(_,i)=>{
+  const row={seed:seedAt(first,mode,i),label:pad(i+1)+'-'+cleanLabel(d.label||uiText('批次'))}
+  if(axis){
+   const value=values[i]
+   if(axis==='sampler')row.sampler=value
+   else{
+    if(!Number.isFinite(Number(value)))throw Error(uiText('请检查次数和对应取值'))
+    if(axis.startsWith('lora:'))row.loraAdjustment={index:Number(axis.slice(5)),strength:Number(value)}
+    else row[axis]=Number(value)
+   }
+  }
+  return row
+ })
+}
+async function openPanel(page){
  await flush()
- const pid=live.pid,rev=live.project.rev,groups=['批量生成','生成预设','素材管理','项目文件']
- panel('工作台工具',groups,page)
+ const pid=live.pid,rev=live.project.rev
+ modal(page,'<div class="studioContent actionPanel"><div id="opBody"></div><div id="opAlert" role="alert" hidden></div></div>')
  const op=async(actName,data={})=>{
   if(pid!==live.pid||rev!==live.project.rev)throw Error('项目已更新，请重新打开')
   return api('/api/studio',{pid,rev,act:actName,...data})
@@ -459,32 +504,37 @@ async function studioManage(page='批量生成'){
   const pane=$('#opBody')
   pane.innerHTML=''
   if(name==='批量生成'){
-   pane.innerHTML=row('生成次数','<input id="opCount" type="number" value="2" min="1" max="32">')+
+   const picture=isImagePage()&&d.pro.tool!=='still'
+   const ids=picture?pictureLoraRows().map(r=>r.id):[d.lora,...(d.pro?.extraLoras||[]).map(r=>r.id)]
+   const axes=ids.flatMap((id,i)=>id?[['lora:'+i,uiText('LoRA 强度')+' '+(i+1)+' ('+id+')']]:[])
+   pane.innerHTML=row('生成次数','<input id="opCount" type="number" value="'+Math.max(2,+$('#batchCount').value||2)+'" min="1" max="32">')+
    row('种子',studioSelect(seedModes,seedMode(),'id="opSeeds"'))+
-   row('比较参数',studioSelect([['','无'],['steps','步数'],['cfg','CFG'],['strength','LoRA 强度'],['sampler','采样器']],'','id="opAxis"'))+
+   row('比较参数',studioSelect([['','无'],['steps','步数'],['cfg','CFG'],...axes,['sampler','采样器']],'','id="opAxis"'))+
    row('各次取值','<input id="opValues" placeholder="每次一个，用逗号分隔">')+
    '<div class="opFooter">'+button('opQueue','批量加入队列')+'</div>'
+   $('#opAxis').onchange=()=>{$('#opValues').closest('.opRow').hidden=!$('#opAxis').value}
+   $('#opAxis').onchange()
    opBind('opQueue',async()=>{
     const n=+$('#opCount').value,k=$('#opAxis').value,seed=$('#opSeeds').value,vals=$('#opValues').value.split(/[,，]/).map(v=>v.trim())
     if(!Number.isInteger(n)||n<1||n>32||k&&(vals.length!==n||vals.some(v=>!v)))throw Error('请检查次数和对应取值')
-    const first=initialSeed()
-    const variants=Array.from({length:n},(_,i)=>({seed:seedAt(first,seed,i),label:pad(i+1)+'-'+cleanLabel(d.label||uiText('批次')),...(k?{[k]:k==='sampler'?vals[i]:Number(vals[i])}:{})}))
+    const variants=batchVariants(n,seed,k,vals)
     await commit('batch',{variants,seedStep:seed===seedMode()?seedStep(seed):0})
     openTab('queue')
    })
   }
   if(name==='生成预设'){
-   let presets=getPresets()
+   const presets=getPresets(),page=isImagePage()?'image':'video'
+   const matches=r=>(r.page||'video')===page
    pane.innerHTML='<div class="opPath">'+button('undoChange','撤销草稿')+button('redoChange','重做草稿')+'</div><hr>'+row('预设名称','<div class="opPath"><input id="recipeName" maxlength="48">'+button('addRecipe','保存当前参数')+'</div>')+
-    presets.map((r,i)=>row(esc(r.name),'<div class="opPath">'+button('applyRecipe'+i,'载入')+button('delRecipe'+i,'删除')+'</div>')).join('')
+    presets.map((r,i)=>!matches(r)?'':row(esc(r.name),'<div class="opPath">'+button('applyRecipe'+i,'载入')+button('delRecipe'+i,'删除')+'</div>')).join('')
    for(const id of ['undo','redo'])opBind(id+'Change',()=>commit(id))
    opBind('addRecipe',()=>{
     const title=$('#recipeName').value.trim()
-    if(!title||presets.some(r=>r.name===title))throw Error('请输入未使用的名称')
-    presets.push({name:title,values:paramsOf(d)});localStorage.twRecipes=JSON.stringify(presets);draw(name)
+    if(!title||presets.some(r=>matches(r)&&r.name===title))throw Error('请输入未使用的名称')
+    presets.push({name:title,page,values:paramsOf(d)});localStorage.twRecipes=JSON.stringify(presets);draw(name)
    })
    presets.forEach((r,i)=>{
-    opBind('applyRecipe'+i,async()=>{if(live.pid!==pid)throw Error('项目已切换');set(paramsOf(r.values),true);await flush();closeDlg()})
+    opBind('applyRecipe'+i,async()=>{if(live.pid!==pid)throw Error('项目已切换');set(paramsOf(r.values,true),true);await flush();closeDlg()})
     opBind('delRecipe'+i,()=>{presets.splice(i,1);localStorage.twRecipes=JSON.stringify(presets);draw(name)})
    })
   }
@@ -506,18 +556,17 @@ async function studioManage(page='批量生成'){
   }
   if(name==='项目文件'){
    pane.innerHTML=row('当前项目','<span class="cut">'+esc(live.project.name)+'</span>')+
-    '<div class="opPath">'+button('opDup','复制项目')+button('opArchive',live.project.archived?'取消归档':'归档')+button('opExport','打包导出')+'</div><hr>'+
-    row('项目包','<select id="opPacks"></select>')+'<div class="opPath">'+button('opImport','导入为新项目')+button('opOpen','打开输出目录')+'</div><p class="opNote">项目包位于输出目录的 Tela Projects 文件夹，包含草稿和素材，不含模型和历史记录。</p>'
+    (live.pid==='general'?'':'<div class="opPath">'+button('opDup','复制项目')+button('opArchive',live.project.archived?'取消归档':'归档')+button('opExport','打包导出')+'</div><hr>')+
+    row('项目包','<select id="opPacks"></select>')+'<div class="opPath">'+button('opImport','导入为新项目')+button('opOpen','打开项目包目录')+'</div><p class="opNote">项目包包含草稿和素材，不含模型和生成记录。</p>'
    opBind('opDup',()=>commit('duplicate'));opBind('opArchive',()=>commit('archive'))
    opBind('opExport',async()=>{const res=await op('export');await draw(name);opError('已保存到 '+res.path)})
-   opBind('opOpen',()=>api('/api/folder',{id:'outputs'}))
+   opBind('opOpen',()=>api('/api/folder',{id:'packages'}))
    opBind('opImport',async()=>{if(!$('#opPacks').value)throw Error('未选择项目包');await commit('import',{name:$('#opPacks').value})})
    const packs=await op('packages')
    if($('#opPacks'))opts('#opPacks',packs.names,packs.names[0])
   }
 
  }
- $('.studioNav').onclick=e=>{if(e.target.dataset.page)draw(e.target.dataset.page).catch(opError)}
  await draw(page)
 }
 // Skip each upstream revision independently. Manual checks always show both projects.
@@ -557,14 +606,17 @@ async function checkStartupUpdates(){
 async function workspaceSettings(){
  await flush()
  const pid=live.pid,spec=cfg.studio
+ const general=pid==='general',defaultPath=general?live.generalDefault:cfg.defaultOutputs
  let base=structuredClone(live.engine||{})
- const engineFields=spec.globalGroups.flatMap(group=>spec.groups[group])
+ const inParams=key=>key==='preview'||key==='preview-image'
+ const engineFields=spec.globalGroups.flatMap(group=>spec.groups[group]).filter(([key])=>!inParams(key))
  const pages={'性能':[],'精度':[],'预览':[],'路径':[],'超分模型':[],'输出':[],'服务':[],'界面':[],'快捷键':[],'更新':[]}
  for(const [i,group] of spec.globalGroups.entries()){
   for(const field of spec.groups[group]){
    const key=field[0]
+   if(inParams(key))continue
    const category=field[2]==='weight'?'超分模型':i===0?'性能':i===1?(key.startsWith('preview')?'预览':'精度'):i===2?(field[2]==='folder'?'路径':'输出'):'服务'
-   pages[category].push(studioRow(field,base))
+   if(!general||key!=='name')pages[category].push(studioRow(field,base))
   }
  }
  const row=(name,inner)=>'<div class="opRow"><span>'+name+'</span><div class="prefControls">'+inner+'</div></div>'
@@ -577,11 +629,15 @@ async function workspaceSettings(){
  pages['预览'].unshift(
   row('预览音量','<input type="range" id="previewVolume" aria-label="预览音量" min="0" max="100"><output id="volumeValue" for="previewVolume"></output><button id="resetVolume">默认</button>'),
   row('播放','<label><input type="checkbox" id="previewMute">静音</label><label><input type="checkbox" id="previewLoop">循环播放</label>'),'<hr>')
- pages['预览'].push('<p class="opNote" id="previewServeHint" hidden></p>')
- pages['输出'].unshift(row('项目根目录','<input type="text" id="videoDirectory" aria-label="项目根目录" autocomplete="off" spellcheck="false">'+
+ if(general)pages['输出'].unshift(
+  row('子目录','<input id="generalFolders" type="text" maxlength="150" value="'+esc(live.generalFolders)+'">'),
+  row('文件命名','<input id="generalName" type="text" maxlength="100" value="'+esc(live.generalName)+'">'),
+  '<p class="opNote">{category} / {day} / {model} / {date} / {seq} / {seed}</p>')
+ const rootLabel=general?'输出目录':'项目根目录'
+ pages['输出'].unshift(row(rootLabel,'<input type="text" id="videoDirectory" aria-label="'+rootLabel+'"  autocomplete="off" spellcheck="false">'+
   '<button id="chooseDirectory" title="选择文件夹" aria-label="选择文件夹">'+icon('folder')+'</button>'),
   row('','<button id="fold" title="打开当前项目成片目录">打开当前成片目录</button><button id="defaultDirectory">恢复默认</button>'),'<hr>')
- pages['服务'].push('<div class="opRow" id="servePreviewHint" hidden><p class="opNote grow">常驻服务与实时预览互斥，当前已开启采样画面，普通任务将退回单次渲染。</p><button type="button" id="disableServePreview">关闭预览以启用常驻</button></div>',row('常驻模型','<button id="opFree">释放常驻模型</button>'),row('运行环境','<button id="opDoctor">环境诊断</button>'),'<pre id="diag"></pre>')
+ pages['服务'].push(row('模型状态','<span id="modelState" class="fill"></span><button id="opFree" disabled>卸载模型</button>'),row('运行环境','<button id="opDoctor">环境诊断</button>'),'<pre id="diag"></pre>')
  for(const [k,[caption,def]] of Object.entries(shortcuts))pages['快捷键'].push(row(caption,'<input readonly aria-label="'+esc(caption)+'" data-hot="'+k+'" placeholder="按下快捷键" value="'+esc(localStorage['twKey:'+k]??def)+'">'))
  pages['更新'].push('<div class="updateCheck"><button id="checkUpdates">检查更新</button></div>'+
   '<div id="updateResults" role="status"><p>分别检查 WebUI 和 Tela 引擎。</p></div>')
@@ -596,7 +652,8 @@ async function workspaceSettings(){
  pane.addEventListener('input',clearFeedback)
  pane.addEventListener('click',clearFeedback)
  pane.innerHTML=Object.entries(pages).map(([name,rows])=>'<section data-settings="'+name+'" hidden>'+rows.join('')+'</section>').join('')
- function updateServeHint(){
+ syncModelState(live)
+ function updateSettingControls(){
   const encoder=$('#op-video-codec'),preset=$('#op-video-preset')
   if(encoder&&preset){
    preset.disabled=!encoder.value||encoder.value==='auto'
@@ -610,41 +667,27 @@ async function workspaceSettings(){
    threshold.disabled=cache.value==='liteca'
    cache.title=threshold.disabled?uiText('需 10 步以上的确定性采样，LCM 会跳过'):''
   }
-  const res=$('#op-resident')?.value,prv=$('#op-preview')?.value
-  const conflict=res==='serve'&&!!prv&&prv!=='off'
-  const hint=$('#servePreviewHint')
-  if(hint)hint.hidden=!conflict
-  const pHint=$('#previewServeHint')
-  if(pHint){
-   pHint.hidden=res!=='serve'
-   if(res==='serve')pHint.textContent=uiText(conflict?'常驻服务与实时预览互斥，开启采样画面后普通任务将退回单次渲染。':'当前已启用常驻服务，采样画面保持关闭以优先保证连抽速度。')
-  }
- }
- if($('#disableServePreview'))$('#disableServePreview').onclick=()=>{
-  const el=$('#op-preview')
-  if(el){el.value='off';delete el.dataset.reset}
-  updateServeHint()
  }
  function select(name){
   clearFeedback();page=name;activate(name)
   for(const el of pane.children)el.hidden=el.dataset.settings!==page
   pane.scrollTop=0
   $('#opClear').hidden=$('#opApply').hidden=page==='更新'
-  updateServeHint()
+  updateSettingControls()
  }
- pane.addEventListener('change',updateServeHint)
+ pane.addEventListener('change',updateSettingControls)
  $('.studioNav').onclick=e=>{if(e.target.dataset.page)select(e.target.dataset.page)}
  select(page)
- let outputBase=live.outputs||cfg.outputs,font=localStorage.twSize||''
+ let outputBase=general?live.generalOutput:live.outputs||cfg.outputs,font=localStorage.twSize||''
  const output=$('#videoDirectory'),vol=$('#previewVolume'),mute=$('#previewMute'),layout=$('#restoreLayout')
  function setOutput(path){
   output.title=output.value=path;output.scrollLeft=0
-  $('#defaultDirectory').disabled=path===cfg.defaultOutputs
+  $('#defaultDirectory').disabled=path===defaultPath
  }
  setOutput(outputBase)
- output.oninput=()=>{$('#defaultDirectory').disabled=output.value===cfg.defaultOutputs;output.title=output.value}
+ output.oninput=()=>{$('#defaultDirectory').disabled=output.value===defaultPath;output.title=output.value}
  opBind('fold',()=>api('/api/folder',{id:'outputs'}))
- opBind('defaultDirectory',()=>setOutput(cfg.defaultOutputs))
+ opBind('defaultDirectory',()=>setOutput(defaultPath))
  for(const btn of pane.querySelectorAll('[data-weight]'))btn.onclick=async()=>{
   try{
    const {path}=await api('/api/browse-weight',{})
@@ -701,7 +744,7 @@ async function workspaceSettings(){
    throw error
   }finally{button.disabled=false}
  })
- opBind('opFree',async()=>{await studioAction('release');$('#diag').textContent='已释放'})
+ $('#opFree').onclick=()=>releaseMemory().catch(opError)
  opBind('opClear',()=>{
   clearFeedback()
   for(const el of pane.querySelectorAll('section:not([hidden]) [data-pro]')){
@@ -711,7 +754,10 @@ async function workspaceSettings(){
   if(page==='界面'){size('');resetPanels(true);$('#binView').value='list';$('#binOrder').value='new';$('#agentFollow').checked=$('#logFollow').checked=true}
   if(page==='预览'){volume(100);mute.checked=$('#previewLoop').checked=false}
   if(page==='快捷键')for(const el of hotInputs)el.value=shortcuts[el.dataset.hot][1]
-  if(page==='输出')setOutput(cfg.defaultOutputs)
+  if(page==='输出'){
+   setOutput(defaultPath)
+   if(general){$('#generalFolders').value='{category}/{day}';$('#generalName').value='{model}_{date}_{seq}'}
+  }
   $('#opAlert').hidden=true
  })
  opBind('opCancel',closeDlg)
@@ -721,6 +767,7 @@ async function workspaceSettings(){
   if(live.pid!==pid)throw Error('项目已切换')
   const options={...base}
   for(const [k] of engineFields){
+   if(general&&k==='name')continue
    delete options[k]
    const el=$('#op-'+k)
    if(!el.checkValidity()){select(el.closest('section').dataset.settings);el.reportValidity();return}
@@ -730,9 +777,10 @@ async function workspaceSettings(){
   }
   if(!output.value.trim()){select('输出');throw Error('请输入完整路径或选择文件夹')}
   const changed=engineFields.some(([k])=>options[k]!==base[k])
-  if(output.value.trim()!==outputBase){
-   const state=await api('/api/output-folder',{pid,path:output.value.trim(),base:outputBase})
-   outputBase=cfg.outputs=state.outputs;setOutput(outputBase);await apply(state)
+  const naming=general?{folders:$('#generalFolders').value.trim(),template:$('#generalName').value.trim()}:{}
+  if(output.value.trim()!==outputBase||general&&(naming.folders!==live.generalFolders||naming.template!==live.generalName)){
+   const state=await api('/api/output-folder',{pid,path:output.value.trim(),base:outputBase,...naming})
+   cfg.outputs=state.outputs;outputBase=general?state.generalOutput:state.outputs;setOutput(outputBase);await apply(state)
   }
   if(changed){
    const saved=await studioAction('engine',{options,base})

@@ -28,6 +28,7 @@ window.segmentsUI=(()=>{
  function bindSource(){
   const file=source()
   if(!file||!item(file))return say(T('找不到分段源视频','Source video unavailable'))
+  if(!matchingModels('ref').some(f=>f.id===d.dit))return say(T('分段需要支持全能参考的主模型','Select a reference-capable model for segments'))
   const list=d.refs.filter(r=>r.type!=='video'),at=d.refs.findIndex(r=>r.type==='video')
   if(list.length>=12)return say(T('请为源视频留一个参考位','Free a reference slot for the source'))
   if(d.refs.some(r=>r.type==='video'&&r.file!==file)&&!askUI(T('将视频参考替换为分段源视频？','Replace video references with the segment source?')))return
@@ -126,6 +127,7 @@ window.segmentsUI=(()=>{
   sync()
  }
  function sync(){
+  if(isImagePage()){if(active())setMode(false);return}
   filmState()
   const g=group()
   if(owner!==live.pid){
@@ -432,5 +434,5 @@ window.segmentsUI=(()=>{
   }else return false
   return true
  }
- return {sync,active,submit,open,shortcut,source,browse,monitorChanged(){watchingFilm=false}}
+ return {leave(){if(active())setMode(false)},sync,active,submit,open,shortcut,source,browse,monitorChanged(file){watchingFilm=!!group()?.result&&file===group().result+'.mp4'}}
 })()

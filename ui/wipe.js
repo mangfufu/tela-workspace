@@ -106,6 +106,12 @@ function refreshWipe(clips,result){
  if(!enabled)$('#compareFiles').hidden=true
 }
 $('#srCompare').onclick=()=>{
+ if(srIsImage()){
+  const enable=$('#srSplit').hidden
+  showSuper(srSource)
+  if(enable&&srOutput)pictureCompare(true)
+  return
+ }
  if(!wipePanel.hidden)return
  if(wipeFile)return loadWipe(wipeFile)
  $('#compareFiles').hidden=false
@@ -163,6 +169,7 @@ function pairMatch(file){
 function pairClips(){
  return [...mediaIndex.values()].filter(isMp4)
 }
+/* exported syncPair */
 function syncPair(){
  if(!live)return
  const disabled=!isMp4(item(showing))||usesSamplingMonitor(live.running)||pairClips().length<2

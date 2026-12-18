@@ -68,10 +68,36 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual({j['status'] for j in self.d.history()},{'done','interrupted'})
         self.assertFalse(self.d.queue)
 
+    def test_archive_both_pages(self):
+        self.sample()
+        d=self.d
+        d.project['inactiveDraft']=dict(page='image',draft=dict(prompt='image',pro={'tool':'still'},view=d.project['draft']['first']))
+        name=Path(s.pro.archive(d,'Test')).name
+        s.pro.archive(d,'Test',name)
+        self.assertEqual(d.project['draft']['prompt'],'cat')
+        secondary=d.project['inactiveDraft']['draft']
+        self.assertEqual(secondary['prompt'],'image')
+        self.assertEqual(secondary['view'],d.project['draft']['first'])
+        self.assertTrue(s.resolve_input(secondary['view']).is_file())
+
+    def test_custom_weight_output(self):
+        path=self.d.outputs_dir()/'adapter.safetensors'
+        path.write_bytes(b'fixture')
+        s.persist(dict(id='H3_123',pid='local',status='done',params=dict(pro={'tool':'refmod'}),
+                       outputDir=str(path.parent),outputName=path.name))
+        self.assertEqual(s.clip_path('H3_123.safetensors'),path)
+
     def test_detach_duplicate(self):
         path=self.sample()
         d=self.d
+        original=d.project['draft']['first']
+        d.project['inactiveDraft']=dict(page='image',draft=dict(prompt='portrait',view=original,pro=dict(tool='still')))
+        d.save()
         s.pro.ops(d,dict(act='duplicate',rev=1),'Test')
+        other=d.project['inactiveDraft']['draft']
+        self.assertNotEqual(original,other['view'])
+        self.assertEqual(other['view'],d.project['draft']['first'])
+        self.assertEqual(other['prompt'],'portrait')
         self.assertNotEqual(path,d.project_dir())
         self.assertTrue(s.resolve_input(d.project['draft']['first']).is_relative_to(d.project_dir()))
         params=self.remove()
@@ -82,6 +108,7 @@ class ProjectTests(unittest.TestCase):
         self.assertTrue((path/'project.tela').exists())
         opened=self.open(path)
         self.assertEqual(opened['project']['draft']['prompt'],'cat')
+        self.assertEqual(opened['project']['inactiveDraft']['draft']['prompt'],'portrait')
         self.assertEqual(len(self.d.history()),2)
 
     @patch('recycle.recycle_outputs')

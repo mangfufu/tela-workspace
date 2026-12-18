@@ -3,7 +3,7 @@ import re, subprocess
 
 # Tela accepts some core flags (e.g. --video-vae and --spark) that aren't listed
 # in help. Only negotiate optional switches that are advertised by the CLI.
-OPTIONAL=frozenset('metadata video-codec video-preset preview preview-scale spectral cuda-graph swiglu-quant spark-reblock-reuse gpu-limit ram-budget crf pix-fmt ref-cache qkv-chunk preload-codecs refiner-residency spill-dir'.split())
+OPTIONAL=frozenset('prompt-neg metadata video-codec video-preset preview preview-scale spectral cuda-graph swiglu-quant spark-reblock-reuse gpu-limit ram-budget crf pix-fmt ref-cache qkv-chunk preload-codecs refiner-residency spill-dir'.split())
 QUANTS={'dit-quant':'dit','text-quant':'text','attn':'attn','attn-dense':'attn-dense',
         'attn-sparse':'attn-sparse','vae-video-enc':'vae-video-enc','vae-video-dec':'vae-video-dec'}
 VERSION=re.compile(r'(?<![\w.])v?(\d+)\.(\d+)\.(\d+)(?![\w.\-+])')
@@ -30,6 +30,7 @@ def probe(exe):
 
 def supports(s,key):
     caps=getattr(s,'CAPS',None)
+    if key=='preview-image':return supports(s,'preview')
     if key in ('taoSteps','taoDenoise','spectral-speed','liteca'):
         return version_at_least(s,(0,5,24))
     if caps is None:
@@ -48,8 +49,30 @@ def supports(s,key):
     if key in QUANTS:return 'quant' in caps['flags'] and (not caps['quant'] or QUANTS[key] in caps['quant'])
     return True
 
+IMAGE_TOOLS=('ideogram','image','still')
+
+# One source for the picker, presets and command checks. The first family
+# is the default for unclassified checkpoints, not a requirement.
+H3_MODES={'ref':('ref',),'text':('fl','ref'),'frames':('fl','ref'),'dub':('ref',),'extend':('fl',)}
+
+def h3_family(mode,tool,checkpoint):
+    families=H3_MODES[mode]
+    family=checkpoint.get('mode')
+    return family if family in families else families[0]
+
 def resident_pro(s,pro):
+    # The HTTP service omits :ref overlays from its startup options.
+    if any(row.get('load') not in ('fold','branch') for row in pro.get('extraLoras',[])):
+        return False
+    if pro.get('tool') in IMAGE_TOOLS:
+        if not version_at_least(s,(0,5,24)):return False
+        allowed={'tool','checkpoint','extraLoras','spectral','shift','knots','guidance','slg','negative'}
+        if pro['tool']=='ideogram':allowed.update(('snapback','pictureVae','pictureText','pictureLora','pictureLoras','pictureStrength','pictureQuant','canvas','mask','invert','grow','feather','denoise','diff-diffusion'))
+        if any(int(pro.get(k) or 0)>256 for k in ('feather','grow')):return False
+        return all(k in allowed or not v for k,v in pro.items())
     allowed={'spectral'}
+    if version_at_least(s,(0,5,24)) and supports(s,'serve-lora'):
+        allowed.add('extraLoras')
     if version_at_least(s,(0,5,23)):
         allowed.update(('first','last'))
     return set(pro)<=allowed

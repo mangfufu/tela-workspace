@@ -1,7 +1,7 @@
 """Structured Tela 0.5.22+ controls (including 0.5.24 features). No user-provided command strings."""
 from pathlib import Path
 import compat, upscale
-import re, json, os, math, subprocess, copy, time, secrets, threading, shutil
+import re, json, subprocess, copy, time, secrets, shutil
 from datetime import datetime
 
 # group => key, caption, editor / allowed values, hint
@@ -20,7 +20,7 @@ GROUPS={
  ('decoder','解码 VAE','@video','沿用视频 VAE'),('vae-video-dec','解码精度','int8|fp16|int8:bf16|int4','引擎默认'),
  ('vae-video-enc','编码精度','int8|fp16','引擎默认'),('attn','注意力精度','fp4|fp8|int8','引擎默认'),
  ('attn-dense','稠密注意力','f16|fp4|fp8|int8','引擎默认'),('attn-sparse','稀疏注意力','fp4|fp8|int8','引擎默认'),
- ('preview','采样画面','off|linear|on|vae','自动'),('preview-scale','预览缩放','0.5:4:0.1','1')],
+ ('preview-image','H3 图片实时预览','on|off','开启'),('preview','视频实时预览','off|linear|on|vae','自动'),('preview-scale','预览缩放','0.5:4:0.1','1')],
  '路径与输出':[
  ('sr-relay','RelayVSR ×2','weight','未找到匹配模型'),('sr-relay-vae','RelayVSR VAE','weight','未找到匹配模型'),
  ('sr-seed3','SeedVR2 3B INT8','weight','未找到匹配模型'),('sr-seed7','SeedVR2 7B INT8','weight','未找到匹配模型'),
@@ -32,7 +32,7 @@ GROUPS={
  ('video-preset','编码预设','p1|p2|p3|p4|p5|p6|p7|ultrafast|superfast|veryfast|faster|fast|medium|slow|slower|veryslow|placebo','引擎默认'),
  ('crf','视频 CRF','0:51:1','16'),('pix-fmt','像素格式','yuv420p|yuv444p','yuv420p'),
  ('metadata','文件元数据','sidecar|embed|none','独立 JSON')],
- '服务与诊断':[('resident','推理方式','render|serve','常驻服务'),('port','本机服务端口','1024:65535:1','8765')],
+ '服务与诊断':[('resident','生成后','render|serve','保留模型'),('port','本机服务端口','1024:65535:1','8765')],
  '采样与引导':[
  ('negative','负面提示词','memo','CFG 大于 1 时生效'),('shift','自定义 Shift','shift','视频 / 音频，如 6/3'),
  ('knots','采样节点','csv','逗号分隔，步数 + 1 个值'),('guidance','引导策略','guidance','off / linear / apg / tcfg'),
@@ -66,6 +66,10 @@ GROUPS={
  ('picture','图片超分源','image','选择图片'),('imageScale','SeedVR2 倍率','1:8:0.1','2'),
  ('from','导入参数来源','visual','有 Tela 元数据的图片或视频')]
 }
+GROUPS['图片参数']=[
+ ('pictureVae','VAE','@pictureVae','自动'),('pictureText','文本编码','@pictureText','自动'),
+ ('pictureLora','LoRA','@pictureLora','无'),('pictureStrength','强度','-2:2:0.05','1'),
+ ('snapback','保留背景','on|off','on'),('pictureQuant','精度','int8|bf16','自动')]
 GLOBAL=list(GROUPS)[:4]
 FIELDS={k:(g,t,a) for g,rows in GROUPS.items() for k,t,a,h in rows}
 TYPES={'visual':('image','video'),'sound':('audio','video'),'video':('video',),'image':('image',)}
@@ -126,8 +130,20 @@ def media(s,f,kind):
 def validate(o,glob=False):
     need(type(o)==dict and len(json.dumps(o,ensure_ascii=False))<95000,'设置过长')
     for k,v in o.items():
+        if not glob and k=='pictureLoras':
+            need(type(v)==list and len(v)<=63,'图片 LoRA 列表无效')
+            for r in v:
+                need(type(r)==dict and set(r)=={'id','strength'} and isinstance(r['id'],str) and r['id'] and isinstance(r['strength'],str) and r['strength'],'图片 LoRA 格式无效')
+                validate(dict(pictureLora=r['id'],pictureStrength=r['strength']))
+            continue
         if not glob and k in ('extraLoras','refs','shots'):
             need(type(v)==list and len(v)<=64 and all(type(r)==dict for r in v),'列表格式错误')
+            if k=='extraLoras':
+                for row in v:
+                    need(isinstance(row.get('id'),str) and row['id'] and row.get('load') in ('branch','fold','ref'),'LoRA 格式无效')
+                    strength=row.get('strength')
+                    need(type(strength) in (int,float) and -2<=strength<=2,'LoRA 强度无效')
+                need(len({row['id'] for row in v})==len(v),'请勿重复选择 LoRA')
             continue
         need(k in FIELDS and (FIELDS[k][0] in GLOBAL)==glob,'未知设置 '+k)
         _,title,a=FIELDS[k]
@@ -159,22 +175,26 @@ def taomate(name):
     return name.lower()=='upsampler.safetensors' or 'taomate' in name.lower()
 
 def inventory(s):
-    found={k:{} for k in ('control','dial','latent','extra','refmod')}
+    found={k:{} for k in ('control','dial','latent','extra','refmod','pictureVae','pictureText','pictureLora')}
     for k,folder,pattern in [('control','model_patches','h3.*control'),('dial','dials','.'),('dial','loras/dials','.'),
         ('latent','latent_upscale_models','latent.*upscal'),('latent','diffusion_models','latent.*upscal'),('latent','upscale_models','latent.*upscal'),
+        ('pictureVae','vae','flux.?2'),('pictureText','text_encoders','qwen.*3.*vl.*8b'),
+        ('pictureLora','loras','.'),
         ('extra','diffusion_models','viggle|ideogram|h3[-_ ]?image'),('refmod','refmods','.')]:
         root=s.MODELS/folder
         for f in root.rglob('*.safetensors'):
             if f.is_file() and f.resolve().is_relative_to(root.resolve()) and (re.search(pattern,f.name,re.I) or (k=='latent' and taomate(f.name) and compat.supports(s,'taoSteps'))):
-                found[k][f.name]=str(f)
+                if k.startswith('picture'):
+                    found[k][f.relative_to(root).as_posix()]=str(f)
+                else:found[k][f.name]=str(f)
     if s.desk:
         for job in s.desk.history(True):
             if job.get('status')=='done' and extension(job['params'])=='.safetensors':
                 found['refmod'][job['id']+'.safetensors']=str(s.job_dir(job)/label_file(job))
     return found
 def settings(s):
-    return dict(groups=compat.settings_groups(s,GROUPS),globalGroups=GLOBAL,weights=inventory(s),root=str(s.MODELS),
-                previewSupported=compat.supports(s,'preview'),sparkSupported=compat.supports(s,'spark'),
+    return dict(imageNegativeSupported=compat.supports(s,'prompt-neg'),ideogramMask=compat.version_at_least(s,(0,5,24)),groups=compat.settings_groups(s,GROUPS),globalGroups=GLOBAL,weights=inventory(s),root=str(s.MODELS),
+                previewSupported=compat.supports(s,'preview'),imagePreviewSupported=compat.supports(s,'preview'),sparkSupported=compat.supports(s,'spark'),
                 spectralSupported=compat.supports(s,'spectral'),spectralSpeed=compat.supports(s,'spectral-speed'),serveLoraSupported=compat.supports(s,'serve-lora'),
                 residentSupported=compat.supports(s,'resident'),detected=bool(getattr(s,'CAPS',None)))
 def extension(p):
@@ -221,6 +241,7 @@ def output_name(p,key,project,destination=None,reserved=()):
     if '{seq}' in template:
         marker='__SEQ__'
         stem_tpl=render_stem(template.replace('{seq}',marker))
+        if marker not in stem_tpl:stem_tpl=stem_tpl[:105]+'-'+marker
         pat=re.compile('^'+re.escape(stem_tpl).replace(re.escape(marker),r'(\d+)')+re.escape(ext)+'$',re.I)
         highest=0
         for name in existing:
@@ -240,6 +261,14 @@ def output_name(p,key,project,destination=None,reserved=()):
         if cand.lower() not in existing:return cand
         seq+=1
 
+
+def negative_prompt(s,p):
+    x=p.get('pro',{})
+    text=x.get('negative','')
+    if x.get('tool') in compat.IMAGE_TOOLS:
+        if x['tool']=='ideogram' or not text.strip() or float(p['cfg'])<=1 or not compat.supports(s,'prompt-neg'):
+            return ''
+    return text
 
 def decorate(s,p,key,files,args,dst):
     x=validate(p.get('pro',{}))
@@ -283,10 +312,26 @@ def decorate(s,p,key,files,args,dst):
         need(re.search(dict(image='h3[-_ ]?image',ideogram='ideogram',remake='viggle')[tool],Path(w).name,re.I),'专用底模与任务不匹配')
         if tool=='ideogram':
             args=[str(s.EXE),'render','--checkpoint',w,'--size',p['size'],'--seed',str(p['seed']),'--steps',str(p['steps']),'--sampler',p['sampler'],'--cfg',str(p['cfg'])]
-            for r in p['refs']:args+=['--ref',media(s,r['file'],'image')]
+            if x.get('pictureVae'):put('vae',weight('pictureVae'))
+            if x.get('pictureText'):put('text-encoder',weight('pictureText'))
+            if x.get('pictureQuant'):put('quant','dit='+x['pictureQuant'])
+            if x.get('snapback'):put('snapback',x['snapback'])
+            if mode=='ref':
+                for r in p['refs']:args+=['--ref',media(s,r['file'],'image')]
+            if p.get('vram','auto')!='auto':
+                args+=['--vram-budget',s.option(p['vram'],['6gb','8gb','10gb','12gb','13gb','14gb','16gb'],'显存')]
         else:
             put('checkpoint',w)
             need(not p.get('lora'),'请关闭视频 LoRA，再使用专用底模')
+        if tool in ('ideogram','image') and (x.get('pictureLora') or x.get('pictureLoras')):
+            rows=([dict(id=x['pictureLora'],strength=x.get('pictureStrength') or '1')] if x.get('pictureLora') else [])+x.get('pictureLoras',[])
+            need(len({r['id'] for r in rows})==len(rows),'请勿重复选择 LoRA')
+            if '--lora' in args and args[args.index('--lora')+1]=='none':
+                i=args.index('--lora');del args[i:i+2]
+            for row in rows:
+                path=weights['pictureLora'].get(row['id'])
+                need(path,'找不到图片 LoRA '+row['id'])
+                args.extend(['--lora',path+':'+row['strength']+':fold'])
         if tool=='remake':
             need(sum(r['type']=='video' for r in p['refs'])==1 and (x.get('refmod') or any(r['type']=='image' for r in p['refs'])),'Remake 需要一段视频和人物图片')
             put('remake','on')
@@ -300,7 +345,9 @@ def decorate(s,p,key,files,args,dst):
     if x.get('shift') and '--knots' in args and not x.get('knots'):
         i=args.index('--knots');del args[i:i+2]
     if e.get('vram'):put('vram-budget',e['vram'])
-    if compat.supports(s,'preview') and tool not in ('ideogram','image','still','wav'):
+    if compat.supports(s,'preview') and tool in ('still','image'):
+        put('preview','linear' if e.get('preview-image','on')=='on' else 'off')
+    elif compat.supports(s,'preview') and tool not in ('wav','ideogram'):
         serve_eligible=e.get('resident')=='serve' and compat.supports(s,'resident') and mode in ('ref','text') and compat.resident_pro(s,x)
         preview=e.get('preview','off' if serve_eligible else 'linear')
         put('preview',preview)
@@ -311,7 +358,7 @@ def decorate(s,p,key,files,args,dst):
         video_encoding(s,args,e)
     if e.get('offline')=='on':args.append('--offline')
     if e.get('decoder') and tool!='ideogram':put('video-vae-decode',model(e['decoder'],'video'))
-    if e.get('vae-video-dec')=='fp16' and compat.options(s,'vae-video-dec',['fp16']):
+    if tool!='ideogram' and e.get('vae-video-dec')=='fp16' and compat.options(s,'vae-video-dec',['fp16']):
         decoder=files.get(e.get('decoder',p['video']),{})
         need(decoder.get('id')=='v16' or decoder.get('quant')=='fp16','FP16 解码需要选择 FP16 视频 VAE')
     if tool!='ideogram':
@@ -323,7 +370,7 @@ def decorate(s,p,key,files,args,dst):
         if e.get('dit-quant'):compat.quant_arg(s,args,'dit',e['dit-quant'])
     for k in ('vae-video-enc','vae-video-dec','attn','attn-dense','attn-sparse'):
         if k in e:compat.quant_arg(s,args,k,e[k])
-    if x.get('negative'):
+    if negative_prompt(s,p):
         need(float(p['cfg'])>1,'负面提示词需要 CFG 大于 1')
         put('prompt-neg','@'+str(s.JOBS/(key+'.neg.txt')))
     if x.get('knots'):
@@ -332,11 +379,12 @@ def decorate(s,p,key,files,args,dst):
     for k in ('shift','knots','guidance','slg','pins','keyframe-until','ref-tokens','ref-vlm-drop','window-frames','window-overlap','window-rope','window-blend','denoise','diff-diffusion'):
         if k in x:put(k,x[k])
     spectral=x.get('spectral') or ('on' if p.get('spectral') else '')
+    # Keep the saved schedule when switching back to a compatible mode.
+    if mode in ('dub','extend') or tool in ('remake','wav'):spectral=''
     if spectral and spectral.lower()!='off' and compat.supports(s,'spectral'):
         validate_spectral(spectral,int(p['steps']))
         need(p['sampler'] in SPECTRAL_SAMPLERS,'Spectral 仅支持 lcm、euler、piflow、res_multistep、dpmpp_2m 采样器')
-        need(mode not in ('dub','extend'),'Spectral 不支持视频配音或续写模式')
-        need(tool not in ('ideogram','remake','wav'),'Spectral 不支持当前创作工具')
+        need(tool!='ideogram','Spectral 不支持当前创作工具')
         need(not x.get('window-frames'),'Spectral 不能与分窗同时开启')
         need(not (x.get('guidance') and x['guidance'] not in ('off','linear')),'Spectral 不能与自定义引导策略同时开启')
         need(not (x.get('slg') and x['slg']!='off'),'Spectral 不能与跳层引导同时开启')
@@ -368,17 +416,21 @@ def decorate(s,p,key,files,args,dst):
     if x.get('window-frames') or x.get('controlnet'):
         need(e.get('step-cache','off')==e.get('ref-cache','off')=='off','分窗或结构控制需要关闭采样缓存和参考缓存')
     if x.get('extraLoras'):
+        need(all(r['id']!=p.get('lora') for r in x['extraLoras']),'请勿重复选择 LoRA')
         if '--lora' in args and args[args.index('--lora')+1]=='none':
             i=args.index('--lora');del args[i:i+2]
         for r in x['extraLoras']:
             path=model(r['id'],'lora')
-            need(not files[r['id']].get('mode') or files[r['id']]['mode']==('ref' if mode in ('ref','dub') else 'fl'),'LoRA 与底模不匹配')
+            need(r['id']!='flowfl' or mode=='text','AnyFlow T2VA 仅用于文生视频')
+            need(not files[r['id']].get('mode') or files[r['id']]['mode']==compat.h3_family(mode,tool,files.get(p.get('dit'),{})),'LoRA 与底模不匹配')
             if r['load']=='fold':
-                dit=files[p['dit']]
+                dit={'name':Path(w).name} if tool=='ideogram' else files[p['dit']]
                 need(dit.get('quant')=='int8' or 'int8' in dit['name'].lower(),'Fold 仅对 INT8 主模型开放')
             args+=['--lora',path+':'+s.number(r['strength'],-2,2,'LoRA 强度')+':'+s.option(r['load'],['fold','branch','ref'],'加载方式')]
     if mode=='ref':
         if x.get('refmod'):put('refmod',weight('refmod')+':'+x.get('retention','1')+':'+x.get('copies','1'))
+        if x.get('first') or x.get('last') or x.get('pins'):
+            need(int(args[args.index('--frames')+1])>=5,'首尾帧至少需要 5 帧')
         for k,flag in [('first','first-frame'),('last','last-frame'),('ref-mask','ref-mask')]:
             if x.get(k):put(flag,m(k))
         refs={r['file']:r for r in x.get('refs',[])}
@@ -388,7 +440,7 @@ def decorate(s,p,key,files,args,dst):
             need(re.fullmatch(r'|match|max|\d+x\d+|\d+(?:\.\d+)?mp',size) and re.fullmatch(r'|\d+(?:[-,]\d+)?',window),'参考尺寸或分窗无效')
             need(not size or raw['type']=='image' or (raw['type']=='video' and size not in ('match','max')),'参考尺寸不适用')
             args[i]+= (':'+size if size else '')+(':w'+window if window else '')+(':prompt' if r.get('prompt') else '')
-    else:need(not any(x.get(k) for k in ('refmod','first','last','pins','ref-mask')),'请切换到全能参考或清除额外的关键帧设置')
+    else:need(not any(x.get(k) for k in ('refmod','pins','ref-mask')),'请切换到全能参考或清除额外的关键帧设置')
     if x.get('audioFile') or 'audioEnd' in x or 'audioStart' in x:
         need(mode!='dub' and ('audioFile' in x or p.get('forceAudio')),'请指定音轨或选中沿用原声')
         track=m('audioFile') if x.get('audioFile') else 'forced'
@@ -429,7 +481,8 @@ def decorate(s,p,key,files,args,dst):
     return finish()
 def supporting(s,p,key):
     x=p.get('pro',{})
-    if x.get('negative'):(s.JOBS/(key+'.neg.txt')).write_text(x['negative'],encoding='utf8')
+    negative=negative_prompt(s,p)
+    if negative:(s.JOBS/(key+'.neg.txt')).write_text(negative,encoding='utf8')
     if x.get('shots'):(s.JOBS/(key+'.shots.json')).write_text(json.dumps(x['shots'],ensure_ascii=False),encoding='utf8')
 
 
@@ -450,6 +503,36 @@ def ops(desk,p,who):
         desk.ensure(p,who)
         a=p['act'];pr=desk.project;pid=desk.db['current']
         def checkrev():need(p.get('rev')==pr['rev'],'项目已变化，请刷新')
+        if a=='page':
+            from workspace import blank,gpu_blackwell
+            checkrev()
+            page=p.get('page')
+            need(page in ('image','video'),'未知页面')
+            d=pr['draft']
+            current='image' if d.get('pro',{}).get('tool') in compat.IMAGE_TOOLS else 'video'
+            if page==current:return desk.snapshot()
+            # Only the active draft is sent to the engine. Keep upscale controls shared.
+            other=pr.get('inactiveDraft',{})
+            if other.get('page')==page:
+                next_draft=copy.deepcopy(other['draft'])
+            else:
+                next_draft=blank(pr['name'],gpu_blackwell(s))['draft']
+                if page=='image':
+                    names=inventory(s)['extra']
+                    name=next((n for n in names if 'ideogram' in n.lower() and 'int8' in n.lower()),None)
+                    name=name or next((n for n in names if 'ideogram' in n.lower()),None)
+                    image=next((n for n in names if re.search('h3[-_ ]?image',n,re.I)),None)
+                    tool='ideogram' if name else 'image' if image else 'still'
+                    spec={'tool':tool}
+                    if name or image:spec['checkpoint']=name or image
+                    next_draft.update(mode='text',pro=spec,lora='',steps=12,cfg=1,sampler='euler',
+                                      size='1536x864',sound=False,schedule=False,spark=False)
+            pr['inactiveDraft']=dict(page=current,draft={k:v for k,v in d.items() if not k.startswith('upscale')})
+            d.update({k:v for k,v in next_draft.items() if not k.startswith('upscale')})
+            pr['rev']+=1
+            desk.changes.pop(pid,None)
+            desk.record(who,'切换页面','图片' if page=='image' else '视频',rev=pr['rev'])
+            return desk.snapshot()
         if a in ('undo','redo'):
             checkrev()
             undos,redos=desk.changes.setdefault(pid,([],[]))
@@ -479,6 +562,7 @@ def ops(desk,p,who):
                 obj=json.loads(json.loads(out.stdout).get('format',{}).get('tags',{}).get('comment','{}'))
             need(isinstance(obj,dict) and 'tela_version' in obj,'文件里没有 Tela 元数据，可改用配套 JSON')
             return obj
+        if a in ('export','duplicate','archive'):need(desk.db['current']!='general','请先打开项目')
         if a=='packages':
             folder=s.output_dir()/'Tela Projects'
             return dict(names=[f.name for f in sorted(folder.glob('project_*.zip'),reverse=True)])
@@ -504,7 +588,7 @@ def ops(desk,p,who):
             if changed_root:
                 need(not s.active and not desk.queue,'请在队列空闲时切换模型目录')
                 root(s,opts)
-            if opts!=desk.db.get('engine',{}) and not s.active:
+            if not s.active and any(opts.get(k)!=previous.get(k) for k in set(opts)|set(previous) if k not in ('preview-image','preview')):
                 import runtime
                 runtime.stop()
             desk.db['engine']=opts
@@ -529,14 +613,30 @@ def ops(desk,p,who):
             need(isinstance(variants,list) and 1<=len(variants)<=min(50-len(desk.queue),32),'批次或队列超出限制')
             tasks=[]
             for variant in variants:
-                need(isinstance(variant,dict) and set(variant)<={'steps','seed','strength','cfg','sampler','lora','dit','prompt','label'},'批量参数无效')
+                need(isinstance(variant,dict) and set(variant)<={'steps','seed','strength','cfg','sampler','lora','dit','prompt','label','loraAdjustment'},'批量参数无效')
                 v=copy.deepcopy(original);v.update(variant)
+                adj=v.pop('loraAdjustment',None)
+                if adj is not None:
+                    need(isinstance(adj,dict) and type(adj.get('index')) is int and adj['index']>=0,'LoRA 编号无效')
+                    idx=adj['index'];strength=adj.get('strength')
+                    need(type(strength) in (int,float) and -2<=strength<=2,'LoRA 强度超出范围')
+                    x=v.get('pro',{})
+                    picture=x.get('tool') in ('ideogram','image')
+                    if idx==0:
+                        need(x.get('pictureLora') if picture else v.get('lora'),'请先选择 LoRA')
+                        if picture:x['pictureStrength']=str(strength)
+                        else:v['strength']=strength
+                    else:
+                        rows=x.get('pictureLoras' if picture else 'extraLoras',[])
+                        need(idx<=len(rows),'LoRA 编号无效')
+                        rows[idx-1]['strength']=str(strength) if picture else strength
                 if v.get('mode') not in s.UPSCALERS:v['engine']=copy.deepcopy(desk.db.get('engine',{}))
                 need(type(v.get('label',''))==str and not (v['mode'] in s.UPSCALERS and a=='batch'),'请检查镜头名和批量模式')
                 tasks.append(v)
+            files=s.scan()
             for v in tasks:
                 if v.get('mode') not in s.UPSCALERS and not v.get('prompt','').strip() and v.get('pro',{}).get('shots'):v['prompt']=v['pro']['shots'][0]['prompt']
-                s.build(v,'probe',s.scan(),s.output_dir())
+                s.build(v,'probe',files,s.output_dir())
             step=p.get('seedStep',0) if a=='batch' else 0
             for v in tasks:desk.submit({'pid':pid,'seedStep':step},who,prepared=v)
         elif a in ('duplicate','archive'):
@@ -563,28 +663,38 @@ def ops(desk,p,who):
                         f=target+f[len(old):];desk.validate_folder(f)
                     return f
                 newfolders=list(dict.fromkeys(filter(None,map(rename,folders))))
-                updates={m['file']:rename(loc.get(m['file'],m.get('folder',''))) for m in pr['media']}
-                pr['folders']=newfolders;loc.update(updates)
+                current={m['file']:loc.get(m['file'],m.get('folder','')) for m in pr['media']}
+                if old!=target:
+                    desk.move_assets({f:rename(v) for f,v in current.items() if v==old or v.startswith(old+'/')},old,target)
+                pr['folders']=newfolders
             else:
                 ids=p['files']
                 need(ids and set(ids)<={m['file'] for m in pr['media']},'素材列表已变化')
-                if a=='hide':pr['hidden']=list(dict.fromkeys(ids+pr.get('hidden',[])))
+                if a=='hide':
+                    pr['hidden']=list(dict.fromkeys(ids+pr.get('hidden',[])))
+                    if pr['draft']['view'] in ids:
+                        pr['draft']['view']=''
+                        pr['rev']+=1
                 else:
+                    desk.move_assets({f:target for f in ids},target=target)
                     if target and target not in folders:folders.append(target)
-                    loc.update({f:target for f in ids})
             desk.record(who,'整理素材',target or '未归档')
         elif a=='release':
             need(not s.active,'有任务运行中')
-            import runtime
-            runtime.stop()
-            desk.record(who,'释放常驻模型')
+            import catalog,runtime
+            runtime.release()
+            catalog.header_info.cache_clear()
+            desk.record(who,'释放显存')
+            return dict(desk.snapshot(),memoryCleared=True)
         else:raise ValueError('未知操作')
         return desk.snapshot()
 def progress(log,start):
     # The terminal reports time spent in the engine, excluding model loading.
-    lines=re.findall(r'(?im)^[ \t]*(step|decode|loading|encode)[ \t]+([^\r\n]*)',log)
+    lines=re.findall(r'(?im)^[ \t]*(step|decode|loading|encode|export)[ \t]+([^\r\n]*)',log)
     if lines:
         stage,detail=lines[-1]
+        if stage.lower()=='encode':return '编码提示词'
+        if stage.lower()=='export':return '导出'
         if stage.lower()=='decode':return '解码'
         if stage.lower()=='step':
             match=re.match(r'(\d+)\s*/\s*(\d+)',detail)
@@ -605,6 +715,7 @@ def progress(log,start):
 def archive(desk,who,import_name=None):
     """Portable zip with project manifest and media. Do not extract archive paths."""
     import zipfile
+    from project_files import draft_outputs,restore_drafts
     from workspace import blank
     s=desk.s
     with s.lock:
@@ -614,7 +725,7 @@ def archive(desk,who,import_name=None):
         if import_name is None:
             project=copy.deepcopy(desk.project)
             linked={m['file'] for m in project['media']}
-            extras={v for v in re.findall(r'H3_[0-9a-f_]+\.(?:mp4|wav|png)',json.dumps(project['draft'])) if v not in linked}
+            extras=draft_outputs(project)-linked
             for f in extras:
                 project['media'].append(dict(file=f,name=f,referenceOnly=True,type={'.mp4':'video','.png':'image','.wav':'audio'}[Path(f).suffix]))
                 project.setdefault('hidden',[]).append(f)
@@ -646,9 +757,7 @@ def archive(desk,who,import_name=None):
                 return v
             for k in ('media','hidden','folders','locations'):
                 if k in obj:pr[k]=convert(obj[k])
-            for k,v in obj['draft'].items():
-                if k in pr['draft'] and (type(v)==type(pr['draft'][k]) or type(v) in (float,int) and type(pr['draft'][k]) in (float,int)):pr['draft'][k]=convert(v)
-            validate(pr['draft']['pro'])
+            restore_drafts(s,pr,convert({k:obj[k] for k in ('draft','inactiveDraft') if k in obj}))
             for m in pr.get('media',[]):m.pop('diskPath',None)
             for fn,target in remap.items():
                 with z.open('media/'+fn) as src,(s.IN/target).open('xb') as dst:shutil.copyfileobj(src,dst)

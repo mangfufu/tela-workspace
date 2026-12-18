@@ -7,7 +7,7 @@ FILE='project.tela'
 ASSETS='素材'
 OUTPUTS='成片'
 JOB_FIELDS=('id','status','label','who','start','end','duration','outputName','params','outputSubdir','segment','assembly')
-PROJECT_FIELDS=('name','rev','draft','folders','media','hidden','locations','archived','segments','segmentArchive')
+PROJECT_FIELDS=('name','rev','draft','inactiveDraft','folders','media','hidden','locations','archived','segments','segmentArchive')
 
 def folder(project):
     if project.get('root') and project.get('dir'):
@@ -35,6 +35,32 @@ def convert(value,mapping):
     if isinstance(value,dict):return {mapping.get(k,k):convert(v,mapping) for k,v in value.items()}
     return value
 
+def draft_outputs(project):
+    drafts=[project['draft'],project.get('inactiveDraft',{}).get('draft',{})]
+    return set(re.findall(r'H3_[0-9a-f_]+\.(?:mp4|png|wav)',json.dumps(drafts)))
+
+def restore_drafts(s,project,src):
+    # Both pages own a draft. Upscaling belongs to the project and stays shared.
+    defaults=project['draft']
+    def read(raw):
+        require(isinstance(raw,dict))
+        draft=copy.deepcopy(defaults)
+        for k,v in raw.items():
+            if k in draft:
+                old=draft[k]
+                require(type(v)==type(old) or type(v) in (int,float) and type(old) in (int,float))
+                draft[k]=v
+        pro.validate(draft['pro'])
+        require(all(isinstance(r,dict) and isinstance(r.get('file'),str) and r.get('type') in s.kinds for r in draft['refs']))
+        return draft
+    project['draft']=read(src['draft'])
+    if 'inactiveDraft' in src:
+        other=src['inactiveDraft']
+        require(isinstance(other,dict) and other.get('page') in ('image','video'))
+        saved=read(other.get('draft'))
+        require((saved['pro'].get('tool') in pro.compat.IMAGE_TOOLS)==(other['page']=='image'))
+        project['inactiveDraft']=dict(page=other['page'],draft={k:v for k,v in saved.items() if not k.startswith('upscale')})
+
 def duplicate(desk):
     """Copy media with new input IDs so edits never change the source project."""
     from workspace import safe_filename,unique_path
@@ -50,7 +76,7 @@ def duplicate(desk):
     mapping={}
     # A generated clip used in the draft may never have been added to the library.
     linked_ids={m['file'] for m in clone['media']}
-    for key in set(re.findall(r'H3_[0-9a-f_]+\.(?:mp4|png|wav)',json.dumps(clone['draft'])))-linked_ids:
+    for key in draft_outputs(clone)-linked_ids:
         if not desk.s.clip_path(key).is_file():continue
         kind=next(k for k,exts in desk.s.kinds.items() if Path(key).suffix in exts)
         clone['media'].append(dict(file=key,name=key,type=kind,referenceOnly=True))
@@ -92,7 +118,7 @@ class Documents:
         db=self.desk.db
         for pid,p in db['projects'].items():
             base=folder(p)
-            if not base or p.get('deletedAt'):continue
+            if pid=='general' or not base or p.get('deletedAt'):continue
             p.setdefault('documentId',secrets.token_hex(16))
             data=dict(format='Tela',version=1,id=p['documentId'],
                       project={k:p[k] for k in PROJECT_FIELDS if k in p},
@@ -147,13 +173,7 @@ class Documents:
         p=blank(src['name'],gpu_blackwell(s))
         for k in PROJECT_FIELDS:
             if k!='draft' and k in src:p[k]=src[k]
-        for k,v in src['draft'].items():
-            if k in p['draft']:
-                old=p['draft'][k]
-                require(type(v)==type(old) or type(v) in (int,float) and type(old) in (int,float))
-                p['draft'][k]=v
-        pro.validate(p['draft']['pro'])
-        require(all(isinstance(r,dict) and isinstance(r.get('file'),str) and r.get('type') in s.kinds for r in p['draft']['refs']))
+        restore_drafts(s,p,src)
         require(isinstance(p['media'],list) and isinstance(p['folders'],list) and isinstance(p.get('locations',{}),dict))
         require(isinstance(p.get('hidden',[]),list) and all(isinstance(v,str) for v in p.get('hidden',[])))
         for value in [*p['folders'],*p.get('locations',{}).values()]:

@@ -10,6 +10,13 @@ import segments
 
 
 def test():
+    import tela_mcp as rpc
+    with patch.object(rpc,'reply') as respond:
+        for _ in range(2):
+            stop=rpc.stops[7]=threading.Event()
+            rpc.handle(dict(id=7,method='ping'),stop)
+            assert 7 not in rpc.stops
+        assert respond.call_count==2
     with tempfile.TemporaryDirectory() as root,patch.object(Desk,'monitor',lambda self:None):
         s.DATA=Path(root)
         s.IN=s.DATA/'inputs'

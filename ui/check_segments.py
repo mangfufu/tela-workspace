@@ -204,7 +204,8 @@ def browser(desk):
             page.click('#segmentsToggle')
             assert page.locator('#sgStrip article').count()==3
             assert page.locator('#sgHint').inner_text()=='留空时沿用主提示词'
-            assert page.locator('#sgPrompt').input_value()=='Test'
+            assert page.evaluate("()=>segmentsUI.source()===live.project.segments.source")
+            assert page.locator('#sgPrompt').input_value()=='Test',page.evaluate("()=>[document.querySelector('#sgPrompt').value,live.project.segments.parts.map(x=>x.versions[x.selected]?.prompt)]")
             page.click('#sgWatch')
             assert page.locator('#stage').is_visible()
             page.click('#segmentsToggle')

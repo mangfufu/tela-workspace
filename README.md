@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A local Windows interface for [Tela](https://github.com/sfumato-ai/tela). Organize references by shot, generate MiniMax H3 clips, and compare an upscale with its source. The browser and the optional command-line client share one draft and queue.
+A local Windows interface for [Tela](https://github.com/sfumato-ai/tela). Generate images and videos, split long clips into segments, and upscale images or videos. The browser and the optional command-line client share drafts and a render queue.
 
 ![Workspace with project folders, a clip preview, reference images and render history](docs/images/workspace-en.png)
 
@@ -31,7 +31,7 @@ Upscaling scans subfolders automatically. Put SeedVR2 or RelayVSR INT8 weights i
 
 Check **Models → Local models** and click **Rescan** after adding files. **Recommended** provides download links. A video job needs a checkpoint, text encoder, video VAE and audio VAE. Some presets also need a LoRA.
 
-Place H3 checkpoints in `diffusion_models`. Choose Ref2VA for references or dubbing and FL2VA for text, keyframes or extension. Include `Ref2VA` or `FL2VA` in custom filenames or subfolders. Check the mode yourself if only the H3 architecture is detected. Start with automatic quantization under **Settings → Precision**. NVFP4 video checkpoints require a compatible Blackwell GPU.
+Place H3 checkpoints in `diffusion_models`. Both Ref2VA and FL2VA support text-to-video and first or last frames. Choose Ref2VA for references or dubbing and FL2VA for video extension. Include `Ref2VA` or `FL2VA` in custom filenames or subfolders. Check the mode yourself if only the H3 architecture is detected. Start with automatic quantization under **Settings → Precision**. NVFP4 video checkpoints require a compatible Blackwell GPU.
 
 The workspace checks Tela's options on startup and hides or skips unsupported optional flags such as `--spectral` and `--metadata`. On Tela v0.5.23+, resident `serve` mode also switches top-level LoRAs, schedules and Spectral Tracing per request without reloading the model. Restart the workspace after changing engine versions.
 
@@ -55,6 +55,12 @@ The engine and the WebUI release independently. Some new engine features may nee
 
 </details>
 
+## Generate an image
+
+Open **Images** and choose Ideogram 4.6, H3 Image, or **H3 still**. If you already have H3 video weights, use H3 still to try a composition. Add references in **Image edit** or paint a mask in **Inpaint**. Press **Ctrl+Enter** to generate. Available options depend on the model and engine version.
+
+Video, Images and Upscale each keep their own monitor. Progress and new results appear on the page that started the job. Switching pages keeps the job running. Enable live H3 previews at the bottom of **Parameters**. Ideogram shows sampling progress.
+
 ## Make a clip
 
 1. Click the project name next to Agent in the top bar to create or switch projects. Drag in a folder or individual files. Click a thumbnail to preview it, then use **+** to add a reference.
@@ -66,6 +72,8 @@ The engine and the WebUI release independently. Some new engine features may nee
 Click the magnifier to enter **Inspect mode**. Scroll to zoom at the pointer, drag to pan, and double-click or click the zoom percentage to reset. These controls work during playback and in full screen. **Save as** saves a copy using the browser’s download settings if a file picker is unavailable.
 
 ## Manage projects
+
+You can generate without creating a project. General mode saves files under `output/category/date/` by default, with a model name, date and sequence number in the filename. Change these patterns in **Settings → Output**. Use a project to keep drafts, media and renders together.
 
 Click a project name to switch projects or its folder icon to browse files. To continue on another computer, wait for jobs to finish and copy the entire project folder. Choose **Open project** and select the folder containing `project.tela`. This file tracks the draft, media references and render history. Configure models on the new computer and transfer any legacy files stored outside the project separately.
 
