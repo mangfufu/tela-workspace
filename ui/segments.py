@@ -1,10 +1,12 @@
 """Frame-based serial reference rendering and non-destructive assembly."""
 import copy, json, re, secrets, subprocess, threading, time
 from datetime import datetime
+from fractions import Fraction
+import math
 import production as pro
 
 FPS = 24
-OPTIONS = dict(overlap=12, anchor=True, scenes=True, follow=True, auto=False, join='smart')
+OPTIONS = dict(timelineFps='24',overlap=12, anchor=True, scenes=True, follow=True, auto=False, join='smart',fps='24',codec='libx264',crf=16,preset='fast',pixel='yuv420p')
 BUSY = ('preparing', 'rendering', 'merging')
 
 
@@ -20,13 +22,26 @@ def run(*args):
     return result.stdout
 
 
-def probe(path):
+def timeline(options):
+    # Persist the editing time base separately from H3 inference and delivery.
+    rate=str(options.get('timelineFps', FPS))
+    require(re.fullmatch(r'[0-9]+(?:[./][0-9]+)?',rate) and not re.search(r'/0+$',rate),'分段帧率无效')
+    value=Fraction(rate)
+    require(0<value<=1000,'分段帧率无效')
+    return value
+
+
+def probe(path, hz=FPS, details=False):
     data = json.loads(run('ffprobe', '-v', 'error', '-protocol_whitelist', 'file', '-show_entries',
-                          'stream=codec_type,duration,width,height:format=duration', '-of', 'json', path))
+                          'stream=codec_type,duration,width,height,avg_frame_rate:format=duration', '-of', 'json', path))
     streams = data['streams']
     v = next((a for a in streams if a['codec_type']=='video'), None)
     require(v, '找不到视频流')
-    return round(float(v.get('duration') or data['format']['duration'])*FPS), any(
+    duration=float(v.get('duration') or data['format']['duration'])
+    if details:
+        return dict(seconds=duration,sourceRate=v.get('avg_frame_rate','0/0'),frames=round(duration*hz),
+                    audio=any(a['codec_type']=='audio' for a in streams))
+    return round(duration*hz), any(
         a['codec_type']=='audio' for a in streams), (v['width'], v['height'])
 
 
@@ -34,19 +49,19 @@ def ff(*args):
     return run('ffmpeg', '-nostdin', '-v', 'error', '-n', *args)
 
 
-def source_args(src, start):
-    return ['-protocol_whitelist', 'file', '-ss', str(start/FPS), '-i', src]
+def source_args(src, start, hz=FPS):
+    return ['-protocol_whitelist', 'file', '-fflags', '+genpts', *(['-ss', str(float(start/hz))] if start else []), '-i', src]
 
 
-def clip(src, dst, start, count, audio):
+def clip(src, dst, start, count, audio, hz=FPS):
     # Pad only the model input. The assembly timeline never includes padding.
     af = ['-af', 'apad', '-c:a', 'aac'] if audio else ['-an']
-    ff(*source_args(src, start), '-vf', 'fps=24,tpad=stop_mode=clone:stop_duration=2',
+    ff(*source_args(src, start, hz), '-vf', f'fps={FPS},tpad=stop_mode=clone:stop_duration=2',
        '-t', count/FPS, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', 15, '-pix_fmt', 'yuv420p', *af, dst)
 
 
-def samples(src, start, n):
-    raw = ff(*source_args(src, start), '-vf', 'fps=24,scale=48:27:flags=area,format=rgb24',
+def samples(src, start, n, hz=FPS):
+    raw = ff(*source_args(src, start, hz), '-vf', f'fps={hz},scale=48:27:flags=area,format=rgb24',
              '-frames:v', n, '-f', 'rawvideo', '-')
     size = 48*27*3
     return [raw[i:i+size] for i in range(0, len(raw)-size+1, size)]
@@ -56,16 +71,16 @@ def diff(a, b):
     return sum(abs(i-j) for i,j in zip(a,b))/len(a)
 
 
-def scene(src, at):
-    frames = samples(src, at-2, 4)
+def scene(src, at, hz=FPS):
+    frames = samples(src, at-2, 4, hz)
     if len(frames)<4:return False
     a,b,c = [diff(x,y) for x,y in zip(frames, frames[1:])]
     return b>max(26, 2.2*max(a,c))
 
 
-def best(left, right, offset, overlap):
+def best(left, right, offset, overlap, hz=FPS):
     if overlap<2:return 0
-    a,b = samples(left,offset,overlap+1),samples(right,0,overlap+1)
+    a,b = samples(left,offset,overlap+1,hz),samples(right,0,overlap+1,hz)
     def score(i):
         motion = abs(diff(a[i-1], a[i])-diff(b[i-1], b[i]))
         return diff(a[i], b[i])+motion*.45+diff(a[i-1], b[i])*.35
@@ -73,11 +88,30 @@ def best(left, right, offset, overlap):
     return min(range(1,n),key=score)-overlap if n>1 else 0
 
 
-def assemble(paths, parts, source, audio, join, dest):
+def encoding(options):
+    opts={k:options.get(k,OPTIONS[k]) for k in ('fps','codec','crf','preset','pixel')}
+    rate=str(opts['fps'])
+    require(rate=='source' or re.fullmatch(r'[0-9]+(?:[.][0-9]+)?',rate) and 0<float(rate)<=1000,'输出帧率无效')
+    require(opts['codec'] in ('libx264','libx265') and type(opts['crf']) is int and 0<=opts['crf']<=51
+            and opts['preset'] in ('ultrafast','veryfast','fast','medium','slow','veryslow')
+            and opts['pixel'] in ('yuv420p','yuv444p'),'合成编码参数无效')
+    return opts
+
+def assemble(paths, parts, source, audio, join, dest, options=None):
+    hz=timeline(options or {})
+    sample=lambda frame:round(frame*48000/hz)
+    opts=encoding(options or {})
+    rate=str(opts['fps'])
+    if rate=='source':
+        rate=run('ffprobe','-v','error','-protocol_whitelist','file','-select_streams','v:0',
+                 '-show_entries','stream=avg_frame_rate','-of','csv=p=0',source).decode().strip()
+        require(re.fullmatch(r'[1-9][0-9]*/[1-9][0-9]*',rate),'无法读取原片帧率')
+    fps=Fraction(rate)
+    require(0<fps<=1000,'输出帧率无效')
     args, graph, cuts, fades = [], [], [0], [0]
     sizes = set()
     for i,(path,p) in enumerate(zip(paths,parts)):
-        length, sound, size = probe(path)
+        length, sound, size = probe(path,hz)
         sizes.add(size)
         require(length >= p['end']-p['start'], f'第 {i+1} 段视频过短')
         require(audio!='generated' or sound,'片段缺少声音，请统一声音设置')
@@ -86,19 +120,20 @@ def assemble(paths, parts, source, audio, join, dest):
         n = p['at']-p['start']
         delta = p.get('manual')
         if delta is None:
-            delta = best(paths[i-1],path,p['start']-parts[i-1]['start'],n) if join=='smart' else 0
+            delta = best(paths[i-1],path,p['start']-parts[i-1]['start'],n,hz) if join=='smart' else 0
         require(type(delta)==int and -n<=delta<=0,'接点超出重叠区')
+        require(p['at']+delta>cuts[-1],'相邻切点不能重合')
         p['cut'] = delta
         cuts.append(p['at']+delta)
-        fades.append(min(5,n+delta) if join=='fade' else 0)
+        fades.append(min(5,n+delta,cuts[-1]-cuts[-2]-1) if join=='fade' else 0)
     require(len(sizes)==1,'各段分辨率不同，请统一后再合成')
     cuts.append(parts[-1]['end'])
     for i,p in enumerate(parts):
         n = fades[i]
         begin,end = cuts[i]-n-p['start'], cuts[i+1]-p['start']
-        graph.append(f'[{i}:v:0]fps=24,trim=start_frame={begin}:end_frame={end},setpts=PTS-STARTPTS,setsar=1,format=yuv420p,settb=1/24[v{i}]')
+        graph.append(f'[{i}:v:0]fps={hz},trim=start_frame={begin}:end_frame={end},setpts=PTS-STARTPTS,setsar=1,format=yuv420p,settb=1/({hz})[v{i}]')
         if audio=='generated':
-            graph.append(f'[{i}:a:0]aresample=48000,apad,atrim=start_sample={begin*2000}:end_sample={end*2000},asetpts=PTS-STARTPTS[a{i}]')
+            graph.append(f'[{i}:a:0]aresample=48000,apad,atrim=start_sample={sample(begin)}:end_sample={sample(end)},asetpts=PTS-STARTPTS[a{i}]')
         if not i:
             video, track = 'v0','a0'
             continue
@@ -118,10 +153,10 @@ def assemble(paths, parts, source, audio, join, dest):
             join_inputs=f'[left{i}][mix{i}][right{i}]concat=n=3'
         else:
             join_inputs=f'[{video}][v{i}]concat=n=2'
-        graph.append(f'{join_inputs}:v=1:a=0,settb=1/24,setpts=N[o{i}]')
+        graph.append(f'{join_inputs}:v=1:a=0,settb=1/({hz}),setpts=N[o{i}]')
         video = f'o{i}'
         if audio=='generated':
-            mix = f'acrossfade=ns={n*2000}' if n else 'concat=n=2:v=0:a=1'
+            mix = f'acrossfade=ns={sample(cuts[i])-sample(cuts[i]-n)}' if n else 'concat=n=2:v=0:a=1'
             graph.append(f'[{track}][a{i}]{mix}[t{i}]')
             track = f't{i}'
     sound = ['-an']
@@ -130,24 +165,24 @@ def assemble(paths, parts, source, audio, join, dest):
         sound = ['-map',f'{len(paths)}:a:0','-af','apad','-c:a','aac','-b:a','192k']
     elif audio=='generated':
         sound = ['-map',f'[{track}]','-c:a','aac','-b:a','192k']
-    graph.append(f'[{video}]trim=end_frame={cuts[-1]}[out]')
+    graph.append(f'[{video}]trim=end_frame={cuts[-1]},fps={rate}:round=near[out]')
     ff(*args,'-filter_complex_threads',2,'-filter_complex',';'.join(graph),'-map','[out]',*sound,
-       '-t',cuts[-1]/FPS,'-r',24,'-c:v','libx264','-crf',16,'-preset','fast','-pix_fmt','yuv420p','-movflags','+faststart',dest)
-    require(probe(dest)[0]==cuts[-1],f'合成时长异常 {probe(dest)[0]} / {cuts[-1]}')
+       '-t',float(cuts[-1]/hz),'-r',rate,'-c:v',opts['codec'],'-crf',opts['crf'],'-preset',opts['preset'],'-pix_fmt',opts['pixel'],'-movflags','+faststart',dest)
+    require(abs(probe(dest,hz)[0]-cuts[-1])<=math.ceil(hz/(2*fps)),f'合成时长异常 {probe(dest,hz)[0]} / {cuts[-1]}')
 
 
 def plan(src, frames, lengths, options, prompts):
-    require(isinstance(lengths,list) and 1<=len(lengths)<=64 and
-            all(type(n)==int and 5<=n<=651 for n in lengths) and sum(lengths)==frames,'请检查片段时长和总时长')
-    require(isinstance(prompts,list) and all(isinstance(v,str) and len(v)<=32000 for v in prompts),'提示词无效')
+    require(isinstance(lengths,list) and len(lengths)>=1 and
+            all(type(n)==int and 5<=n for n in lengths) and sum(lengths)==frames,'请检查片段时长和总时长')
+    require(isinstance(prompts,list) and all(isinstance(v,str) and '\0' not in v for v in prompts),'提示词无效')
     opt = {**OPTIONS, **{k:options[k] for k in OPTIONS if k in options}}
-    require(type(opt['overlap'])==int and 0<=opt['overlap']<=48 and opt['join'] in ('smart','direct','fade')
+    require(type(opt['overlap'])==int and 0<=opt['overlap'] and opt['join'] in ('smart','direct','fade')
             and all(type(opt[k])==bool for k in ('anchor','scenes','follow','auto')),'分段设置无效')
+    encoding(opt)
+    timeline(opt)
     parts,at = [],0
     for i,n in enumerate(lengths):
-        overlap = min(opt['overlap'], lengths[i-1]//2, n//2) if i else 0
-        count = 5+17*((n+overlap-5+16)//17)
-        require(count<=651,f'第 {i+1} 段过长，请缩短或减少重叠')
+        overlap = min(opt['overlap'], lengths[i-1]-1) if i else 0
         parts.append(dict(at=at,start=at-overlap,end=at+n,prompt=prompts[i] if i<len(prompts) else '',
                           versions=[],selected=-1))
         at+=n
@@ -177,17 +212,10 @@ def source(desk, file):
 
 
 def bind_video(draft,file):
-    # Edit only the worker copy. Keep image/audio slots and the first video position.
-    refs=[]
-    inserted=False
-    for r in draft['refs']:
-        if r['type']!='video':
-            refs.append(r)
-        elif not inserted:
-            refs.append(dict(type='video',file=file))
-            inserted=True
-    if not inserted:refs.append(dict(type='video',file=file))
-    require(len(refs)<=12,'请为分段视频保留一个参考位')
+    # Only the source slot gets the temporary clip. Retain auxiliary references.
+    refs=draft['refs']
+    if not any(r['type']=='video' and r['file']==file for r in refs):
+        refs.insert(next((i for i,r in enumerate(refs) if r['type']=='video'),len(refs)),dict(type='video',file=file))
     draft.update(mode='ref',refs=refs)
     if 'refs' in draft['pro']:
         keep={r['file'] for r in refs}
@@ -204,8 +232,7 @@ def edit(desk, p, who):
         group = project.get('segments',{})
         if op=='probe':
             file,src = source(desk,p.get('source') or project['draft'].get('view'))
-            count,sound,_ = probe(src)
-            return dict(file=file,frames=count,audio=sound)
+            return dict(file=file,**probe(src,details=True))
         require(p.get('group')==group.get('id'),'分段方案已变更')
         if op in ('pause','cancel','resume') and getattr(desk,'segment_owner',None)==pid:
             require(group['status']!='merging','正在合成')
@@ -230,8 +257,7 @@ def edit(desk, p, who):
             return desk.snapshot()
         if op in ('start','retry','resume'):
             model=s.scan().get(draft.get('dit'),{})
-            require(model.get('installed') and model.get('kind')=='dit' and model.get('mode') in ('','ref'),
-                    '分段需要支持全能参考的主模型')
+            require(model.get('installed') and model.get('kind') in ('dit','extra'),'请先选择已安装的主模型')
         if op=='start':
             require(draft.get('prompt','').strip() or (len(p.get('prompts',[]))==len(p['lengths']) and
                     all(v.strip() for v in p['prompts'])),'请输入提示词')
@@ -239,7 +265,7 @@ def edit(desk, p, who):
                     '请关闭分窗和故事板，使用普通全能参考')
             file,src = source(desk,p.get('source'))
             bind_video(draft,file)
-            frames,sound,_ = probe(src)
+            frames,sound,_ = probe(src,timeline(p.get('options',{})))
             new = plan(file,frames,p['lengths'],p.get('options',{}),p.get('prompts',[]))
             if group:project.setdefault('segmentArchive',[]).insert(0,group)
             group = project['segments'] = new
@@ -263,7 +289,7 @@ def edit(desk, p, who):
             require(all(current(r) for r in rows),'请先完成所有片段')
             mode = p.get('join',group['options']['join'])
             require(mode in ('smart','direct','fade'),'合成方式无效')
-            group['options']['join']=mode
+            group['options'].update(encoding({**group['options'],**p.get('options',{})}),join=mode)
             manual = p.get('cuts', [r.get('manual') for r in rows])
             require(len(manual)==len(rows) and all(c is None or type(c)==int and r['start']-r['at']<=c<=0
                     for c,r in zip(manual,rows)),'接点超出范围')
@@ -277,7 +303,7 @@ def edit(desk, p, who):
             require(not any(draft['pro'].get(k) for k in ('tool','window-frames','longFrames','shots','keyframes','pins')),
                     '分段请使用普通全能参考，关闭分窗和故事板')
             if op=='retry' and 'prompt' in p:
-                require(isinstance(p['prompt'],str) and len(p['prompt'])<=32000,'提示词过长')
+                require(isinstance(p['prompt'],str) and '\0' not in p['prompt'],'提示词过长')
                 row['prompt']=p['prompt']
             indices=[index] if op=='retry' else [i for i,r in enumerate(rows) if not current(r)]
             require(indices,'没有待生成片段')
@@ -293,12 +319,14 @@ def prepare(s,g,i,video):
     opts = g['options']
     src = s.media(g['source'],'video')
     at = row['at']
-    is_cut = bool(i and opts['scenes'] and scene(src,at))
+    hz=timeline(opts)
+    is_cut = bool(i and opts['scenes'] and scene(src,at,hz))
     start = at if is_cut else row['start']
     n = row['end']-start
-    count = 5+17*((n-5+16)//17)
-    require(5<=n<=count<=651 and start>=0,'片段区间无效')
-    clip(src,s.IN/video,start,count,True)
+    required=math.ceil(n*FPS/hz)
+    count = 5+17*((required-5+16)//17)
+    require(n>=5 and start>=0,'片段区间无效')
+    clip(src,s.IN/video,start,count,True,hz)
     return video,start,count,is_cut
 
 
@@ -316,8 +344,12 @@ def render(desk,pid,who,g,draft,i,prepared):
     parent=None
     try:
         ref['file']=video
+        if d['forceAudio'] and sum(r['type'] in ('audio','video') for r in d['refs'])>1:
+            # Avoid ambiguous 'forced' selection with auxiliary video/audio.
+            d['forceAudio']=False
+            d['pro']['audioFile']=video
         for r in d['pro'].get('refs',[]):
-            if r.get('file')==g['source']:
+            if r.get('file')==g['source'] and r.get('slotId')==ref.get('slotId'):
                 r['file']=video
                 r.pop('window',None)
         if i:
@@ -327,7 +359,7 @@ def render(desk,pid,who,g,draft,i,prepared):
                 parent=current(prev)['id']
                 path = path_for(desk,pid,parent)
                 pos = min(at-1,start)-prev['start']
-                ff(*source_args(path,pos),'-frames:v',1,s.IN/image)
+                ff(*source_args(path,pos,timeline(opts)),'-frames:v',1,s.IN/image)
                 d['pro']['first']=image
         if i<len(g['parts'])-1:d['pro'].pop('last',None)
         with s.lock:
@@ -363,13 +395,13 @@ def merge(desk,pid,who,g,draft):
         g.update(status='merging',task=None)
         desk.record(who,'合成片段',pid=pid)
         paths=[path_for(desk,pid,current(r)['id']) for r in g['parts']]
-        src=s.media(g['source'],'video') if g['audio']=='source' else None
+        src=s.media(g['source'],'video') if g['audio']=='source' or g['options'].get('fps')=='source' else None
         dest,naming=desk.output_plan(pid,dict(draft,mode='ref',pro={}),key,s.scan()) if pid=='general' else (desk.outputs_dir(pid),None)
         require(dest.resolve()==dest and dest.is_dir(),'项目目录无效')
         tmp=dest/(key+'.tmp.mp4')
         rows=copy.deepcopy(g['parts'])
     try:
-        assemble(paths,rows,src,g['audio'],g['options']['join'],tmp)
+        assemble(paths,rows,src,g['audio'],g['options']['join'],tmp,g['options'])
         with s.lock:
             params=dict(mode='ref',size=g['size'],frames=rows[-1]['end'],prompt='',label='分段合成',
                         engine={'name':desk.db.get('engine',{}).get('name','')})
@@ -429,11 +461,11 @@ def validate_document(project):
     require(isinstance(groups,list),'无效的分段列表')
     for g in groups+([project['segments']] if 'segments' in project else []):
         require(re.fullmatch('[0-9a-f]{12}',g['id']) and
-                re.fullmatch(r'(?:[0-9a-f]{32}|H3_[0-9a-f_]+)\.(?:mp4|mov|webm)',g['source']),'无效的分段来源')
+                re.fullmatch(r'(?:[0-9a-f]{32}|H3_[0-9a-f_]+)\.(?:mp4|mov|webm|mkv|avi|m4v)',g['source']),'无效的分段来源')
         rows=g['parts']
         lengths=[r['end']-r['at'] for r in rows]
         expected=plan(g['source'],sum(lengths),lengths,g['options'],[r['prompt'] for r in rows])
-        require(expected['options']==g['options'] and g['audio'] in ('source','none','generated')
+        require(expected['options']=={**OPTIONS,**g['options']} and g['audio'] in ('source','none','generated')
                 and type(g['index'])==int and 0<=g['index']<len(rows),'分段设置无效')
         for r,e in zip(rows,expected['parts']):
             require(type(r['start'])==int and r['at']==e['at'] and r['start'] in (e['start'],e['at'])

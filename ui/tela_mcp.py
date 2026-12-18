@@ -39,7 +39,7 @@ tool('wait','Wait locally for a job or a segment group, returning only terminal 
      dict(id=STR,group=STR,seconds=INT,pid=STR))
 tool('tabs','List connected Workspace browser tabs. Reload the webpage once after a server update.',{})
 tool('ui','Operate the live webpage including settings, font size, dialogs and monitor. List first, then target any visible element by returned handle or CSS selector. See tela_help for examples. Steps execute in order. Browser-native dialogs may need user interaction.',
-     dict(**WRITE,tab=STR,steps=dict(type='array',minItems=1,maxItems=40,items=dict(type='object',
+     dict(**WRITE,tab=STR,steps=dict(type='array',minItems=1,items=dict(type='object',
           properties=dict(op=enum('list read click set focus blur key scroll wheel drag drop double context hover point media wait'.split()),
           target=STR,selector=STR,search=STR,value={},to=STR,offset=INT,limit=INT,ms=INT,delay=INT,
           dx=INT,dy=INT,x={'type':'number'},y={'type':'number'},key=STR,code=STR,ctrl=BOOL,alt=BOOL,shift=BOOL,
@@ -68,7 +68,7 @@ class Client:
     def api(self,name,data=None,path=None):
         headers={'X-Local-UI':self.token,'X-Tela-Client':quote(self.agent),'Content-Type':'application/json'}
         if path:
-            if path.suffix.lower() not in ('.jpg','.png','.webp','.jpeg','.mp4','.mov','.webm','.mp3','.wav','.m4a','.flac'):
+            if path.suffix.lower() not in ('.jpg','.png','.webp','.jpeg','.mp4','.mov','.webm','.mkv','.avi','.m4v','.mp3','.wav','.m4a','.flac'):
                 raise ValueError('Unsupported media')
             headers.update({'X-Project':data['pid'],'X-Name':quote(path.name),'X-Folder':quote(data.get('folder','')),
                             'Content-Length':str(path.stat().st_size),'X-Reference-Only':'1' if data.get('temporary') else '0'})

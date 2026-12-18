@@ -8,9 +8,9 @@ A local Windows interface for [Tela](https://github.com/sfumato-ai/tela). Genera
 
 ## Get started
 
-You'll need Windows x64, an NVIDIA GPU and driver compatible with your Tela build, Python 3.10 or newer, and a recent Edge or Chrome. Install `ffmpeg` and `ffprobe` on PATH for video segmentation, upscaling and audio handling.
+You'll need Windows x64, an NVIDIA GPU and driver compatible with your Tela build, Python 3.10 or newer, and a recent Edge or Chrome. Install `ffmpeg` and `ffprobe` on PATH for video segmentation, upscaling, comparison exports and audio handling.
 
-1. Clone the repository or [download the workspace](https://github.com/mangfufu/tela-workspace/archive/refs/heads/main.zip) and extract it to a writable folder.
+1. Download the Windows x64 ZIP from [Releases](https://github.com/mangfufu/tela-workspace/releases/latest) and extract it to a writable folder. For the latest source, clone the repository.
 
    ```powershell
    git clone https://github.com/mangfufu/tela-workspace.git
@@ -27,13 +27,23 @@ The interface follows your browser language. Chinese locales use Simplified Chin
 
 In **Settings → Paths**, choose the model folder containing `diffusion_models`, `text_encoders`, `vae` and `loras`. An existing ComfyUI model folder works without running ComfyUI. By default the workspace scans `models/` or the folder set in `TELA_UI_MODELS`.
 
-Upscaling scans subfolders automatically. Put SeedVR2 or RelayVSR INT8 weights in `diffusion_models/` and their VAE in `vae/`. Existing files in `SEEDVR2/` also work. For renamed files or multiple copies, select each file under **Settings → Upscale models** within the model folder. Clear a field to restore detection.
+Upscaling searches `diffusion_models/` and `upscale_models/` for weights and `vae/` for decoders, including subfolders. For renamed files or multiple copies, select each file under **Settings → Upscale models** within the model folder. Clear a field to restore detection.
 
 Check **Models → Local models** and click **Rescan** after adding files. **Recommended** provides download links. A video job needs a checkpoint, text encoder, video VAE and audio VAE. Some presets also need a LoRA.
 
-Place H3 checkpoints in `diffusion_models`. Both Ref2VA and FL2VA support text-to-video and first or last frames. Choose Ref2VA for references or dubbing and FL2VA for video extension. Include `Ref2VA` or `FL2VA` in custom filenames or subfolders. Check the mode yourself if only the H3 architecture is detected. Start with automatic quantization under **Settings → Precision**. NVFP4 video checkpoints require a compatible Blackwell GPU.
+Place H3 checkpoints under `diffusion_models/`. The workspace uses weight metadata, folder names and filenames to identify models. Subfolders are supported. Check the relative path when filenames match, and choose a model compatible with your task.
 
-The workspace checks Tela's options on startup and hides or skips unsupported optional flags such as `--spectral` and `--metadata`. On Tela v0.5.23+, resident `serve` mode also switches top-level LoRAs, schedules and Spectral Tracing per request without reloading the model. Restart the workspace after changing engine versions.
+| Task | Suggested checkpoint |
+| --- | --- |
+| Text to video, first and last frames | Ref2VA or FL2VA |
+| References, dubbing | Ref2VA |
+| Video extension | FL2VA |
+
+Choose a LoRA under **Parameters**. Use the next row to add another and adjust each strength independently. Choose **Branch** for INT4 or NVFP4 H3 checkpoints. Tela servers that support per-request LoRAs can also switch adapters stored in subfolders. Changing the checkpoint or startup options may still reload the model.
+
+To change where Tela writes caches, create a folder such as `local-ui/cache/` and select it in **Settings → Paths → Cache folder**. Leave the field blank for the engine default. New jobs use the new location. Existing caches stay where they are.
+
+The workspace checks the engine’s supported options at startup. Restart the workspace after changing Tela versions.
 
 <details>
 <summary>Performance and memory settings</summary>
@@ -61,15 +71,19 @@ Open **Images** and choose Ideogram 4.6, H3 Image, or **H3 still**. If you alrea
 
 Text to image, reference editing, inpainting and each video mode save their own prompts. Switching modes restores the corresponding text. Clearing a prompt affects only the current mode.
 
-Monitors start blank when you open or reload the workspace. History thumbnails remain visible. Click one to review a previous result. Progress and new results appear on the page that started the job. Switching pages keeps the job running. Enable live H3 previews at the bottom of **Parameters**. Ideogram shows sampling progress.
+Monitors start blank when you open or reload the workspace. History thumbnails remain visible. Select a thumbnail to review an image, then click the image to open a lightbox. Click the backdrop or press Esc to close it. In the monitor, scroll to zoom, drag while zoomed in and double-click to reset.
+
+![Image generation with prompts and parameters on the left, preview and history on the right](docs/images/image-en.png)
+
+Video, Images and Upscale each show their own progress and results. Enable H3 live previews at the bottom of **Parameters**. Previewing can load a separate model and use more VRAM. Ideogram shows sampling progress. Once jobs finish, click **Free VRAM** in the status bar to unload models while keeping the workspace open.
 
 ## Make a clip
 
-1. Click the project name next to Agent in the top bar to create or switch projects. Drag in a folder or individual files. Click a thumbnail to preview it, then use **+** to add a reference.
-2. Choose a mode under the viewer, enter a prompt and select an installed preset. Set the resolution and memory budget. Enter the duration in seconds. The panel shows the corresponding frame count at 24 fps.
-3. Choose a fixed, increasing, decreasing or random seed. Use the terminal icon to check the command. Choose a LoRA under **Parameters**. The next selector lists the remaining compatible weights. Edit the storyboard, reference settings and other tools in the right panel.
-4. Click **Generate** or press **Ctrl+Enter**. While a render is running, the button reads **Add to queue**.
-5. Click an asset or a finished clip in **History** to view it in the main monitor. While generating, those clicks open an overlay with browser media controls. Click outside or press Esc to close it.
+1. Start in General mode or choose a project next to Agent. Drop in your media. Click a thumbnail to preview it and use **+** to add a reference.
+2. Choose a mode below the monitor and enter a prompt. Select the checkpoint and sampling options on the right. Enter the duration in seconds to see its frame count.
+3. To extend a video with multiple sources, choose the extension mode and click **Add continuation** under **Shot**. Set the start, frame count and mute option for each source.
+4. Check the command with the terminal icon. Click **Generate** or press **Ctrl+Enter**. While a render is running, the button reads **Add to queue**.
+5. Click media or a history entry to view it in the monitor. During generation, selections open in an overlay. Click outside or press Esc to close it.
 
 Click the magnifier to enter **Inspect mode**. Scroll to zoom at the pointer, drag to pan, and double-click or click the zoom percentage to reset. These controls work during playback and in full screen. **Save as** saves a copy using the browser’s download settings if a file picker is unavailable.
 
@@ -81,23 +95,25 @@ Click a project name to switch projects or its folder icon to browse files. To c
 
 **Remove project** moves the entry to **Deleted**, where you can restore it. **Delete permanently** removes the workspace entry by default. You can still reopen the folder. Check the path before opting to recycle the folder, as this includes any other files you placed inside.
 
-Supported engines keep models resident by default. Resident jobs default to no sampling preview. For live preview, set the preview mode to `linear`. The next job will use a single render process.
+H3 and Ideogram can each keep a model loaded. If VRAM is tight, choose to unload the model after generation in **Settings → Service**.
 
 ## Render clips
 
-Open a video from the library or history and click **Clips** in the monitor. Split by seconds and drag the cuts to fine-tune timing. The monitor shows up to three clips at once. Use the arrows to move one clip at a time.
+Open a video from the library or history and click **Clips** in the monitor. Pick a timeline frame rate or choose **Source** to match the original. Split by seconds and drag cuts to fine-tune timing. The monitor shows up to three clips. Use the arrows to move one clip at a time.
 
-Select a clip to write a separate prompt. Blank prompts inherit the main prompt. **Render all** processes clips in order. Retry individual clips as needed, choose a take for each, then click **Merge**. Switch between **Film** and **Clips** to review the result.
+Each clip receives its own range of the original video and keeps auxiliary references. Leave a clip prompt blank to inherit the main prompt. **Overlap** gives adjacent clips a shared span for a smart cut or dissolve. Faces and motion can still change across a cut.
+
+Click **Render all** to process clips in order. Retry individual clips, select the takes you want and set the output frame rate, encoder and quality. Click **Merge**, then switch between **Film** and **Clips** to review the result.
 
 ![Three clip monitors with prompt and overlap controls for the selected clip](docs/images/segments-en.png)
 
-## Compare videos
+## Upscale and compare
 
 Open a replacement result in the monitor and choose **Compare**. The workspace looks for the original video. You can also select both videos manually. When comparing an individual segment, playback starts at the matching point in the original.
 
-**Compare** is also available in **Upscale**. RelayVSR uses fixed 2× scaling. Supported SeedVR2 models offer adjustable scaling. Each needs its own weights and decoder.
+**Upscale** accepts images and videos. RelayVSR 2× and 4× each require matching weights and a VAE. The selected model determines the scale. SeedVR2 offers adjustable scaling. Click **Compare** to inspect details. Scroll to zoom, drag while zoomed in and double-click to reset.
 
-Choose **Wipe** to drag the divider. Choose **Side by side** or **Stacked** and click **Export** to save an MP4. The original appears on the left or top. The export ends with the shorter video and uses audio from the original when available, otherwise from the result.
+Videos support **Wipe**, **Side by side** and **Stacked** layouts. Click **Export** to select the frame rate, encoder, CRF and pixel format for the MP4. Wipe exports keep the current divider position. The export ends with the shorter clip and uses audio from the original when available, otherwise from the result.
 
 ![Synchronized comparison with a draggable divider](docs/images/compare-zh.png)
 

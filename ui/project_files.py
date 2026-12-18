@@ -67,7 +67,7 @@ def duplicate(desk):
     from workspace import safe_filename,unique_path
     source=desk.project
     root=desk.s.output_dir()
-    name=source['name'][:58]+' 副本'
+    name=source['name']+' 副本'
     dest=root/desk.unique_project_dir_name(name)
     dest.mkdir()
     clone={k:copy.deepcopy(source[k]) for k in PROJECT_FIELDS if k in source}
@@ -170,7 +170,7 @@ class Documents:
         data=json.loads(file.read_bytes())
         require(data['format']=='Tela' and data['version']==1 and re.fullmatch('[0-9a-f]{32}',data['id']))
         src=data['project']
-        require(isinstance(src['name'],str) and 0<len(src['name'].strip())<=64 and type(src['rev'])==int)
+        require(isinstance(src['name'],str) and bool(src['name'].strip()) and '\0' not in src['name'] and type(src['rev'])==int)
         p=blank(src['name'],gpu_blackwell(s))
         for k in PROJECT_FIELDS:
             if k!='draft' and k in src:p[k]=src[k]

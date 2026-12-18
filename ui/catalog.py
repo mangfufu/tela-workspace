@@ -5,7 +5,39 @@ from functools import lru_cache
 
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE = Path(os.environ.get('TELA_HOME') or ROOT).expanduser().resolve()
-MODELS = Path(os.environ.get('TELA_UI_MODELS') or ROOT/'models').expanduser().resolve()
+MODELS = Path(os.environ.get('TELA_UI_MODELS') or os.environ.get('TELA_MODELS') or ROOT/'models').expanduser().resolve()
+
+def model_roots(primary):
+    yield primary
+    other=os.environ.get('COMFYUI_MODELS','').strip().strip('"\'').strip()
+    if other.lower() in ('off','none'):return
+    roots=[Path.home()/'ComfyUI'/'models']
+    if os.name=='nt':roots.append(Path.home()/'Documents'/'ComfyUI'/'models')
+    if other:
+        p=Path(other).expanduser()
+        if not any((p/k).is_dir() for k in ROOTS.values()):
+            p=next((v for v in (p/'models',p/'ComfyUI'/'models') if v.is_dir()),p)
+        roots=[p]
+    seen={primary.resolve()}
+    for p in roots:
+        if p.is_dir() and p.resolve() not in seen:
+            seen.add(p.resolve())
+            yield p.resolve()
+
+def assets(primary,folders):
+    seen=set()
+    for index,base in enumerate(model_roots(primary)):
+        for folder in dict.fromkeys(folders):
+            root=base/folder
+            for f in sorted(root.rglob('*.safetensors')):
+                try:
+                    real=f.resolve()
+                    if real in seen or not real.is_relative_to(root.resolve()) or not f.is_file():continue
+                    stat=f.stat()
+                    if not stat.st_size:continue
+                except (OSError,RuntimeError):continue
+                seen.add(real)
+                yield index,folder,f.relative_to(root).as_posix(),f,stat
 ROOTS = dict(dit='diffusion_models',extra='diffusion_models',text='text_encoders',video='vae',audio='vae',lora='loras')
 COMFY='Comfy-Org/MiniMax-H3'
 INT4='sfumato-ai/MiniMax-H3-INT4'
@@ -69,81 +101,114 @@ def header_info(path,mtime,size):
         meta=tensors.pop('__metadata__',{})
         tags=' '.join(str(v) for k,v in meta.items() if k.lower() in
              ('architecture','modelspec.architecture','base_model','model_type','model_name','ss_base_model_version','quantization','model_variant','mode'))[:4096]
+        if all(any(k.endswith('spatial_residual.'+part+'.weight') for k in tensors) for part in ('depthwise','pointwise')):
+            return 'taomate',tags,''
         if 'minimax_h3_video_vae' in meta:return 'video','',''
         if 'minimax_h3_audio_vae' in meta:return 'audio','',''
         def has(key,shape):
             return any(k.endswith(key) and isinstance(v,dict) and v.get('shape')==shape for k,v in tensors.items())
+        def shape(key):
+            return next((v.get('shape') or [] for k,v in tensors.items() if k.endswith(key) and isinstance(v,dict)),[])
+        if has('embed_image_indicator.weight',[2,4608]) and has('input_proj.weight',[4608,128]):
+            return 'extra','ideogram',precision(tags) or ('int8' if any(v.get('dtype')=='I8' for v in tensors.values()) else '')
+        channels=shape('lq_proj_in.conv1.weight')
+        if len(channels)>1 and channels[1] in (192,768) and shape('lq_proj_in.conv2.weight'):
+            return 'sr-relay4' if channels[1]==768 else 'sr-relay','',''
+        if shape('condition_rgb_projection.weight') and shape('lr_encoder.layers.0.weight'):
+            factor=json.loads(meta.get('config','{}')).get('upscale_factor')
+            if factor in (2,4):return 'sr-relay4-vae' if factor==4 else 'sr-relay-vae','',''
+        dims=shape('blocks.0.attn.proj_qkv.vid.weight')
+        if len(dims)==2 and shape('blocks.0.attn.proj_qkv.txt.weight'):
+            return 'sr-seed7' if dims[1]==3072 else 'sr-seed3','',''
+        if has('decoder.conv_in.weight',[512,16,3,3,3]) and has('decoder.conv_out.weight',[3,128,3,3,3]) and shape('decoder.mid_block.attentions.0.to_q.weight'):
+            return 'sr-seed-vae','',''
+        # Mirror the H3 checkpoint probe, including the Diffusers layout.
+        block=any(k.endswith(('blocks.0.attn.qkv_proj.weight','blocks.0.attn.qkv_proj.q_weight',
+                              'transformer_blocks.0.attn.to_qkv.weight')) for k in tensors)
+        audio=any(k.endswith(('audio_patch_proj.weight','audio_proj_in.weight')) for k in tensors)
+        if block and not audio:return 'extra','h3-image',precision(tags)
+        if re.search(r'ideogram',tags,re.I):return 'extra','ideogram',precision(tags)
         # H3 video has an audio stream. Image-only H3 weights do not.
         is_h3=has('audio_patch_proj.weight',[5376,32]) and has('video_patch_proj.weight',[5376,96]) and has('condition_proj.weight',[5376,5120])
-        if not is_h3 and not re.search(r'minimax[-_ ]?h3',tags,re.I):return '','',''
-        if re.search(r'h3[-_ ]?image|viggle|remake',tags,re.I):return 'extra','',''
+        if not is_h3 and not block and not re.search(r'minimax[-_ ]?h3',tags,re.I):return '','',''
+        if re.search(r'h3[-_ ]?image|viggle|remake',tags,re.I):return 'extra',tags,precision(tags)
         if any('lora_' in k.lower() for k in tensors):return 'lora',tags,''
         quant=precision(tags)
-        if not quant and any(k.endswith('blocks.0.mlp.fc1.weight') and v.get('dtype')=='I8' for k,v in tensors.items()):
-            quant='int8'
+        if not quant:
+            for k,v in tensors.items():
+                if k.endswith('blocks.0.mlp.fc1.weight') and isinstance(v,dict):
+                    quant={'I8':'int8','BF16':'bf16'}.get(v.get('dtype'),'')
+                    break
         return 'dit',tags,quant
     except (OSError,ValueError,TypeError,AttributeError,RecursionError):return '','',''
+
+def identify(path):
+    try:
+        path=Path(path)
+        stat=path.stat()
+        return header_info(path,stat.st_mtime_ns,stat.st_size)
+    except OSError:return '','',''
+
+def family(path):
+    kind,tags,_=identify(path)
+    if kind=='dit':return 'h3'
+    if kind=='taomate' or kind.startswith('sr-'):return kind
+    for clue in (tags,Path(path).stem):
+        if re.search('ideogram',clue,re.I):return 'ideogram'
+        if re.search('h3[-_ ]?image',clue,re.I):return 'image'
+        if re.search('viggle|remake',clue,re.I):return 'remake'
+    return ''
 
 def local_model(f,folder,rel,stat):
     label=f.stem
     kind,tags,q='','',''
     if folder=='loras':
-        if not re.search(r'h3|singularity',rel,re.I):return
         kind='lora'
-    elif folder=='diffusion_models':
-        if re.search(r'viggle|ideogram|h3[-_ ]?image',label,re.I):kind='extra'
-        elif re.search(r'controlnet|upscal|relayvsr|seedvr|lora|vae|adapter|refmod',label,re.I):return
-        else:
-            kind,tags,q=header_info(f,stat.st_mtime_ns,stat.st_size)
-            if kind and kind!='dit':return
-    elif folder=='text_encoders':
-        if not re.search(r'h3',rel,re.I) or not re.search('qwen',label,re.I):return
-        kind='text'
-    elif folder=='vae':
-        if not re.search('h3',rel,re.I):return
+        _,tags,q=header_info(f,stat.st_mtime_ns,stat.st_size)
+    elif folder=='text_encoders':kind='text'
+    else:
         kind,tags,q=header_info(f,stat.st_mtime_ns,stat.st_size)
-        if kind not in ('video','audio'):
-            kind='video' if 'video' in label.lower() else 'audio' if 'audio' in label.lower() else ''
-        if not kind:return
-    else:return
+        if folder=='diffusion_models':
+            if kind not in ('dit','extra'):
+                kind='extra' if re.search(r'viggle|ideogram|h3[-_ ]?image',label,re.I) else 'dit'
+        elif folder=='vae' and kind not in ('video','audio'):
+            kind='audio' if 'audio' in label.lower() else 'video'
     mode=''
     if kind in ('','dit','lora'):
-        for source in (label,tags,rel):
+        for source in (tags,label,rel):
             if re.search(r'ref2va?',source,re.I):mode='ref';break
             if re.search(r'(?:fl|t)2va?',source,re.I):mode='fl';break
-        if not kind:
-            if not mode or not re.search(r'(?:^|[^a-z0-9])(?:h3|singularity|ref2va|fl2va)(?:[^a-z0-9]|$)|minimax[-_ ]?h3',rel,re.I):return
-            kind='dit'
-    quant=precision(label) or q
+    quant=q or precision(label)
     code=quant.upper() or '本地'
     if kind=='dit':code={'ref':'Ref2VA','fl':'FL2VA','':'H3'}[mode]+' '+code
     match=re.search(r'(\d+)step',label,re.I)
     if label.lower()=='minimax_h3_fl2v_lightx2v_turbo_4step_v0.1_comfy':
         label,code='LightX2V Turbo','v0.1 FL2VA'
-    return dict(kind=kind,title=label,code=code,mode=mode,quant=quant,steps=int(match[1]) if match else 0)
+    suggested=bool(tags or re.search(r'h3|singularity|ref2va|fl2va',rel,re.I))
+    return dict(suggested=suggested,kind=kind,title=label,code=code,mode=mode,quant=quant,steps=int(match[1]) if match else 0)
 
 def scan():
     data={k:{**v,'installed':False,'quant':precision(v['name'])} for k,v in lib.items()}
     names={v['name'].lower():k for k,v in lib.items()}
-    for folder in dict.fromkeys(ROOTS.values()):
-        root=MODELS/folder
-        for f in sorted(root.rglob('*.safetensors')):
-            try:
-                if not f.is_file() or not f.resolve().is_relative_to(root.resolve()):continue
-                stat=f.stat()
-                if not stat.st_size:continue
-            except (OSError,RuntimeError):continue
-            rel=f.relative_to(root).as_posix()
-            key=names.get(f.name.lower())
-            if key and ROOTS[lib[key]['kind']]!=folder:continue
-            if not key or data[key]['installed']:
-                info=local_model(f,folder,rel,stat)
-                if not info:continue
-                # Old LoRA IDs are stored in user projects.
-                identity=rel if folder=='loras' else folder+'/'+rel
-                key='user'+hashlib.sha256(identity.encode()).hexdigest()[:16]
-                data[key]=dict(id=key,name=f.name,**info)
-            data[key].update(installed=True,path=str(f),relative=folder+'/'+rel,gb=round(stat.st_size/1e9,2))
+    from collections import Counter
+    entries=list(assets(MODELS,ROOTS.values()))
+    counts=Counter((folder,f.name.casefold()) for _,folder,_,f,_ in entries)
+    for index,folder,rel,f,stat in entries:
+        key=names.get(f.name.lower())
+        # Ambiguous catalog aliases cannot identify a particular file in old drafts.
+        if counts[folder,f.name.casefold()]>1:key=None
+        if not key or ROOTS[lib[key]['kind']]!=folder or data[key]['installed']:
+            info=local_model(f,folder,rel,stat)
+            identity=rel if folder=='loras' else folder+'/'+rel
+            if index:identity='comfy/'+folder+'/'+rel
+            key='user'+hashlib.sha256(identity.encode()).hexdigest()[:16]
+            data[key]=dict(id=key,name=f.name,**info)
+        if folder=='diffusion_models':
+            detected,_,q=identify(f)
+            data[key]['family']=family(f)
+            if detected in ('extra','dit'):data[key]['kind']=detected
+            if q:data[key]['quant']=q
+        data[key].update(installed=True,path=str(f),relative=('ComfyUI/' if index else '')+folder+'/'+rel,gb=round(stat.st_size/1e9,2))
     # Distinguish duplicate filenames in the model picker as well as the library.
     seen={}
     for item in data.values():
@@ -162,10 +227,12 @@ def is_blackwell(gpu='',cc=None):
 
 def default_lora_mode(dit):
     if not dit:return 'branch'
-    return 'fold' if dit.get('quant')=='int8' or 'int8' in dit.get('name','').lower() else 'branch'
+    return 'fold' if dit.get('quant') in ('int8','bf16') or 'int8' in dit.get('name','').lower() else 'branch'
 
 def installed_defaults(files,blackwell=None):
-    selection={}
+    selection=dict(text='',audio='',video='')
+    all_files=files
+    files={k:f for k,f in files.items() if f.get('suggested',True)}
     for kind in ('dit','text','video','audio'):
         for key,f in files.items():
             if f['installed'] and f['kind']==kind and (kind!='dit' or f['mode']=='ref'):
@@ -181,9 +248,13 @@ def installed_defaults(files,blackwell=None):
         if fl:selection.update(dit=fl,mode='text')
         else:
             generic=next((k for k,f in files.items() if f['installed'] and f['kind']=='dit' and not f['mode']),None)
+            if not generic:
+                unknown=[k for k,f in all_files.items() if f['installed'] and f['kind']=='dit'
+                         and not re.search(r'seedvr|relayvsr|upscaler',f['name'],re.I)]
+                if len(unknown)==1:generic=unknown[0]
             if generic:selection['dit']=generic
     if 'dit' in selection:
-        selection['loraMode']=default_lora_mode(files.get(selection['dit']))
+        selection['loraMode']=default_lora_mode(all_files.get(selection['dit']))
     if 'dit' in selection and ('mode' in selection or not files['pikaref']['installed']):
         selection.update(lora='',steps=32,cfg=4.5,sampler='euler',shift='12/3',schedule=False)
     return selection

@@ -5,26 +5,98 @@ function positionWipe(x){
  wipePos=Math.max(0,Math.min(x,100))
  wipeLine.style.left=wipePos+'%'
  wipeLine.setAttribute('aria-valuenow',Math.round(wipePos))
- wipeVideo.style.clipPath=$('#pairLayout').value==='wipe'?'inset(0 0 0 '+wipePos+'%)':'none'
+ updateComparisonClip()
 }
 function sizeWipe(){
  if(wipePanel.hidden||!srPlayer.videoWidth)return
  wipeStage.classList.toggle('narrow',wipeStage.clientWidth<=425)
  const mode=$('#pairLayout').value,split=mode!=='wipe'
  wipeArea.hidden=split
- positionWipe(wipePos)
  const w=$('#wipeView').clientWidth,h=$('#wipeView').clientHeight
  const ratio=Math.min(w/srPlayer.videoWidth/(mode==='horizontal'?2:1),h/srPlayer.videoHeight/(mode==='vertical'?2:1))
- const width=srPlayer.videoWidth*ratio,height=srPlayer.videoHeight*ratio
- const x=mode==='horizontal'?width/2:0,y=mode==='vertical'?height/2:0
- Object.assign(srPlayer.style,{inset:'auto',width:width+'px',height:height+'px',left:((w-width)/2-x)+'px',top:((h-height)/2-y)+'px'})
- wipeVideo.style.transform='translate('+x+'px,'+y+'px)'
- for(const el of [wipeArea,wipeVideo]){
-  el.style.width=srPlayer.videoWidth*ratio+'px'
-  el.style.height=srPlayer.videoHeight*ratio+'px'
+ const cellW=w/(mode==='horizontal'?2:1),cellH=h/(mode==='vertical'?2:1)
+ const width=srPlayer.videoWidth*ratio*compareZoom.scale,height=srPlayer.videoHeight*ratio*compareZoom.scale
+ const dx=mode==='horizontal'?Math.min(width,cellW):0,dy=mode==='vertical'?Math.min(height,cellH):0
+ const left=(w-dx-width)/2+compareZoom.x,top=(h-dy-height)/2+compareZoom.y
+ const box={inset:'auto',width:width+'px',height:height+'px',left:left+'px',top:top+'px'}
+ Object.assign(srPlayer.style,box)
+ Object.assign(wipeVideo.style,box,{transform:'none',left:left+dx+'px',top:top+dy+'px'})
+ const clip=[Math.max(0,-top),Math.max(0,left+width-cellW),Math.max(0,top+height-cellH),Math.max(0,-left)]
+ srPlayer.style.clipPath='inset('+clip.join('px ')+'px)'
+ wipeArea.style.width=Math.min(w,width)+'px'
+ wipeArea.style.height=Math.min(h,height)+'px'
+ wipeArea.style.transform='none'
+ if(!split){
+  const x=Math.max(0,left),y=Math.max(0,top)
+  Object.assign(wipeArea.style,{left:x+'px',top:y+'px',width:(Math.min(w,left+width)-x)+'px',height:(Math.min(h,top+height)-y)+'px'})
  }
+ positionWipe(wipePos)
 }
-new ResizeObserver(sizeWipe).observe(wipeStage)
+const compareZoom={scale:1,x:0,y:0}
+function updateComparisonClip(){
+ if($('#pairLayout').value!=='wipe'){wipeVideo.style.clipPath=srPlayer.style.clipPath;return}
+ const left=parseFloat(wipeArea.style.left||0)+parseFloat(wipeArea.style.width||0)*wipePos/100
+ wipeVideo.style.clipPath='inset(0 0 0 '+Math.max(0,left-parseFloat(wipeVideo.style.left||0))+'px)'
+}
+function paintCompareZoom(){
+ const {x,y,scale}=compareZoom
+ const images=$('#srImages')
+ images.style.setProperty('--image-zoom','translate('+x+'px,'+y+'px) scale('+scale+')')
+ const cut=Number($('#srSplit').value)/100*images.clientWidth
+ images.style.setProperty('--clip-x',((cut-images.clientWidth/2-x)/scale+images.clientWidth/2)+'px')
+ wipeStage.classList.toggle('zoomed',scale>1)
+ sizeWipe()
+}
+function resetCompareZoom(){
+ Object.assign(compareZoom,{scale:1,x:0,y:0});paintCompareZoom()
+}
+function compareSurface(){
+ if(!$('#srImages').hidden)return $('#srImages')
+ if(!wipePanel.hidden)return $('#wipeView')
+}
+function comparePoint(e){
+ const rect=compareSurface().getBoundingClientRect()
+ const layout=wipePanel.hidden?'wipe':$('#pairLayout').value
+ const w=rect.width/(layout==='horizontal'?2:1),h=rect.height/(layout==='vertical'?2:1)
+ return {w,h,x:(e.clientX-rect.left)%w-w/2,y:(e.clientY-rect.top)%h-h/2}
+}
+function clampCompare({w,h}){
+ const max=(compareZoom.scale-1)/2
+ for(const [k,d] of [['x',w],['y',h]])compareZoom[k]=Math.max(-max*d,Math.min(max*d,compareZoom[k]))
+ paintCompareZoom()
+}
+wipeStage.addEventListener('wheel',e=>{
+ if(!compareSurface()||!e.deltaY||e.target.closest('#wipeTools'))return
+ e.preventDefault()
+ const p=comparePoint(e),z=compareZoom
+ const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?p.h:1)
+ const next=Math.max(1,Math.min(12,z.scale*Math.exp(-Math.max(-400,Math.min(400,delta))*.0018)))
+ const k=next/z.scale
+ z.x=z.x*k+p.x*(1-k);z.y=z.y*k+p.y*(1-k);z.scale=next
+ clampCompare(p)
+},{passive:false})
+let compareDrag
+wipeStage.addEventListener('pointerdown',e=>{
+ if(!compareSurface()||!e.isPrimary||e.button!==0||e.target.closest('#wipeTools,#wipeLine'))return
+ const split=$('#srSplit'),r=split.getBoundingClientRect()
+ if(e.target===split&&Math.abs(e.clientX-r.left-r.width*split.value/100)<16)return
+ if(compareZoom.scale<=1)return
+ e.preventDefault();e.stopPropagation()
+ wipeStage.setPointerCapture(e.pointerId)
+ compareDrag={id:e.pointerId,x:e.clientX-compareZoom.x,y:e.clientY-compareZoom.y}
+},true)
+wipeStage.addEventListener('pointermove',e=>{
+ if(compareDrag?.id!==e.pointerId||!compareSurface())return
+ compareZoom.x=e.clientX-compareDrag.x;compareZoom.y=e.clientY-compareDrag.y
+ clampCompare(comparePoint(e))
+})
+wipeStage.addEventListener('lostpointercapture',()=>{compareDrag=null})
+wipeStage.addEventListener('dblclick',e=>{
+ if(compareSurface()&&!e.target.closest('#wipeTools')){e.preventDefault();resetCompareZoom()}
+})
+$('#srSplit').addEventListener('input',paintCompareZoom)
+new MutationObserver(resetCompareZoom).observe($('#srPicture'),{attributes:true,attributeFilter:['src']})
+new ResizeObserver(paintCompareZoom).observe(wipeStage)
 function wipeLength(){return Math.max(0,Math.min((srPlayer.duration||0)-pairStart,wipeVideo.duration||0))}
 function syncWipe(force=false){
  if(wipePanel.hidden||!wipeFile)return
@@ -63,14 +135,16 @@ function closeWipe(){
  cancelAnimationFrame(wipeTick)
  wipeVideo.pause();wipeVideo.removeAttribute('src');wipeVideo.load()
  if(document.fullscreenElement===wipeStage)document.exitFullscreen().catch(()=>{})
- for(const prop of ['inset','left','top','width','height'])srPlayer.style.removeProperty(prop)
+ for(const prop of ['clip-path','inset','left','top','width','height'])srPlayer.style.removeProperty(prop)
  srPlayer.controls=true
  wipeStage.classList.remove('comparing')
+ resetCompareZoom()
  $('#srCompare').classList.remove('on')
  $('#srCompare').setAttribute('aria-pressed','false')
 }
 function loadWipe(file,main=false){
  if(!file||!item(file))return
+ if(file!==wipeFile)resetCompareZoom()
  wipeFile=file
  $('#wipeSelect').value=file
  if(!main&&srActive!==srSource)showSuper(srSource,srPlayer.currentTime,!srPlayer.paused)
@@ -167,12 +241,12 @@ function pairMatch(file){
  return {original,start:(group?.parts?.[task?.segment?.index]?.start||0)/24}
 }
 function pairClips(){
- return [...mediaIndex.values()].filter(isMp4)
+ return [...mediaIndex.values()].filter(m=>m.type==='video')
 }
 /* exported syncPair */
 function syncPair(){
  if(!live)return
- const disabled=!isMp4(item(showing))||usesSamplingMonitor(live.running)||pairClips().length<2
+ const disabled=item(showing)?.type!=='video'||usesSamplingMonitor(live.running)||pairClips().length<2
  $('#videoCompare').hidden=disabled
  if(pairActive&&(disabled||live.pid!==pairProject||!item(wipeFile)||!item($('#pairOriginal').value)))closePair()
 }
@@ -223,16 +297,33 @@ $('#pairOriginal').onchange=e=>{
 }
 $('#pairOutput').onchange=e=>setPair($('#pairOriginal').value,e.target.value)
 function updateExport(){
- const b=$('#pairExport'),wipe=$('#pairLayout').value==='wipe'
- b.disabled=exporting||wipe
- b.title=wipe?(englishUI?'Choose side by side or stacked to export':'选择并排或竖排后导出'):''
+ const b=$('#pairExport')
+ b.disabled=exporting
  b.textContent=uiText(exporting?'导出中':'导出')
 }
-$('#pairLayout').onchange=()=>{sizeWipe();updateExport()}
+$('#pairLayout').onchange=()=>{resetCompareZoom();updateExport()}
+let pairEncoding={codec:'libx264',preset:'veryfast',crf:17,pixel:'yuv420p',fps:'source'}
+$('#pairEncoding').onclick=()=>{
+ const tr=(zh,en)=>englishUI?en:zh
+ const select=(name,label,items)=>'<label class="opPath">'+label+'<select name="'+name+'">'+items.map(v=>'<option'+(pairEncoding[name]===v?' selected':'')+'>'+v+'</option>').join('')+'</select></label>'
+ modal(tr('导出设置','Export settings'),'<form id="compareOptions">'+
+  select('codec',tr('编码器','Encoder'),['libx264','libx265'])+
+  select('preset',tr('编码预设','Preset'),['ultrafast','veryfast','fast','medium','slow','veryslow'])+
+  select('pixel',tr('像素格式','Pixel format'),['yuv420p','yuv444p'])+
+  '<label class="opPath">CRF<input type="number" name="crf" min="0" max="51" value="'+pairEncoding.crf+'" required></label>'+
+  '<label class="opPath">'+tr('帧率','FPS')+'<input type="number" name="fps" min="0.001" max="1000" step="any" placeholder="'+tr('沿用结果帧率','Match output')+'" value="'+(pairEncoding.fps==='source'?'':pairEncoding.fps)+'"></label>'+
+  '<div class="opFooter"><button class="linebtn" type="submit">'+tr('应用','Apply')+'</button></div></form>',true)
+ $('#compareOptions').onsubmit=e=>{
+  e.preventDefault()
+  const v=Object.fromEntries(new FormData(e.target))
+  pairEncoding={...v,fps:v.fps||'source',crf:Number(v.crf)}
+  closeDlg()
+ }
+}
 $('#pairExport').onclick=safe(async()=>{
  const layout=$('#pairLayout').value
- if(exporting||layout==='wipe'||wipePanel.hidden)return
- const body=JSON.stringify({pid:live.pid,original:pairActive?$('#pairOriginal').value:srSource,output:wipeFile,layout,start:pairStart})
+ if(exporting||wipePanel.hidden)return
+ const body=JSON.stringify({pid:live.pid,original:pairActive?$('#pairOriginal').value:srSource,output:wipeFile,layout,wipePos,start:pairStart,encoding:pairEncoding})
  const suggestedName=(englishUI?'Comparison-':'对比-')+$('#pairLayout').selectedOptions[0].text+'.mp4'
  exporting=true;updateExport()
  try{

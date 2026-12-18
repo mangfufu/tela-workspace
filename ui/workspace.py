@@ -129,7 +129,7 @@ class Desk:
     @property
     def project(self):return self.db['projects'][self.db['current']]
     def unique_project_dir_name(self,name,exclude=None):
-        base=safe_segment(name,'project')
+        base=safe_segment(name,'project',limit=180)
         used={v.get('dir','').lower() for k,v in self.db['projects'].items() if k!=exclude and v.get('dir')}
         root=self.s.output_dir()
         cand=base;i=2
@@ -282,7 +282,6 @@ class Desk:
             cur_p=Path(cur)
             try:rel_dir=cur_p.relative_to(adir_res)
             except ValueError:continue
-            if len(rel_dir.parts)>=24:dirs[:]=[]
             dirs[:]=[d for d in dirs if not d.startswith('.') and not (cur_p/d).is_symlink()]
             folder_str='' if rel_dir==Path('.') else rel_dir.as_posix()
             if folder_str and not any(f==folder_str or f.startswith(folder_str+'/') for f in folders):
@@ -329,7 +328,6 @@ class Desk:
     def record(self,who,what,detail='',pid=None,**meta):
         self.counter+=1
         self.db['events'].insert(0,dict(at=time.time(),pid=pid or self.db['current'],who=who,what=what,detail=detail,**meta))
-        del self.db['events'][250:]
         self.save()
     def monitor(self):
         while True:
@@ -356,7 +354,7 @@ class Desk:
                     job['cleared']=True
                 records.append(job)
             return records
-    def snapshot(self):
+    def snapshot(self,event_limit=None):
         s=self.s
         self.last_poll=time.monotonic()
         with s.lock:
@@ -381,11 +379,21 @@ class Desk:
                 seq=packet[1] if packet and packet[0]==a['id'] else 0
                 argv=a.get('argv',[])
                 enabled='--preview' in argv and argv[argv.index('--preview')+1]!='off'
-                running=dict(mode=a.get('params',{}).get('mode',''),tool=(a.get('params',{}).get('pro') or {}).get('tool',''),preview=seq,previewEnabled=enabled,id=a['id'],start=a['start'],stage=stage,log=log,who=a['who'],label=a['label'],pid=a['pid'])
-            return copy.deepcopy(dict(engine=self.db.get("engine",{}),resident=bool(runtime.worker and runtime.worker.poll() is None),project=self.project,pid=pid,projects={k:v['name'] for k,v in sorted(self.db['projects'].items(),key=lambda item:self.db.get('lastOpened',{}).get(item[0],0),reverse=True) if not v.get('deletedAt')},
+                if a.get('cancel'):stage='正在取消'
+                running=dict(cancelling=bool(a.get('cancel')),mode=a.get('params',{}).get('mode',''),tool=(a.get('params',{}).get('pro') or {}).get('tool',''),preview=seq,previewEnabled=enabled,id=a['id'],start=a['start'],stage=stage,log=log,who=a['who'],label=a['label'],pid=a['pid'])
+            events=(e for e in self.db['events'] if e['pid']==pid)
+            if event_limit is not None:
+                from itertools import islice
+                events=list(islice(events,event_limit+1))
+                more=len(events)>event_limit
+                events=events[:event_limit]
+            else:
+                events=list(events)
+                more=False
+            return copy.deepcopy(dict(engine=self.db.get("engine",{}),resident=runtime.loaded(),project=self.project,pid=pid,projects={k:v['name'] for k,v in sorted(self.db['projects'].items(),key=lambda item:self.db.get('lastOpened',{}).get(item[0],0),reverse=True) if not v.get('deletedAt')},
                 deletedTimes={k:v['deletedAt'] for k,v in self.db['projects'].items() if v.get('deletedAt')},
                 archived=[k for k,v in self.db["projects"].items() if v.get("archived")],deletedProjects={k:v['name'] for k,v in self.db['projects'].items() if v.get('deletedAt')},
-                events=[e for e in self.db['events'] if e['pid']==pid][:50],paused=self.db['paused'],
+                events=events,moreEvents=more,paused=self.db['paused'],
                 running=running,queue=[{k:j[k] for k in ('id','who','label','pid')} for j in self.queue],
                 gpu=self.gpu,seq=self.counter,clock=time.time(),sessionStarted=self.session_started,outputs=str(self.db.get('outputDir') or s.OUT),projectDir=str(self.project_dir(pid)),projectWarning=self.documents.warnings.get(pid,''),
                 generalOutput=str(self.general_root()),generalDefault=str(s.OUT.parent/'output'),
@@ -502,7 +510,7 @@ class Desk:
             if asset['file'] in updates:asset['folder']=updates[asset['file']]
         self.project.setdefault('locations',{}).update(updates)
     def validate_folder(self,name):
-        self.s.check(isinstance(name,str) and 0<len(name)<=480 and name.count('/')<24
+        self.s.check(isinstance(name,str) and bool(name)
             and all(0<len(v)<=96 and v.strip() and v not in ('.','..') and not re.search(r'[\\:\x00-\x1f]',v) for v in name.split('/')),
             '文件夹名称或层级无效')
     def clear_history(self,p,who):
@@ -533,6 +541,7 @@ class Desk:
                            [j.get('params',{}) for j in self.queue+([s.active] if s.active else [])]):
                 used.update(params.get(k) for k in ('first','last','source','upscaleSource') if isinstance(params.get(k),str))
                 used.update(f for f in params.get('pro',{}).values() if isinstance(f,str))
+                used.update(r['file'] for r in params.get('pro',{}).get('extendSources',[]) if isinstance(r,dict) and r.get('file'))
                 used.update(r['file'] for r in params.get('refs',[]) if isinstance(r,dict) and isinstance(r.get('file'),str))
             for other_id,project in self.db['projects'].items():
                 if other_id!=pid:used.update(m['file'] for m in project['media'])
@@ -587,7 +596,7 @@ class Desk:
             s.check(p.get('target',current)!=self.segment_owner,'请先停止分段任务')
         if op in ('new','rename'):
             name=p['name'].strip() if isinstance(p.get('name'),str) else ''
-            s.check(0<len(name)<=64,'项目名需要 1–64 个字符')
+            s.check(name and '\0' not in name,'请输入有效的项目名称')
         if op=='new':
             uid=secrets.token_hex(6)
             projects[uid]=blank(name,gpu_blackwell(s))
@@ -780,9 +789,9 @@ class Desk:
             elif path=='edit':
                 patch=p['changes']
                 s.check(type(patch)==dict and all(k in d and (type(v)==type(d[k]) or type(d[k]) in (int,float) and type(v) in (int,float)) for k,v in patch.items()),'草稿参数无效')
-                s.check(len(patch.get('prompt',''))<=32000 and len(patch.get('refs',[]))<=12,'提示词或参考素材超出限制')
+                s.check(isinstance(patch.get('prompt',''),str) and '\0' not in patch.get('prompt','') and isinstance(patch.get('refs',[]),list),'提示词或参考素材超出限制')
                 if 'size' in patch:s.resolution(patch['size'])
-                if 'loraMode' in patch:s.option(patch['loraMode'],['branch','fold'],'LoRA 加载')
+                if 'loraMode' in patch:s.option(patch['loraMode'],['branch','fold','ref'],'LoRA 加载')
                 if 'mode' in patch:s.option(patch['mode'],['ref','frames','extend','text','dub'],'模式')
                 if 'upscaleModel' in patch:s.option(patch['upscaleModel'],s.UPSCALERS,'超清模型')
                 if 'pro' in patch:pro.validate(patch['pro'])
@@ -790,10 +799,10 @@ class Desk:
                 sr.validate_patch(patch)
                 if patch.get('upscaleSource'):
                     clip=patch['upscaleSource']
-                    s.check(isinstance(clip,str) and Path(clip).suffix in s.kinds['image']|{'.mp4'} and (
+                    s.check(isinstance(clip,str) and Path(clip).suffix in s.kinds['image']|s.kinds['video'] and (
                         any(m['file']==clip and m['type'] in ('video','image') for m in proj['media']) or
                         any(pro.target(j['params'],j['id'])==clip and j['status']=='done' and j.get('pid','local')==pid for j in self.history(True))
-                    ),'请选择当前项目的图片或 MP4')
+                    ),'请选择当前项目的图片或视频')
                 if 'refs' in patch:
                     for ref in patch['refs']:s.media(ref['file'],s.option(ref['type'],s.kinds,'素材'))
                 for k in ('view','source','first','last','upscaleSource'):
@@ -820,7 +829,6 @@ class Desk:
                         undo,redo=self.changes.setdefault(pid,([],[]))
                         if who=='手动':
                             undo.append(copy.deepcopy(({k:d[k] for k in changed},{k:patch[k] for k in changed})))
-                            del undo[:-40]
                         else:undo.clear()
                         redo.clear()
                     d.update(patch);proj['rev']+=1
@@ -833,8 +841,7 @@ class Desk:
                 self.dispatch()
             elif path=='cancel':
                 if s.active and p['id']==s.active['id']:
-                    s.active['cancel']=True
-                    if s.process and s.process.poll() is None:s.process.terminate()
+                    runtime.cancel(s.active,s.process)
                 else:
                     j=next((j for j in self.queue if j['id']==p['id']),None)
                     s.check(j is not None,'任务已结束')
@@ -888,10 +895,16 @@ class Desk:
             else:s.check(dry,'请通过共享草稿提交并提供版本号')
             p.pop('promptSlots',None)
             s.check(upscale or p.get('mode') not in s.UPSCALERS,'请通过超分入口提交')
-            if not upscale:
-                p['engine']=copy.deepcopy(self.db.get('engine',{}))
+            if upscale:
+                # Use the current cache location even when retrying an older upscale.
+                engine=p.setdefault('engine',{})
+                cache=self.db.get('engine',{}).get('cache')
+                if cache:engine['cache']=cache
+                else:engine.pop('cache',None)
+            else:
+                p['engine']=pro.render_engine(p,copy.deepcopy(self.db.get('engine',{})))
                 tool=p.get('pro',{}).get('tool')
-                if not p.get('prompt','').strip() and (tool in ('relay','seed','refmod') or p.get('pro',{}).get('shots')):
+                if not p.get('prompt','').strip() and (tool in ('relay','seed','refmod','request','quantize') or p.get('pro',{}).get('shots')):
                     p['prompt']=p['pro']['shots'][0]['prompt'] if p['pro'].get('shots') else tool
             if isinstance(p.get('label'),str):p['label']=pro.clean_name(p['label'])
             if not upscale and p['seed']==-1:p['seed']=secrets.randbelow(2147483647)
@@ -923,7 +936,6 @@ class Desk:
                 args=[a.replace(key+'.shots.json','command-preview.shots.json').replace(key+'.neg.txt','command-preview.neg.txt') for a in args]
                 self.record(who,'检查命令',p.get('label') or p.get('size',''))
                 return dict(cmd=subprocess.list2cmdline(args))
-            s.check(len(self.queue)<50,'队列已满')
             if not upscale:pro.supporting(s,p,key)
             if not upscale:(s.JOBS/(key+'.txt')).write_text(p['prompt'],encoding='utf8')
             label=str(p.get('label','')).strip()[:80] or p['prompt'].strip().splitlines()[0][:42]

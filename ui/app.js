@@ -96,14 +96,7 @@ function set(p,redraw=false){
    sessionStorage.removeItem(key)
   }
  }
- // Model switches, presets and history restores can also carry a LoRA stack.
- if((p.dit||p.lora||p.pro?.extraLoras)&&!canFold(p.dit||d.dit)){
-  if((p.loraMode??d.loraMode)==='fold')p.loraMode='branch'
-  const pro=p.pro??d.pro
-  if(pro?.extraLoras?.some(r=>r.load==='fold')){
-   p.pro={...pro,extraLoras:pro.extraLoras.map(r=>r.load==='fold'?{...r,load:'branch'}:r)}
-  }
- }
+// Keep user choices when switching models. Only explicit plans apply sampling presets.
  Object.assign(d,p);Object.assign(pending,p);clearTimeout(delay)
  $('#saved').textContent='正在保存…';if(redraw)paint()
  delay=setTimeout(safe(flush),260)
@@ -209,9 +202,10 @@ async function apply(a,force){
  else updateSuperPage()
  if(incoming.length&&following)followActions(incoming)
 }
+let eventLimit=100
 async function sync(force=false){
  if(writing||Object.keys(pending).length||conflict)return
- const n=++tick,a=await api('/api/live')
+ const n=++tick,a=await api('/api/live?recent='+(tab==='events'?eventLimit:100))
  if(n===tick)await apply(a,force)
 }
 async function watch(){
@@ -391,8 +385,11 @@ function drawFeed(){
  }
  const row=(time,who,what,detail,job)=>'<div class="event'+(isAgent(who)?' agent':'')+'"><time>'+esc(time)+'</time><span class="who">'+esc(who)+'</span><span class="what">'+esc(what)+'</span><span class="change">'+esc(detail)+'</span>'+(job?'<button data-inspect="'+esc(job)+'" title="查看任务参数">'+icon('sliders')+'</button>':'')+'</div>'
  const banner=r&&tab==='events'?row(elapsed(a.clock-r.start),r.who,r.stage,r.label,r.id):''
- const html=banner+a.events.map(e=>row(new Date(e.at*1000).toTimeString().slice(0,8),e.who,e.what,e.detail,e.job)).join('')
- if(feed.rendered!==html||feed.querySelector('pre')){feed.rendered=html;feed.innerHTML=html}
+ const html=banner+a.events.map(e=>row(new Date(e.at*1000).toTimeString().slice(0,8),e.who,e.what,e.detail,e.job)).join('')+
+  (a.moreEvents?'<button id="moreEvents" class="linebtn">'+(englishUI?'Show earlier activity':'查看更早记录')+'</button>':'')
+ if(feed.rendered!==html||feed.querySelector('pre')){feed.rendered=html;feed.innerHTML=html
+  if(a.moreEvents)bind('moreEvents',()=>{eventLimit+=100;return sync(true)})
+ }
 }
 // A server still running the previous version has only the startup event.
 let legacySessionStart
@@ -405,7 +402,7 @@ function drawQueue(feed,a,active){
  function taskRow(j,i,done){
   const id=esc(j.id),pid=j.pid||'local'
   const order=!done&&!j.start&&pid===a.pid?'<button data-up="'+id+'" title="上移">↑</button><button data-down="'+id+'" title="下移">↓</button>':''
-  const cancel=done?'':'<button class="danger" data-cancel="'+id+'">取消</button>'
+  const cancel=done?'':'<button class="danger" data-cancel="'+id+'">'+(live.running?.id===id&&live.running.cancelling?(englishUI?'Force stop':'强制停止'):'取消')+'</button>'
   const duration=done?renderTime(j):j.start?elapsed(a.clock-j.start):''
   return '<div class="qitem"><span class="mono">'+(done?icon('check'):pad(i+1))+'</span><span>'+esc(j.who||'')+'</span><span>'+esc(a.projects[pid]||'')+'</span><span class="cut">'+esc(j.label||j.outputName||j.id)+'</span><span>'+esc(done?uiText(stat.done):j.stage||'等待')+'</span><time>'+duration+'</time>'+order+'<button data-inspect="'+id+'" title="查看任务参数">'+icon('sliders')+'</button>'+cancel+'</div>'
  }
@@ -805,14 +802,16 @@ function refs(){
   let video=false
   const automatic=()=>'<button class="ref sgSource" data-source="'+esc(source)+'" title="'+esc(media.name)+'">'+thumb(media)+'<span>'+(englishUI?'Clip source':'分段源')+'</span></button>'
   d.refs.forEach((r,i)=>{
-   if(media&&r.type==='video'){
-    if(video)return
+   if(media&&!video&&r.type==='video'&&!d.refs.some(v=>v.file===source)){
     video=true
-    parts.push(r.file===source?chip(i,r.file,pad(parts.length+1),true):automatic())
-   }else parts.push(chip(i,r.file,pad(parts.length+1)))
+    parts.push(automatic())
+   }
+   const bound=media&&!video&&r.file===source
+   if(bound)video=true
+   parts.push(chip(i,r.file,pad(parts.length+1),!!bound))
   })
   if(media&&!video)parts.push(automatic())
-  html=parts.join('')+(parts.length<12?chip('refs','','添加参考'):'')
+  html=parts.join('')+chip('refs','','添加参考')
  }
  if(d.mode==='frames')html=chip('first',d.first,'首帧')+chip('last',d.last,'尾帧')
  if(['dub','extend'].includes(d.mode))html=chip('source',d.source,'源视频')
@@ -826,10 +825,9 @@ function add(a,slot=''){
  }
  if(d.mode==='ref'){
    let refs=d.refs.slice(),idx=refs.findIndex(r=>r.file===a.file)
-   if(idx>=0&&(!slot||slot==='refs'))return say('素材已在参考中')
-   if(idx>=0)refs.splice(idx,1)
-   if(refs.length>=12)return say('最多 12 个参考')
-   refs.splice(slot&&slot!=='refs'?+slot:refs.length,0,a)
+   const move=slot!==''&&slot!=='refs'
+   const entry=idx<0?{file:a.file,type:a.type}:move?refs.splice(idx,1)[0]:{file:a.file,type:a.type,slotId:crypto.randomUUID()}
+   refs.splice(move?+slot:refs.length,0,entry)
    set({refs},true)
  }else if(d.mode==='frames'){
     if(a.type!=='image')return say('首尾帧需要图片')
@@ -849,11 +847,11 @@ function browse(slot='',target=null){
 async function upload(files,slot,target=selectedBin,imagesOnly=false){
  if(slot||target.startsWith('/'))target=''
  const types=(imagesOnly||(isImagePage()||d.mode==='frames')&&slot?imageAccept:mediaAccept).split(',')
- const valid=files.filter(f=>types.includes('.'+f.name.split('.').pop().toLowerCase())&&f.size>0&&f.size<=512*1024*1024)
+ const valid=files.filter(f=>types.includes('.'+f.name.split('.').pop().toLowerCase())&&f.size>0)
  if(d.mode==='frames'&&slot&&valid.length>(slot==='first'?2:1))return say('请按首尾帧顺序选择图片')
  if(!valid.length&&d.mode==='frames'&&slot)return say('首尾帧需要图片')
  if(!valid.length&&imagesOnly&&!files.some(f=>types.includes('.'+f.name.split('.').pop().toLowerCase())))return say(uiText('图片监视器仅支持图片'))
- if(!valid.length)return say('没有可导入的文件，单个文件上限 512 MB')
+ if(!valid.length)return say('没有可导入的文件')
  await flush()
  const pid=live.pid
  let added=[]
@@ -879,7 +877,7 @@ function choosePlan(p,mode){
  const m=mode||(cfg.files[p.dit].mode==='fl'?'text':'ref')
  const pro={...d.pro}
  if(pro.extraLoras){
-  pro.extraLoras=pro.extraLoras.filter(r=>r.id!==p.lora&&(r.id!=='flowfl'||m==='text')&&(!cfg.files[r.id]?.mode||cfg.files[r.id].mode===cfg.files[p.dit].mode))
+  pro.extraLoras=pro.extraLoras.filter(r=>r.id!==p.lora)
   if(!pro.extraLoras.length)delete pro.extraLoras
  }
  set({pro,mode:m,dit:p.dit,lora:p.lora,steps:p.steps,cfg:p.cfg,sampler:p.sampler,shift:p.lora&&p.lora!=='pikaturbo'?'6/3':'12/3',strength:1,schedule:p.lora!=='pikaturbo'},true)
@@ -890,7 +888,8 @@ function modeFamilies(mode){
 }
 function matchingModels(mode){
  const families=modeFamilies(mode)
- return Object.values(cfg.files).filter(f=>f.kind==='dit'&&f.installed&&(!f.mode||families.includes(f.mode)))
+ return Object.values(cfg.files).filter(f=>['dit','extra'].includes(f.kind)&&f.installed)
+  .sort((a,b)=>Number(families.includes(b.mode))-Number(families.includes(a.mode)))
 }
 function changeMode(mode){
  if(mode===d.mode)return
@@ -901,13 +900,6 @@ function changeMode(mode){
   for(const key of ['first','last'])if(!d[key]&&d.pro[key])patch[key]=d.pro[key]
  }
  if(models.some(f=>f.id===d.dit)){
-  if(mode!=='text'){
-   if(d.lora==='flowfl')Object.assign(patch,{lora:'',sampler:'euler',cfg:4.5,steps:32,schedule:false})
-   if(d.pro.extraLoras?.some(r=>r.id==='flowfl')){
-    patch.pro={...d.pro,extraLoras:d.pro.extraLoras.filter(r=>r.id!=='flowfl')}
-    if(!patch.pro.extraLoras.length)delete patch.pro.extraLoras
-   }
-  }
   return set(patch,true)
  }
  const prefer=modeFamilies(mode)[0]==='fl'?'base':cfg.defaultRef||'pika'
@@ -977,8 +969,8 @@ axes.forEach(({slider,value},i)=>{
  }
 })
 function canFold(id=d.dit){
- const model=cfg.files[id]
- return model?.quant==='int8'||/int8/i.test(model?.name||'')
+ const q=cfg.files[id]?.quant
+ return !['w4a4','w4a8','int4','nvfp4','nvfp4a8'].includes(q)
 }
 function h3Family(dit=d.dit){
  const families=modeFamilies(d.mode),family=cfg.files[dit]?.mode
@@ -986,7 +978,7 @@ function h3Family(dit=d.dit){
  return families.includes(family)?family:families[0]
 }
 function stillModels(mode){
- return Object.values(cfg.files).filter(f=>f.kind==='dit'&&f.installed&&(!f.mode||f.mode==='ref'||mode==='text'&&f.mode==='fl'))
+ return matchingModels(mode)
 }
 function stillSelection(mode){
  const files=stillModels(mode)
@@ -1000,8 +992,9 @@ function fillControls(){
  let selected=plans.find(p=>p.dit===d.dit&&p.lora===d.lora&&p.steps===d.steps&&p.sampler===d.sampler&&p.cfg===d.cfg)
  opts('#plan',[['','自定义',true],...plans.map(p=>[p.id,p.title+(isReady(p)?'':' (未安装)'),!isReady(p)])],selected?.id||'')
  for(let k of ['dit','text','video','audio','lora']){
- const models=k==='dit'?(d.pro?.tool==='still'?stillModels(d.mode):matchingModels(d.mode)):Object.values(cfg.files).filter(o=>o.kind===k&&o.installed&&(!o.mode||o.mode===family)&&(o.id!=='flowfl'||d.mode==='text'))
- let choices=models.map(o=>[o.id,o.title+' '+o.code])
+  const models=k==='dit'?matchingModels(d.mode):Object.values(cfg.files).filter(o=>o.installed&&(o.kind===k||(['video','audio'].includes(k)&&['video','audio'].includes(o.kind))))
+  let choices=models.sort((a,b)=>Number(b.kind===k)-Number(a.kind===k)).map(o=>[o.id,o.title+' '+o.code])
+  if(['text','audio','video'].includes(k))choices.unshift(['','自动'])
  if(k==='lora'){
   choices=choices.filter(([id])=>!d.pro?.extraLoras?.some(r=>r.id===id))
   choices.unshift(['',d.lora?'无':'选择 LoRA'])
@@ -1012,7 +1005,6 @@ function fillControls(){
  showSize()
  opts('[data-key=sampler]',cfg.samplers,d.sampler)
  opts('[data-key=shift]',['6/3','12/3','3/3'],d.shift)
- opts('[data-key=vram]',[['auto','自动'],'6gb','8gb','10gb','12gb','13gb','14gb','16gb'],d.vram)
 }
 function showFrameCount(){
  const field=$('#duration input')
@@ -1021,6 +1013,7 @@ function showFrameCount(){
 $('#frameRate').textContent=h3Fps+' fps'
 function inputValue(el){
  const value=d[el.dataset.key]
+ if(el.dataset.key==='vram'&&value==='auto')return ''
  return el.hasAttribute('data-seconds')?toSeconds(value):value
 }
 const imageTool=tool=>['ideogram','image','still'].includes(tool)
@@ -1028,9 +1021,11 @@ function isImagePage(){return imageTool(d.pro?.tool)}
 function imageMode(){
  return Object.hasOwn(d.pro||{},'canvas')?'mask':d.mode==='ref'?'ref':'text'
 }
+function checkpointFamily(n){
+ return cfg.studio.checkpointFamilies?.[n]??(/ideogram/i.test(n)?'ideogram':/h3[-_ ]?image/i.test(n)?'image':'')
+}
 function imageWeights(tool){
- const rx=tool==='ideogram'?/ideogram/i:/h3[-_ ]?image/i
- return Object.keys(cfg.studio.weights.extra).filter(k=>rx.test(k)).sort((a,b)=>Number(/int8/i.test(b))-Number(/int8/i.test(a))||a.localeCompare(b))
+ return Object.keys(cfg.studio.weights.extra).sort((a,b)=>Number(checkpointFamily(b)===tool)-Number(checkpointFamily(a)===tool)||Number(/int8/i.test(b))-Number(/int8/i.test(a))||a.localeCompare(b))
 }
 async function changePage(page){
  if(!srPage.hidden)leaveSuper()
@@ -1043,12 +1038,13 @@ bind('imagePage',()=>changePage('image'))
 function pictureTool(tool){
  const pro={tool}
  if(d.pro.negative)pro.negative=d.pro.negative
- if(tool!=='still')pro.checkpoint=imageWeights(tool)[0]||''
+ if(tool!=='still')pro.checkpoint=imageWeights(tool).find(n=>checkpointFamily(n)===tool)||''
  const refs=(d.refs||[]).filter(r=>r.type==='image')
  const mode=refs.length?'ref':'text'
  set({pro,mode,refs,...(tool==='still'?stillSelection(mode):{}),lora:'',steps:tool==='ideogram'?12:20,sampler:'euler',cfg:1},true)
 }
 $('#pictureFamily').onchange=e=>pictureTool(e.target.value)
+$('#pictureArea').onchange=e=>{if(e.target.reportValidity())pictureField('area',e.target.value)}
 function pictureField(key,value){
  const pro={...d.pro,[key]:value}
  if(key==='canvas'&&value!==d.pro.canvas)delete pro.mask
@@ -1056,13 +1052,13 @@ function pictureField(key,value){
 }
 for(const [id,key] of Object.entries({pictureCheckpoint:'checkpoint',pictureCanvas:'canvas',pictureMatte:'mask',pictureDenoise:'denoise',pictureFeather:'feather',pictureGrow:'grow',pictureDiff:'diff-diffusion'}))
  $('#'+id).onchange=e=>pictureField(key,e.target.value)
-for(const key of ['pictureText','pictureVae','pictureQuant']){
+for(const key of ['pictureText','pictureVae','pictureQuant','pictureLoad','image-vae']){
  $('#'+key).onchange=e=>pictureField(key,e.target.value)
 }
 $('#snapback').onchange=e=>pictureField('snapback',e.target.checked?'on':'off')
 function pictureLoraRows(){
  const p=d.pro
- return [...(p.pictureLora?[{id:p.pictureLora,strength:p.pictureStrength||'1'}]:[]),...(p.pictureLoras||[])]
+ return [...(p.pictureLora?[{id:p.pictureLora,strength:p.pictureStrength||'1',load:p.pictureLoad||'fold'}]:[]),...(p.pictureLoras||[])]
 }
 function drawPictureStack(){
  const stack=$('#pictureStack')
@@ -1073,8 +1069,10 @@ function drawPictureStack(){
  const sig=JSON.stringify([files,rows])
  if(stack.signature===sig)return
  stack.signature=sig
+ const firstLoad=$('#pictureLoad').parentElement
  stack.replaceChildren()
- for(let i=0;i<rows.length+Number(!rows.length||choices.length>0&&rows.length<64);i++){
+ if(!rows.length){firstLoad.hidden=true;stack.append(firstLoad)}
+ for(let i=0;i<rows.length+Number(!rows.length||choices.length>0);i++){
   const r=rows[i],label=document.createElement('label'),sel=document.createElement('select')
   sel.id=i?'pictureLora'+i:'pictureLora'
   label.append('LoRA'+(i?' '+(i+1):''),sel);stack.append(label)
@@ -1082,21 +1080,34 @@ function drawPictureStack(){
   sel.onchange=()=>updatePictureLora(i,sel.value,r?.strength||'1')
   if(!r)continue
   const field=document.createElement('label')
-  field.innerHTML=uiText('强度')+'<input type="range" min="-2" max="2" step=".05"><output></output>'
+  field.innerHTML=uiText('强度')+'<input type="range" min="-2" max="2" step=".05"><input type="number" step="any" aria-label="LoRA">'
   stack.append(field)
-  const slider=field.querySelector('input'),value=field.querySelector('output')
+  const slider=field.querySelector('input'),value=field.querySelector('[type=number]')
   slider.id='pictureStrength'+(i||'')
-  slider.oninput=()=>{range(slider);value.textContent=slider.value}
-  slider.value=r.strength;slider.oninput()
+  slider.oninput=()=>{range(slider);value.value=slider.value}
+  slider.value=r.strength;range(slider);value.value=r.strength
+  value.onchange=()=>{
+   if(!Number.isFinite(value.valueAsNumber)){value.value=r.strength;return}
+   updatePictureLora(i,r.id,String(value.valueAsNumber))
+  }
   slider.onchange=()=>updatePictureLora(i,r.id,slider.value)
+  if(!i){
+   firstLoad.hidden=false
+   stack.append(firstLoad)
+  }else{
+   const field=firstLoad.cloneNode(true),mode=field.querySelector('select')
+   field.hidden=false;mode.id='pictureLoad'+i;mode.value=r.load||d.pro.pictureLoad||'fold'
+   mode.onchange=()=>updatePictureLora(i,r.id,r.strength,mode.value)
+   stack.append(field)
+  }
  }
 }
-function updatePictureLora(i,id,strength){
+function updatePictureLora(i,id,strength,load){
  const rows=pictureLoraRows(),pro={...d.pro}
- if(id)rows[i]={id,strength}
+ if(id)rows[i]={id,strength,load:load||rows[i]?.load||pro.pictureLoad||'fold'}
  else rows.splice(i,1)
  delete pro.pictureLora;delete pro.pictureStrength;delete pro.pictureLoras
- if(rows.length){pro.pictureLora=rows[0].id;pro.pictureStrength=rows[0].strength}
+ if(rows.length){pro.pictureLoad=rows[0].load||pro.pictureLoad||'fold';pro.pictureLora=rows[0].id;pro.pictureStrength=rows[0].strength}
  if(rows.length>1)pro.pictureLoras=rows.slice(1)
  set({pro},true)
 }
@@ -1324,7 +1335,7 @@ function drawNegativePrompt(){
  const text=d.pro.negative||saved||''
  if(field.value!==text)field.value=text
  field.disabled=d.cfg<=1
- $('#negativeHint').textContent=field.disabled?uiText('CFG 大于 1 时生效'):text.trim()?text.length+' / 6000':''
+ $('#negativeHint').textContent=field.disabled?uiText('CFG 大于 1 时生效'):text.trim()?String(text.length):''
 }
 bind('negativeToggle',()=>{
  const open=$('#negativePrompt').hidden
@@ -1374,6 +1385,16 @@ function drawPicturePage(){
  drawPictureStack()
  $('#pictureOptions').hidden=!on||d.pro.tool!=='ideogram'
  $('#pictureModels').hidden=!on
+ $('#pictureNative').hidden=!on
+ if(on){
+  const pro=d.pro
+  const vae=$('#image-vae')
+  vae.parentElement.hidden=pro.tool==='ideogram'||!cfg.studio.groups['图片参数'].some(r=>r[0]==='image-vae')
+  opts('#image-vae',[['','自动'],['off','关闭'],...Object.keys(cfg.studio.weights.pictureVae||{})],pro['image-vae']||'')
+  $('#pictureLoad').parentElement.hidden=pro.tool==='still'||!pro.pictureLora
+  $('#pictureLoad').value=pro.pictureLoad||'fold'
+  $('#pictureArea').value=pro.area||''
+ }
  $('#pictureMask').hidden=!on||imageMode()!=='mask'
  $('#paintMask').disabled=!d.pro?.canvas
  $('#paintCurrent').hidden=!on||(d.pro.tool==='ideogram'&&!cfg.studio.ideogramMask)
@@ -1437,14 +1458,26 @@ function paint(){
  const spec=(d.pro?.spectral||'').toLowerCase()
  spectral.disabled=['dub','extend'].includes(d.mode)||['remake','wav'].includes(d.pro?.tool)
  spectral.title=spectral.disabled?(englishUI?'Spectral is unavailable in this mode':'当前模式不支持 Spectral'):''
+ const hint=$('#spectralHint'),xSpec=d.pro||{}
+ const conflicts=[
+  [xSpec['window-frames'],'分窗','windowing'],[xSpec.guidance&&!['off','linear'].includes(xSpec.guidance),'引导策略','guidance'],
+  [xSpec.slg&&xSpec.slg!=='off','跳层引导','SLG'],[xSpec['diff-diffusion']==='on','差分扩散','differential diffusion'],
+  [xSpec.canvas||xSpec.mask,'重绘','inpainting'],[xSpec.facefix==='on','面部修复','face fix'],[xSpec.controlnet,'ControlNet','ControlNet'],
+  [xSpec.latent,'潜空间放大','latent upscaling'],[+xSpec['keyframe-until']>0,'约束结束比例','keyframe limit'],
+  [xSpec.denoise&&+xSpec.denoise<1,'部分去噪','partial denoise']
+ ].filter(a=>a[0]).map(a=>a[englishUI?2:1])
+ const specOn=spec?spec!=='off':d.spectral
+ hint.textContent=spectral.disabled?(englishUI?'Spectral is off for this mode. Your selection is saved.':'当前模式停用 Spectral，切回后恢复原设置。'):
+  specOn&&conflicts.length?(englishUI?'Spectral conflicts with '+conflicts.join(', '):'Spectral 与'+conflicts.join('、')+'互斥，请关闭其中一项。'):''
+ hint.hidden=!hint.textContent||cfg.studio.spectralSupported===false||['ideogram','image'].includes(xSpec.tool)
  spectral.value=spectral.disabled||spec==='off'?'off':cfg.studio.spectralSpeed&&spec.startsWith('speed')?'speed':spec||d.spectral?'on':'off'
  $('#loraLoad').hidden=$('#strengthrow').hidden=!d.lora
- $('[data-key=loraMode] option[value=fold]').disabled=!canFold()
+ $('[data-key=loraMode] option[value=fold]').disabled=!canFold()&&d.loraMode!=='fold'
  $('[data-key=loraMode]').value=d.loraMode
  $('#forcedRow').hidden=d.mode!=='ref'
  fillControls()
  for(const el of $$('input[data-key]')){
-   if(document.activeElement===el&&el.type==='number'&&el.dataset.editing)continue
+   if(document.activeElement===el&&(el.dataset.key==='vram'||el.type==='number'&&el.dataset.editing))continue
    if(el.type==='checkbox')el.checked=d[el.dataset.key]
    else el.value=inputValue(el)
    if(el.type==='range')range(el)
@@ -1538,7 +1571,7 @@ function showProjects(deleted=false){
   const row=isNew?document.createElement('div'):$('#projectList [data-rename="'+id+'"]').parentElement
   if(isNew){row.className='projectRow';listBox.prepend(row)}
   const previous=[...row.childNodes]
-  row.innerHTML=icon('folder')+'<input id="pname" autocomplete="off" maxlength="64" placeholder="项目名称" aria-label="'+(isNew?'新项目名称':'修改项目名称')+'">'+
+  row.innerHTML=icon('folder')+'<input id="pname" autocomplete="off" placeholder="项目名称" aria-label="'+(isNew?'新项目名称':'修改项目名称')+'">'+
     '<button data-save-name title="保存" aria-label="保存">'+icon('check')+'</button><button data-cancel-name title="取消" aria-label="取消">'+icon('x')+'</button>'
   const input=row.querySelector('input')
   input.value=old
@@ -2022,7 +2055,7 @@ $('#feed').onclick=safe(async e=>{
  const move=e.target.closest('[data-up],[data-down]')?.dataset
  if(move)return studioAction('order',{id:move.up||move.down,delta:move.up?-1:1})
  const cancel=e.target.closest('[data-cancel]')?.dataset.cancel
- if(cancel&&askUI('取消这项渲染任务？'))return act('cancel',{id:cancel})
+ if(cancel&&askUI(live.running?.id===cancel&&live.running.cancelling?(englishUI?'Force stop and unload this model?':'强制停止并卸载这个模型？'):'取消这项渲染任务？'))return act('cancel',{id:cancel})
  const id=e.target.closest('[data-inspect]')?.dataset.inspect
  if(!id)return
  const job=jobs.find(j=>j.id===id)
@@ -2107,7 +2140,11 @@ $('#refs').onclick=e=>{
  let slot=t.dataset.slot
  if(t.classList.contains('empty'))return browse(slot)
  if(e.target.closest('button')){
-    if(d.mode==='ref')set({refs:d.refs.filter((_,i)=>i!==+slot)},true)
+    if(d.mode==='ref'){
+     const refs=d.refs.filter((_,i)=>i!==+slot),pro={...d.pro}
+     if(pro.refs)pro.refs=pro.refs.filter(r=>refs.some(v=>v.file===r.file&&v.slotId===r.slotId))
+     set({refs,pro},true)
+    }
     else set({[slot]:''},true)
  }else viewMedia(t.dataset.file)
 }
@@ -2165,6 +2202,17 @@ $$('input[data-key],select[data-key]').forEach(el=>{
    if(!seconds||el.validity.valid)el.value=inputValue(el)
   }
  }
+ if(k==='vram'){
+  el.onchange=()=>{
+   const value=el.value.trim().toLowerCase()||'auto'
+   if(!/^(auto|[1-9]\d*(?:\.\d+)?(?:gb|mb))$/.test(value)){
+    el.value=inputValue(el);return say(uiText('显存预算格式无效'))
+   }
+   el.value=value==='auto'?'':value
+   set({vram:value},true)
+  }
+  return
+ }
  if(el.type==='text')el.oninput=()=>set({[k]:el.value})
  if(el.type==='range')el.oninput=()=>{range(el);$('[data-key='+k+'][type=number]').value=el.value}
  el.onchange=()=>{
@@ -2177,16 +2225,10 @@ $$('input[data-key],select[data-key]').forEach(el=>{
    else pro.spectral=v+(suffix?':'+suffix:'')
    return set({spectral:v!=='off',pro},true)
   }
-  if(k==='dit'){
-   p.loraMode=canFold(v)?'fold':'branch'
-   if(h3Family(v)!==h3Family()){
-    const fits=id=>!cfg.files[id]?.mode||cfg.files[id].mode===h3Family(v)
-    if(!fits(d.lora))Object.assign(p,{lora:'',sampler:'euler',cfg:4.5,steps:32,schedule:false,shift:'12/3'})
-    if(d.pro.extraLoras){
-     p.pro={...d.pro,extraLoras:d.pro.extraLoras.filter(r=>fits(r.id))}
-     if(!p.pro.extraLoras.length)delete p.pro.extraLoras
-    }
-   }
+ if(k==='dit'&&!canFold(v)){
+   if(d.loraMode==='fold')p.loraMode='branch'
+   if(d.pro.extraLoras?.some(r=>r.load==='fold'))p.pro={...d.pro,extraLoras:d.pro.extraLoras.map(r=>r.load==='fold'?{...r,load:'branch'}:r)}
+   if((d.lora&&p.loraMode)||p.pro)say(englishUI?'INT4/NVFP4 uses Branch':'INT4 和 NVFP4 底模已切换到 Branch')
   }
   if(k==='lora'){
    if(!v&&d.pro?.extraLoras?.length){
@@ -2198,9 +2240,6 @@ $$('input[data-key],select[data-key]').forEach(el=>{
      return set({pro,lora:first.id,strength:first.strength,loraMode:first.load},true)
     }
    }
-   let plan=cfg.plans.find(x=>x.lora===v&&x.dit===d.dit)||cfg.plans.find(x=>x.lora===v)
-   if(plan)Object.assign(p,{steps:plan.steps,sampler:plan.sampler,cfg:plan.cfg,shift:v&&v!=='pikaturbo'?'6/3':'12/3',schedule:v!=='pikaturbo'})
-   else if(cfg.files[v]?.steps)p.steps=cfg.files[v].steps
   }
   set(p,true)
  }
@@ -2243,7 +2282,8 @@ bind('guide',()=>$('#guide').classList.toggle('on',$('#stage').classList.toggle(
 // Transform only the preview. The same video element keeps playing during every gesture.
 const resetInspection=(()=>{
  const stage=$('#stage'),button=$('#fit'),reset=$('#zoomReset'),sample=$('#sampleFrame')
- let scale=1,x=0,y=0,drag=null
+ let scale=1,x=0,y=0,drag=null,clickTimer,moved=false
+ const direct=()=>isImagePage()&&sample.hidden&&stage.querySelector('#media img')
  const picture=()=>sample.hidden?stage.querySelector('#media video,#media img'):sample
  const clamp=(v,max)=>Math.max(-max,Math.min(max,v))
  function paint(){
@@ -2257,6 +2297,7 @@ const resetInspection=(()=>{
    y=clamp(y,(h+ih*ratio)/2-Math.min(h/4,ih*ratio/2,80))
   }
   stage.style.setProperty('--view-transform','translate('+x+'px,'+y+'px) scale('+scale+')')
+  stage.classList.toggle('zoomed',scale>1)
   reset.textContent=Math.round(scale*100)+'%'
   reset.hidden=scale===1&&!x&&!y
  }
@@ -2268,6 +2309,7 @@ const resetInspection=(()=>{
  }
  function home(){
   stop();scale=1;x=y=0
+  clearTimeout(clickTimer);stage.classList.remove('zoomed')
   stage.style.removeProperty('--view-transform')
   reset.hidden=true
  }
@@ -2278,34 +2320,45 @@ const resetInspection=(()=>{
   button.setAttribute('aria-pressed',String(on))
  })
  bind('zoomReset',home)
- const inspect=e=>stage.classList.contains('inspecting')&&!e.target.closest('button')&&picture()
+ const inspect=e=>(direct()||stage.classList.contains('inspecting'))&&!e.target.closest('button')&&picture()
+ stage.addEventListener('click',e=>{
+  if(!direct()||e.target.closest('button')||moved||e.detail>1)return
+  const file=showing
+  clearTimeout(clickTimer)
+  clickTimer=setTimeout(()=>{if(file===showing&&direct())openMediaViewer(file)},260)
+ })
  stage.addEventListener('wheel',e=>{
   if(!inspect(e)||!e.deltaY)return
   e.preventDefault()
   const r=stage.getBoundingClientRect()
   const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?r.height:1)
-  const next=Math.max(.25,Math.min(12,scale*Math.exp(-clamp(delta,400)*.0018)))
+  clearTimeout(clickTimer)
+  const next=Math.max(direct()?1:.25,Math.min(12,scale*Math.exp(-clamp(delta,400)*.0018)))
+  if(next===1)return home()
   const k=next/scale
   x=x*k+(e.clientX-r.left-r.width/2)*(1-k)
   y=y*k+(e.clientY-r.top-r.height/2)*(1-k)
   scale=next;paint()
  },{passive:false})
  stage.onpointerdown=e=>{
-  if(!inspect(e)||e.button!==0||!e.isPrimary)return
+  moved=false
+  if(!inspect(e)||e.button!==0||!e.isPrimary||(direct()&&scale<=1))return
   e.preventDefault()
   stage.setPointerCapture(e.pointerId)
-  drag={id:e.pointerId,x:e.clientX,y:e.clientY}
+  drag={id:e.pointerId,x0:e.clientX,y0:e.clientY,x:e.clientX,y:e.clientY}
   stage.classList.add('panning')
  }
  stage.onpointermove=e=>{
   if(drag?.id!==e.pointerId)return
+  if(!moved&&Math.hypot(e.clientX-drag.x0,e.clientY-drag.y0)<4)return
+  moved=true
   x+=e.clientX-drag.x;y+=e.clientY-drag.y
   drag.x=e.clientX;drag.y=e.clientY;paint()
  }
  stage.onpointerup=stage.onpointercancel=stage.onlostpointercapture=e=>{if(drag?.id===e.pointerId)stop()}
  stage.ondblclick=safe(e=>{
   if(e.target.closest('button'))return
-  if(inspect(e))home()
+  if(isImagePage()||inspect(e))home()
   else if(showing)return toggleFullscreen()
  })
  new ResizeObserver(([entry])=>{
@@ -2372,8 +2425,7 @@ srPlayer.onvolumechange=()=>{
 }
 const isUpscale=p=>Object.hasOwn(cfg.upscalers,p.mode)
 const srFamily=model=>cfg.upscalers[model]?.family
-const isMp4=m=>m?.type==='video'&&m.file.endsWith('.mp4')
-const canUpscale=m=>isMp4(m)||m?.type==='image'
+const canUpscale=m=>m?.type==='video'||m?.type==='image'
 const srIsImage=()=>item(srSource)?.type==='image'
 const videoFields=new Set(['interval','audio','pixFmt','crf','batch','overlap'])
 let srProject='',srSource='',srOutput='',srBusy=false,srActive='',srVersion=''
@@ -2423,7 +2475,7 @@ function srRow(f){
  return '<div class="srField" data-super="'+f.field+'"'+(hint?' title="'+esc(hint)+'"':'')+'><label for="'+id+'">'+f.title+'</label><div class="srValue">'+body+'</div></div>'
 }
 function syncSuperModels(){
- $('#srModel').replaceChildren(new Option('未找到匹配模型',''),...Object.entries(cfg.upscalers).filter(([,m])=>m.installed!==false).map(([id,m])=>new Option(m.name+(m.family==='relayvsr'?' ×2':''),id)))
+ $('#srModel').replaceChildren(new Option('未找到匹配模型',''),...Object.entries(cfg.upscalers).filter(([,m])=>m.installed!==false).map(([id,m])=>new Option(m.name+(m.family==='relayvsr'?' ×'+(m.factor||2):''),id)))
  $('#srModel').options[0].disabled=true
  $('#srModel').options[0].hidden=true
 }
@@ -2494,7 +2546,7 @@ function drawSuperControls(model){
  }
  for(const group of $$('#srFields details'))group.hidden=!group.querySelector('.srField:not([hidden])')
 }
-function superScale(){return srFamily(d.upscaleModel)==='seedvr2'?(d.upscaleScale??2):2}
+function superScale(){return srFamily(d.upscaleModel)==='seedvr2'?(d.upscaleScale??2):(cfg.upscalers[d.upscaleModel]?.factor||2)}
 function superSize(){
  const factor=Math.fround(superScale())
  const edge=n=>srIsImage()?Math.max(1,Math.round(n*factor)):Math.max(2,Math.floor(n*factor+.5)&~1)
@@ -2572,7 +2624,7 @@ function updateSuperPage(){
  }
  const version=JSON.stringify([srSource,clips.map(m=>[m.file,m.name])])
  if(srVersion!==version){
-  opts('#srSelect',[['','选择图片或 MP4',true],...clips.map(m=>[m.file,m.name])],srSource)
+  opts('#srSelect',[['','选择图片或视频',true],...clips.map(m=>[m.file,m.name])],srSource)
   srVersion=version
  }
  const model=d.upscaleModel||'relayvsr'
@@ -2584,7 +2636,7 @@ function updateSuperPage(){
  const issue=srValidate()
  const runs=historyJobs().filter(j=>j.params?.mode===model&&j.params.source===srSource&&(j.params.scale??2)===factor)
  // Older RelayVSR jobs omitted the default detail and interval from their snapshots.
- const matching=runs.filter(j=>model!=='relayvsr'||activeFields(model).every(f=>
+ const matching=runs.filter(j=>srFamily(model)!=='relayvsr'||activeFields(model).every(f=>
   f.memory||f.key==='graph'||(j.params[f.key]??f.default)===(d[f.field]??f.default)))
  const result=matching.filter(j=>j.status==='done').sort((a,b)=>(b.end||b.start)-(a.end||a.start))[0]
  const last=srOutput
@@ -2604,12 +2656,12 @@ function updateSuperPage(){
   $('#compareFiles').hidden=true
   $('#srSwitch').hidden=$('#srCompare').hidden=!result
   if(last!==srOutput)pictureCompare(false)
- }else refreshWipe(clips.filter(isMp4),result)
+ }else refreshWipe(clips.filter(m=>m.type==='video'),result)
  if(srSource&&!srActive)$('#srSwitch').hidden=false
  if(result){
   $('#srDownload').href='/clip/'+srOutput
   $('#srDownload').download=cleanLabel(item(srSource).name).replace(/\.[^.]+$/i,'')+'-'+model+'-'+factor+'x'+
-    (model==='relayvsr'?'-d'+d.upscaleDetail+(srIsImage()?'':'-i'+d.upscaleInterval):'')+resultExt(result)
+    (srFamily(model)==='relayvsr'?'-d'+d.upscaleDetail+(srIsImage()?'':'-i'+d.upscaleInterval):'')+resultExt(result)
  }
  const pendingRun=runs.find(j=>(j.id===live.running?.id||live.queue.some(q=>q.id===j.id))&&
    activeFields(model).every(f=>{
@@ -2637,7 +2689,7 @@ function openSuper(file,restore=false){
  showSuper(blank?'':src,0,false,true);updateSuperPage();syncBar()
 }
 async function sendSuper(file){
- if(!canUpscale(item(file)))return say(uiText('请选择图片或 MP4'))
+ if(!canUpscale(item(file)))return say(uiText('请选择图片或视频'))
  const pid=live.pid
  if(d.upscaleSource!==file)set({upscaleSource:file})
  await flush()
@@ -2645,7 +2697,7 @@ async function sendSuper(file){
 }
 async function importSuper(file){
  if(!file)return
- if(!/\.(mp4|png|jpe?g|webp)$/i.test(file.name)||file.size>512*1024*1024||!file.size)return say(uiText('请选择不超过 512 MB 的图片或 MP4'))
+ if(!/\.(mp4|mov|webm|mkv|avi|m4v|png|jpe?g|webp)$/i.test(file.name)||!file.size)return say(uiText('请选择图片或视频'))
  const pid=live.pid
  await flush()
  if(pid!==live.pid)return
@@ -2717,10 +2769,10 @@ async function submit(dry){
   if(imageMode()==='mask'&&(!$('#pictureCanvas').value||!$('#pictureMatte').value))return say('请选择原图和遮罩')
  }else if(window.segmentsUI?.active())return window.segmentsUI.submit(dry)
  for(const el of $$('label:not([hidden]) input[data-seconds]'))if(!el.checkValidity()){showInspector('genTab');el.reportValidity();return}
- if(!d.prompt.trim()&&!d.pro?.shots?.length&&!['relay','seed','refmod'].includes(d.pro?.tool))return $('#prompt').focus(),say('请输入提示词')
- if(d.mode==='ref'&&!d.refs.length&&!['still','image','ideogram','relay','seed'].includes(d.pro?.tool)&&!['refmod','first','last','canvas','control','shots'].some(k=>d.pro?.[k]))return say('从素材库拖入参考，或选择文生视频')
- if(d.mode==='frames'&&!d.first&&!d.last)return say('请选择首帧或尾帧')
- if(['dub','extend'].includes(d.mode)&&!d.source)return say('请选择源视频')
+ if(!d.prompt.trim()&&!d.pro?.shots?.length&&!['relay','seed','refmod','quantize','request'].includes(d.pro?.tool))return $('#prompt').focus(),say('请输入提示词')
+ if(d.mode==='ref'&&!d.refs.length&&!['still','image','ideogram','relay','seed','quantize','request'].includes(d.pro?.tool)&&!['refmod','modules','first','last','canvas','latentCanvas','control','shots'].some(k=>d.pro?.[k]))return say('从素材库拖入参考，或选择文生视频')
+ if(!['quantize','request'].includes(d.pro?.tool)&&d.mode==='frames'&&!d.first&&!d.last)return say('请选择首帧或尾帧')
+ if(!['quantize','request'].includes(d.pro?.tool)&&['dub','extend'].includes(d.mode)&&!d.source)return say('请选择源视频')
  $('#run').disabled=true
  try{
   await flush()

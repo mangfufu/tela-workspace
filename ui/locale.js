@@ -2,6 +2,18 @@
 const englishUI=!/^zh(?:-|$)/i.test(navigator.language||'en')
 document.documentElement.lang=englishUI?'en':'zh-CN'
 const englishLabels={
+ "显存预算格式无效":"Use a VRAM budget such as 12gb or 11520mb",
+ "更多向量":"Additional dials","向量正交":"Hold dial","目标像素 (MP)":"Area (MP)","沿用宽高":"Use width and height",
+ "选择或拖入文件（图片、视频）":"Choose or drop an image or video","选择或拖入文件":"Choose or drop a file","超分精度":"Upscaler precision",
+ "图片或视频":"Image or video","请选择图片或视频":"Select an image or video","选择图片或视频":"Choose an image or video",
+ "请选择图片或视频":"Select an image or video","没有可导入的文件":"No files to import","预览帧率":"Preview FPS","预览解码器":"Preview decoder",
+ "DNA 步数":"DNA steps","引擎预设":"Tela preset","采集 Hessian":"Capture Hessians","参考降采样":"Reference drop","更多 RefMod":"More RefMods",
+ "第二段帧数":"Second clip frames","第二段软约束":"Soft second anchor","第二段静音":"Mute second anchor","预热步数":"Warmup steps",
+ "分窗传递":"Window carry","潜空间画布":"Latent canvas","分割 Sigma":"Split sigma","放大倍率":"Scale","参考概念":"Concept",
+ "参考描述":"Description","特征保留":"Retention","存储类型":"Data type","量化格式":"Quantization format","量化底模":"Input checkpoint",
+ "原生任务":"Native request","原生参数来源":"Native source","文件名:强度:hold，每行一个":"File:weight:hold, one per line",
+ "文件名:强度:份数，每行一个":"File:weight:copies, one per line","原生潜空间任务":"Latent request","模型量化":"Quantize model",
+ "沿用目标分辨率":"Use target size","H3 图片 VAE":"H3 image VAE","图片、视频":"Images, videos","请选择模型":"Select a model",
  "视频编码器":"Video encoder","编码预设":"Encoder preset","标准":"Standard","速度优先":"Speed","精修步数":"Refinement steps","精修强度":"Refinement strength","自动两倍":"Auto 2×","需 10 步以上的确定性采样，LCM 会跳过":"Requires 10+ deterministic steps. Skipped for LCM.",
  "打开项目包目录":"Open package folder","项目包包含草稿和素材，不含模型和生成记录。":"Packages include drafts and assets. Models and render history are excluded.",
  "H3 图片实时预览":"H3 image preview","视频实时预览":"Live video preview","请先退出局部重绘":"Exit inpainting first","引擎未返回预览帧":"No preview frame received",
@@ -485,7 +497,8 @@ const englishLabels={
  "对比位置": "Comparison position",
  "选择图片或 MP4": "Select image or MP4",
  "请选择图片或 MP4": "Select an image or MP4",
- "请选择不超过 512 MB 的图片或 MP4": "Select an image or MP4 up to 512 MB",
+ "导出设置":"Export settings","激活校准文件":"Activation scales","本地文件路径":"Local file path","Hessian 目录":"Hessian directory","保留 INT8 层":"Keep INT8 blocks","如 0,1,31-37":"e.g. 0,1,31-37","合并所选 LoRA":"Merge selected LoRAs","请检查 INT8 层编号":"Check INT8 block indices","请检查要合并的 LoRA":"Check the LoRAs to merge","请选择本地校准文件":"Choose a local calibration file",
+ "目标磁盘空间不足":"Not enough disk space",
  "图片监视器仅支持图片": "The image monitor only accepts images",
  "选择文件或拖入素材": "Select or drop media",
  "无法预览": "Preview unavailable",
@@ -1124,7 +1137,7 @@ const englishLabels={
  "Spectral 不能与潜空间放大同时开启": "Spectral cannot be combined with latent upscaling",
  "Spectral 不能与约束结束比例同时开启": "Spectral cannot be combined with keyframe-until",
  "Spectral 需要完整去噪": "Spectral requires full denoise",
- "开启实时预览后，生成结束会卸载模型。":"With live preview on, the model unloads after generation."
+ "实时预览会单独加载模型，可能增加显存占用。":"Live preview loads a separate model and may use more VRAM."
 }
 function cleanLabel(s){return s.replace(/\s*[\u00b7\u2022\u2219\u22c5\u2027\u30fb]\s*/g,' ')}
 function uiText(s){

@@ -18,20 +18,20 @@ def check_commands():
     for fam in ('ref','fl'):
         add(fam+'A','lora',fam)
         add(fam+'B','lora',fam)
-        for q in ('int8','nvfp4','w4a8'):add(fam+q,'dit',fam,q)
+        for q in ('int8','bf16','nvfp4','w4a8'):add(fam+q,'dit',fam,q)
     valid={'ref':{'ref','text','frames','dub'},'fl':{'text','frames','extend'}}
     ok=err=0
     with patch.object(s,'VERSION','0.5.24'), patch.object(s,'media',lambda file,kind:file):
         base=blank('review')['draft']
         for fam in ('ref','fl'):
             for mode in ('ref','text','frames','dub','extend'):
-                for quant in ('int8','nvfp4','w4a8'):
+                for quant in ('int8','bf16','nvfp4','w4a8'):
                     for load in ('branch','fold'):
                         for other in ('ref','fl'):
                             params=dict(base,dit=fam+quant,lora=fam+'A',mode=mode,source='source.mp4',first='start.png',last='end.png',
                                 prompt='test',refs=[dict(type='image',file='ref.png')],text='awq',video='v8',audio='a32',loraMode=load,
                                 pro=dict(extraLoras=[dict(id=other+'B',load=load,strength=.4)],spectral='speed'))
-                            expected=mode in valid[fam] and (load=='branch' or quant=='int8') and other==fam
+                            expected=load=='branch' or quant in ('int8','bf16')
                             try:argv=s.build(params,'check',files)
                             except ValueError as e:
                                 if expected:raise
@@ -73,9 +73,8 @@ def check():
         adapters=[fixture('loras',f'test_{i}_h3_ref2va') for i in range(2)]
         other=fixture('loras','test_h3_fl2va')
         models={ref,fl,quant,generic}
-        # Independent expectations by capability. Vary the inventory, never the model picker.
-        allowed={'ref':{ref,quant,generic},'text':models,'frames':models,
-                 'dub':{ref,quant,generic},'extend':{fl,generic}}
+        # File tags can influence ranking but cannot remove installed models.
+        modes=('ref','text','frames','dub','extend')
         catalogued=catalog.scan()
         installed=set(models)
         def available():
@@ -134,8 +133,8 @@ def check():
                     p.goto(s.URL)
                     p.wait_for_selector('#modes [aria-pressed=true]')
                     assert p.is_visible('[data-key=spectral]')==(version!='0.5.22')
-                    for name,valid in allowed.items():
-                        expected=valid&inventory
+                    for name in modes:
+                        expected=inventory
                         assert p.is_disabled('#modes [data-mode='+name+']')==bool(not expected),(name,inventory)
                         if not expected:continue
                         mode(name)
@@ -177,10 +176,10 @@ def check():
                 assert p.input_value('[data-key=loraMode]')=='branch'
                 assert p.input_value('#loraStack [data-val=load]')=='branch'
                 model.select_option(fl)
-                assert not p.input_value('[data-key=lora]') and not p.locator('#loraStack .stackRow').count()
+                assert p.input_value('[data-key=lora]')==adapters[0] and p.locator('#loraStack .stackRow').count()==1
                 p.select_option('[data-key=lora]',other)
                 mode('ref')
-                assert model.input_value() in {ref,quant} and not p.input_value('[data-key=lora]')
+                assert model.input_value()==fl and p.input_value('[data-key=lora]')==other
                 assert not errors, errors
                 browser.close()
         finally:

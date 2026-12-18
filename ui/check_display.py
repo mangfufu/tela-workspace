@@ -131,7 +131,7 @@ def check_monitor(browser,files):
         assert page.locator('#models a[href*="MiniMax-H3-NVFP4"]').count()>=3
         page.click('#close')
         assert page.locator('[data-key=dit] option[value=refnv]').count()==1
-        assert page.locator('[data-key=dit] option[value=flnv]').count()==0
+        assert page.locator('[data-key=dit] option[value=flnv]').count()==1
         assert page.locator('[data-key=dit] option[value=userdemo]').count()==1
         assert page.locator('#livePreview').is_hidden()
         assert not page.locator('#latestResult').count()
@@ -364,7 +364,7 @@ def test():
                 syncModelState(live)
                 return ok && blocked
             }''')
-            assert p.locator('[data-weight]').count()==5
+            assert set(p.locator('[data-weight]').evaluate_all('nodes=>nodes.map(n=>n.dataset.weight)'))==set(s.upscale.WEIGHTS)
             p.locator('.studioNav button').nth(4).click()
             p.fill('#op-sr-seed-vae','vae/custom.safetensors')
             p.click('[data-auto-weight="sr-seed-vae"]')
@@ -437,10 +437,8 @@ def test():
             divider.press('ArrowRight')
             assert divider.bounding_box()['x']>x
             divider.press('Home')
-            assert p.locator('#fit').is_visible() and p.get_attribute('#fit','aria-pressed')=='false'
-            p.click('#fit')
-            assert p.evaluate("document.querySelector('#stage').classList.contains('inspecting')")
-            p.click('#fit')
+            assert not p.is_visible('#fit') and not p.is_visible('#fullscreen')
+            assert p.eval_on_selector('#dockGrip',"el=>getComputedStyle(el,'::before').backgroundColor")=='rgba(0, 0, 0, 0)'
             assert not p.locator('#duration').is_visible()
             assert not p.locator('#shotTab').is_visible()
             p.select_option('#pictureFamily','ideogram')
@@ -586,7 +584,10 @@ def test():
                 import segments
                 assert segments.probe(download.value.path())==(120,False,dimensions)
             p.select_option('#pairLayout','wipe')
-            assert p.locator('#pairExport').is_disabled()
+            assert p.locator('#pairExport').is_enabled()
+            with p.expect_download(timeout=15000) as wipe_download:
+                p.click('#pairExport')
+            assert segments.probe(wipe_download.value.path())==(120,False,(180,320))
             p.click('#videoCompare')
             p.evaluate('f=>openSuper(f)',files[0])
             p.wait_for_function('()=>srPlayer.readyState>=2')
@@ -613,6 +614,15 @@ def test():
             assert abs(p.evaluate('wipePos')-75)<1
             p.keyboard.press('ArrowLeft')
             assert abs(p.evaluate('wipePos')-73)<1
+            x,y=area['x']+area['width']*.35,area['y']+area['height']*.4
+            p.mouse.move(x,y);p.mouse.wheel(0,-250)
+            p.wait_for_function('()=>compareZoom.scale>1')
+            p.mouse.down();p.mouse.move(x+25,y+10);p.mouse.up()
+            assert abs(p.evaluate('wipePos')-73)<1
+            sizes=p.evaluate('()=>[srPlayer,wipeVideo].map(el=>{const r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height]})')
+            assert sizes[0]==sizes[1] and sizes[0][2]>area['width'],sizes
+            p.mouse.dblclick(x,y)
+            assert p.evaluate('compareZoom.scale===1&&compareZoom.x===0&&compareZoom.y===0')
             p.click('#wipePlay');p.wait_for_function('()=>wipeVideo.currentTime>.3 && srPlayer.currentTime>.3')
             p.click('#wipePlay')
             p.locator('#wipeSeek').evaluate("el=>{el.value=5000;el.dispatchEvent(new Event('input'))}")

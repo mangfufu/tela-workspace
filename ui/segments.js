@@ -4,7 +4,8 @@ window.segmentsUI=(()=>{
  const film=document.createElement('button')
  film.id='sgWatch';film.hidden=true;toggle.after(film)
  const T=(zh,en)=>englishUI?en:zh
- const sec=n=>+(n/24).toFixed(3)
+ const hz=()=>Number(model?.options?.timelineFps)||24
+ const sec=n=>+(n/hz()).toFixed(4)
  const active=()=>!view.hidden
  const group=()=>live.project.segments
  const busy=g=>['preparing','rendering','merging'].includes(g?.status)
@@ -12,7 +13,7 @@ window.segmentsUI=(()=>{
  const disabled=b=>b?' disabled':''
  const checked=b=>b?' checked':''
  const button=(id,text,off=false)=>'<button id="sg'+id+'"'+disabled(off)+'>'+text+'</button>'
- const defaults=()=>({anchor:true,overlap:12,join:'smart',auto:false,scenes:true,follow:true})
+ const defaults=()=>({timelineFps:'24',anchor:true,overlap:12,join:'smart',fps:'24',codec:'libx264',crf:16,preset:'fast',pixel:'yuv420p',auto:false,scenes:true,follow:true})
  let model,owner,stamp='',offset=0,focus=0,manual=false,editing=false,submitting=false,step=120,drag,request=0
  const total=()=>model.parts.at(-1).end
  const monitorVideo=()=>item(showing)?.type==='video'?showing:''
@@ -29,10 +30,8 @@ window.segmentsUI=(()=>{
   const file=source()
   if(!file||!item(file))return say(T('找不到分段源视频','Source video unavailable'))
   if(!matchingModels('ref').some(f=>f.id===d.dit))return say(T('分段需要支持全能参考的主模型','Select a reference-capable model for segments'))
-  const list=d.refs.filter(r=>r.type!=='video'),at=d.refs.findIndex(r=>r.type==='video')
-  if(list.length>=12)return say(T('请为源视频留一个参考位','Free a reference slot for the source'))
-  if(d.refs.some(r=>r.type==='video'&&r.file!==file)&&!askUI(T('将视频参考替换为分段源视频？','Replace video references with the segment source?')))return
-  list.splice(at<0?list.length:at,0,{file,type:'video'})
+  const list=d.refs.slice(),at=list.findIndex(r=>r.type==='video')
+  if(!list.some(r=>r.file===file))list.splice(at<0?list.length:at,0,{file,type:'video'})
   const pro={...d.pro}
   if(pro.refs)pro.refs=pro.refs.filter(r=>list.some(a=>a.file===r.file))
   set({refs:list,mode:'ref',pro},true)
@@ -42,7 +41,7 @@ window.segmentsUI=(()=>{
   const b=$('#sgAddRef')
   if(!b)return
   const videos=d.refs.filter(r=>r.type==='video')
-  b.disabled=d.mode==='ref'&&videos.length===1&&videos[0].file===source()
+  b.disabled=d.mode==='ref'&&videos.some(r=>r.file===source())
   b.textContent=b.disabled?T('已加入参考','In references'):T('加入参考','Add to references')
  }
  function browse(){
@@ -83,15 +82,16 @@ window.segmentsUI=(()=>{
   if(stale())return
   const a=await api('/api/segments',{act:'probe',source,pid,rev:live.project.rev})
   if(stale()||a.file!==source)return
-  if(a.frames<5||a.frames>64*651)throw Error(T('视频时长超出分段范围','Unsupported source duration'))
+  if(a.frames<5)throw Error(T('视频时长超出分段范围','Unsupported source duration'))
   owner=live.pid
-  model={source:a.file,options:defaults(),parts:[{at:0,end:a.frames}]}
+  const [num,den=1]=String(a.sourceRate||'0').split('/').map(Number)
+  step=120
+  model={source:a.file,seconds:a.seconds??a.frames/24,sourceRate:num/den,options:defaults(),parts:[{at:0,end:a.frames}]}
   editing=true;manual=false;focus=offset=0
   setMode(true);divide()
  }
  function divide(){
   const n=total(),rows=[]
-  step=Math.max(step,Math.ceil(n/64))
   for(let at=0;at<n;){
    let end=Math.min(at+step,n)
    if(n-end<5)end=n
@@ -190,11 +190,11 @@ window.segmentsUI=(()=>{
   })
  }
  new ResizeObserver(alignCuts).observe(view)
- const clockAt=n=>Math.floor(n/1440)+':'+((n%1440)/24).toFixed(1).padStart(4,'0')
+ const clockAt=n=>Math.floor(n/hz()/60)+':'+(n/hz()%60).toFixed(1).padStart(4,'0')
  function clipPlayer(v){
   const article=v.closest('article'),r=model.parts[+article.dataset.index]
   const lo=+v.dataset.lo,hi=+v.dataset.hi
-  const first=lo/24,last=(hi-1)/24,end=hi/24
+  const first=lo/hz(),last=(hi-1)/hz(),end=hi/hz()
   v.controls=false
   v.disablePictureInPicture=true
   v.oncontextmenu=e=>e.preventDefault()
@@ -209,7 +209,7 @@ window.segmentsUI=(()=>{
   const slider=controls.querySelector('.sgSeek'),readout=controls.querySelector('output')
   let raf=0,ended=false
   const draw=()=>{
-   const now=Math.max(r.at,Math.min(r.end-1,r.at+Math.round(v.currentTime*24)-lo))
+   const now=Math.max(r.at,Math.min(r.end-1,r.at+Math.round(v.currentTime*hz())-lo))
    slider.value=ended?r.end-1:now
    range(slider)
    readout.textContent=clockAt(ended?r.end:now)+' / '+clockAt(r.end)
@@ -242,7 +242,7 @@ window.segmentsUI=(()=>{
    draw()
   }
   v.onseeked=draw
-  slider.oninput=()=>{ended=false;v.currentTime=first+(+slider.value-r.at)/24;draw()}
+  slider.oninput=()=>{ended=false;v.currentTime=first+(+slider.value-r.at)/hz();draw()}
   play.onclick=v.onclick=()=>v.paused?v.play().catch(()=>{}):v.pause()
   const volume=controls.querySelector('.sgVolume')
   const key=model.source+':'+r.at
@@ -293,7 +293,7 @@ window.segmentsUI=(()=>{
   on('AddRef',bindSource);syncSource()
   on('Pause',()=>action(model.pause?'resume':'pause'));on('Cancel',()=>action('cancel'))
   on('Start',()=>submit(false));on('Resume',()=>action('resume'))
-  on('Merge',()=>action('merge',{join:model.options.join,cuts:rows.map(r=>r.manual??null)}))
+  on('Merge',()=>action('merge',{join:model.options.join,options:model.options,cuts:rows.map(r=>r.manual??null)}))
   const line=$('#sgRuler')
   line.onclick=e=>{if(e.target.dataset.pick)pick(+e.target.dataset.pick)}
   line.onpointerdown=e=>{
@@ -333,7 +333,7 @@ window.segmentsUI=(()=>{
   const v=moving()
   if(!v)return
   if(!seam){v.currentTime=0;return}
-  const at=(g.parts[focus].at+(g.parts[focus].cut||0))/24
+  const at=(g.parts[focus].at+(g.parts[focus].cut||0))/hz()
   const begin=Math.max(0,at-1)
   loopController=new AbortController()
   const {signal}=loopController
@@ -349,6 +349,7 @@ window.segmentsUI=(()=>{
   const row=(text,control)=>'<label><span>'+text+'</span>'+control+'</label>'
   const num=(id,n)=>'<input id="sg'+id+'" type="number" step="any" value="'+n+'">'
   const box=(k,text)=>row(text,'<input type="checkbox" data-opt="'+k+'"'+checked(o[k])+'>')
+  const enc=(k,label,values)=>row(label,'<select data-encoding="'+k+'">'+values.map(v=>'<option value="'+v+'"'+(String(o[k]??defaults()[k])===v?' selected':'')+'>'+(v==='source'?T('原片','Source'):v)+'</option>').join('')+'</select>')
   const archive=[group(),...(live.project.segmentArchive||[])].filter(Boolean)
   const choices=archive.map(g=>'<option value="'+esc(g.id)+'"'+(g.id===model.id?' selected':'')+'>'+esc(item(g.source)?.name||g.source)+' ('+g.parts.length+') '+new Date(g.began*1000).toLocaleTimeString()+'</option>').join('')
   const joins=['smart','direct','fade'].map((k,i)=>'<option value="'+k+'"'+(k===o.join?' selected':'')+'>'+[T('智能切点','Smart cut'),T('直接拼接','Direct'),T('叠化','Dissolve')][i]+'</option>').join('')
@@ -356,23 +357,42 @@ window.segmentsUI=(()=>{
    (choices?'<div><select id="sgGroup"'+disabled(locked)+'>'+(editing?'<option value="">'+T('新分段','New sequence')+'</option>':'')+choices+'</select></div>':'')+
    (monitorVideo()&&monitorVideo()!==model.source?button('New',T('用监视器视频新建分段','Split monitor video'),locked):!editing?button('New',T('新分段','New'),locked):'')+
    '<fieldset'+disabled(locked)+'>'+
+   (editing?row(T('分段帧率','Timeline FPS'),num('Timeline',hz())+(model.sourceRate>0&&model.sourceRate<=1000?button('Native',T('原片','Source')):'')):row(T('分段帧率','Timeline FPS'),String(hz())))+
    (editing?'<div>'+num('Step',sec(step))+button('Divide',T('按秒均分','Split by seconds'))+'</div>':'')+
    '<div><b>'+T('片段 ','Clip ')+(focus+1)+'</b><span class="fill"></span>'+sec(r.at)+' – '+sec(r.end)+' s</div>'+
    (editing?row(T('时长（秒）','Seconds'),num('Length',sec(r.end-r.at)))+
-   '<div>'+button('Split',T('拆分','Split'),r.end-r.at<10||rows.length>=64)+button('Remove',T('移除切点','Remove cut'),rows.length<2)+'</div>':'')+
+   '<div>'+button('Split',T('拆分','Split'),r.end-r.at<10)+button('Remove',T('移除切点','Remove cut'),rows.length<2)+'</div>':'')+
    '<label for="sgPrompt">'+T('本段提示词','Clip prompt')+'</label><textarea id="sgPrompt" rows="4" aria-describedby="sgHint">'+esc(r.pendingPrompt??(locked&&model.index===focus?r.prompt:take?.prompt??r.prompt))+'</textarea><span id="sgHint">'+T('留空时沿用主提示词','Leave blank to use the main prompt')+'</span>'+
    (!editing?'<div>'+(take?'<select id="sgVersion">'+r.versions.map((v,i)=>'<option value="'+i+'"'+(i===r.selected?' selected':'')+'>V'+(i+1)+'</option>').join('')+'</select><a download href="/clip/'+esc(take.id)+'.mp4">'+icon('download')+'</a>':'')+button('Retry',T('重新生成','Retry'))+'</div>':'')+
    (editing?'<hr>'+box('anchor',T('承接上段画面','Carry first frame'))+box('scenes',T('识别转场','Detect cuts'))+box('overlap',T('重叠生成','Overlap'))+
     (o.overlap?row(T('重叠秒数','Overlap (s)'),num('Overlap',sec(o.overlap))):'')+box('auto',T('自动合成','Auto merge')):'')+
    '<hr>'+row(T('合成方式','Join'),'<select id="sgJoin">'+joins+'</select>')+
+   enc('fps',T('成片帧率','Output FPS'),['source','23.976','24','25','29.97','30','48','50','59.94','60','120'])+
+   enc('codec',T('编码器','Encoder'),['libx264','libx265'])+
+   enc('preset',T('编码预设','Preset'),['ultrafast','veryfast','fast','medium','slow','veryslow'])+
+   row('CRF',num('Crf',o.crf??16))+enc('pixel',T('像素格式','Pixel format'),['yuv420p','yuv444p'])+
    (!editing&&focus&&r.start<r.at?row(T('切点偏移（帧）','Offset (frames)'),'<input type="number" min="'+(r.start-r.at)+'" max="0" id="sgCut" placeholder="'+(r.cut??T('自动','Auto'))+'" value="'+(r.manual??'')+'">'):'')+
    (model.result&&focus?button('Seam',T('循环预览接点','Loop join')):'')+'</fieldset>'
   const on=(id,fn,event='onclick')=>{const b=$('#sg'+id);if(b)b[event]=safe(()=>fn(b))}
   on('New',()=>fresh(model.source))
   on('Group',b=>{if(b.value===group()?.id)load(group());else if(b.value)return action('open',{id:b.value})},'onchange')
-  on('Divide',()=>{step=Math.max(5,Math.min(651,Math.round(+$('#sgStep').value*24)));divide()})
+  function changeRate(rate){
+   const ratio=rate/hz(),newEnd=Math.round(model.seconds*rate)
+   const bounds=rows.map((r,i)=>i===rows.length-1?newEnd:Math.round(r.end*ratio))
+   if(!(rate>0&&rate<=1000)||bounds.some((n,i)=>n-(bounds[i-1]||0)<5)){
+    settings();throw Error(T('请检查帧率，每段至少需要 5 帧','Check timeline FPS. Each clip needs at least 5 frames.'))
+   }
+   rows.forEach((r,i)=>{r.at=r.start=bounds[i-1]||0;r.end=bounds[i]})
+   o.timelineFps=String(rate)
+   o.overlap=Math.round(o.overlap*ratio)
+   step=Math.max(5,Math.round(step*ratio))
+   paint()
+  }
+  on('Timeline',b=>changeRate(b.valueAsNumber),'onchange')
+  on('Native',()=>changeRate(+model.sourceRate.toFixed(6)))
+  on('Divide',()=>{step=Math.max(5,Math.round(+$('#sgStep').value*hz())||5);divide()})
   on('Length',b=>{
-   const n=Math.round(+b.value*24)
+   const n=Math.round(+b.value*hz())
    if(rows.length===1&&n>=5&&n<=total()-5){step=n;divide();return}
    if(focus===rows.length-1)change(focus,r.end-n)
    else change(focus+1,r.at+n)
@@ -387,14 +407,16 @@ window.segmentsUI=(()=>{
    rows[i-1].end=rows[i].end;rows.splice(i,1);focus=i-1;offset=pos(offset);paint()
   })
   on('Prompt',b=>{if(editing)r.prompt=b.value;else r.pendingPrompt=b.value},'oninput')
+  for(const b of panel.querySelectorAll('[data-encoding]'))b.onchange=()=>o[b.dataset.encoding]=b.value
+  on('Crf',b=>o.crf=b.valueAsNumber,'onchange')
   on('Join',b=>o.join=b.value,'onchange')
-  on('Overlap',b=>{o.overlap=Math.max(1,Math.min(48,Math.round(+b.value*24)));b.value=sec(o.overlap)},'onchange')
+  on('Overlap',b=>{o.overlap=Math.max(1,Math.round(+b.value*hz())||1);b.value=sec(o.overlap)},'onchange')
   on('Retry',()=>action('retry',{index:focus,prompt:$('#sgPrompt').value}))
   on('Version',b=>action('select',{index:focus,version:+b.value}),'onchange')
   on('Cut',b=>r.manual=b.value===''?null:Math.min(0,Math.max(r.start-r.at,Math.round(+b.value))),'onchange')
   on('Seam',()=>watch(true))
   for(const b of panel.querySelectorAll('[data-opt]'))b.onchange=()=>{
-   const k=b.dataset.opt;o[k]=k==='overlap'?(b.checked?12:0):b.checked
+   const k=b.dataset.opt;o[k]=k==='overlap'?(b.checked?Math.max(1,Math.round(hz()/2)):0):b.checked
    if(k==='overlap')settings()
   }
  }
@@ -406,7 +428,7 @@ window.segmentsUI=(()=>{
    return action('resume')
   }
   if(!d.prompt?.trim()&&model.parts.some(r=>!r.prompt.trim()))return $('#prompt').focus(),say(T('请输入提示词','Enter a prompt'))
-  if(!model.parts.every(r=>r.end-r.at>=5&&r.end-r.at<=651))return say(T('请检查片段时长','Check clip lengths'))
+  if(!model.parts.every(r=>r.end-r.at>=5))return say(T('请检查片段时长','Check clip lengths'))
   submitting=true
   try{
    await action('start',{source:model.source,lengths:model.parts.map(r=>r.end-r.at),prompts:model.parts.map(r=>r.prompt),options:model.options})
@@ -427,7 +449,7 @@ window.segmentsUI=(()=>{
   if(id==='play'){if(v.paused)v.play().catch(()=>{});else v.pause()}
   else if(id==='back'||id==='next'){
    v.pause()
-   v.currentTime=Math.min((+v.dataset.hi-1)/24,Math.max(+v.dataset.lo/24,v.currentTime+(id==='back'?-1:1)/24))
+   v.currentTime=Math.min((+v.dataset.hi-1)/hz(),Math.max(+v.dataset.lo/hz(),v.currentTime+(id==='back'?-1:1)/hz()))
   }else if(id==='fullscreen'){
    if(document.fullscreenElement)document.exitFullscreen()
    else v.closest("article").requestFullscreen().catch(()=>{})

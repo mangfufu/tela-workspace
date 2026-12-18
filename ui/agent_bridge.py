@@ -33,7 +33,7 @@ def route(request,who,pid,rev):
         if key not in clients:raise ValueError('Tab disconnected')
         if any(x['tab']==key for x in pending.values()):raise ValueError('Tab busy')
         steps=request['steps']
-        if not isinstance(steps,list) or not 1<=len(steps)<=40:raise ValueError('Expected 1–40 operations')
+        if not isinstance(steps,list) or not steps:raise ValueError('Expected at least one operation')
         if request.get('pid')!=pid or request.get('rev')!=rev:raise ValueError('Project changed')
         token=secrets.token_hex(12)
         entry=pending[token]=dict(tab=key,event=threading.Event(),sent=False,steps=steps,agent=who,pid=pid,rev=rev)

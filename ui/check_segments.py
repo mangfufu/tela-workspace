@@ -17,6 +17,19 @@ def simulate(j,args):
         s.desk.finished(j)
 
 
+def check_export(desk):
+    import compare_export as compare
+    first,second='c'*32+'.avi','d'*32+'.mkv'
+    for file in (first,second):
+        seg.ff('-f','lavfi','-i','testsrc2=duration=0.1:size=160x96:rate=144','-c:v','libx264',s.IN/file)
+        desk.uploaded('local','Test',dict(file=file,type='video',name=file))
+    def verify(path):
+        assert compare.video_info(path)[:3]==(320,96,'144/1')
+        assert seg.run('ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=codec_name,pix_fmt','-of','csv=p=0',path).strip()==b'hevc,yuv444p'
+    compare.export(desk,dict(pid='local',original=first,output=second,layout='horizontal',
+                  encoding=dict(codec='libx265',preset='ultrafast',pixel='yuv444p',crf=23)),verify)
+
+
 def check():
     with tempfile.TemporaryDirectory() as root,patch.object(Desk,'monitor',lambda self:None):
         s.DATA=Path(root)
@@ -27,6 +40,8 @@ def check():
         s.VERSION='0.5.23'
         s.GPU='Demo'
         desk=s.desk=Desk(s)
+        many=seg.plan('x',800*70,[800]*70,dict(overlap=96),[])
+        assert len(many['parts'])==70 and many['parts'][1]['start']==704
         file='a'*32+'.mp4'
         seg.ff('-f','lavfi','-i','testsrc2=duration=20:size=320x180:rate=30','-f','lavfi','-i',
                'sine=frequency=440:duration=20','-c:v','libx264','-c:a','aac',s.IN/file)
@@ -60,12 +75,16 @@ def check():
             other=g['result']+'.mp4'
             desk.project['draft']['refs']=[dict(type='video',file=other)]
             send('retry',index=1)
+            retry=next(j for j in s.history() if j['id']==seg.current(g['parts'][1])['id'])
+            assert retry['argv'].count('--ref')==2
             assert desk.project['draft']['refs']==[dict(type='video',file=other)]
             desk.project['draft']['refs']=[]
             assert len(g['parts'][1]['versions'])==2
             send('select',index=1,version=0)
             for mode in ('direct','fade'):
-                send('merge',join=mode)
+                send('merge',join=mode,options={'fps':'source','preset':'veryfast','crf':20})
+                import compare_export
+                assert compare_export.video_info(s.clip_path(g['result']+'.mp4'))[2]=='30/1'
                 assert seg.probe(s.clip_path(g['result']+'.mp4'))[:2]==(480,True)
             seg.validate_document(desk.project)
             restored,history,_=desk.documents.read(desk.project_dir())
@@ -102,6 +121,11 @@ def check():
             seg.edit(desk,dict(req,act='open',id=g['id']),'Test')
             assert desk.project['segments']['result']==g['result']
             assert len(list(s.IN.glob('*')))==1
+            native=send('start',source=file,lengths=[180,120,300],options=dict(
+                auto=True,timelineFps='30',fps='source',overlap=128,scenes=False,join='fade'))
+            assert [part['start'] for part in native['parts']]==[0,52,181]
+            assert seg.probe(s.clip_path(native['result']+'.mp4'),30)[:2]==(600,True)
+            check_export(desk)
             print('PASS serial, carry, smart, retry, versions, direct, fade, source audio')
 
 
@@ -124,6 +148,11 @@ def browser(desk):
             page.click('#segmentsToggle')
             page.wait_for_selector('#sgNext')
             assert page.locator('#sgStrip article').count()==3
+            page.click('#sgNative')
+            assert page.input_value('#sgTimeline')=='30' and float(page.input_value('#sgLength'))==5
+            page.fill('#sgTimeline','24')
+            page.press('#sgTimeline','Tab')
+            page.wait_for_function("()=>document.querySelector('#sgTimeline').value==='24'")
             grip=page.locator('#sgRuler i').first.bounding_box()
             x,y=grip['x']+grip['width']/2,grip['y']+grip['height']/2
             page.mouse.move(x,y)

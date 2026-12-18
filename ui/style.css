@@ -455,7 +455,7 @@ dialog.small{width:min(465px,94vw)}
 .inspectRef{display:grid;place-items:center;width:122px;aspect-ratio:16/9;background:#181819}
 .inspectRef :is(img,video){width:122px;height:69px;object-fit:contain}
 #dockGrip{position:absolute;z-index:9;top:-6px;height:11px;width:100%;cursor:ns-resize;touch-action:none}
-#dockGrip:before{content:'';position:absolute;height:3px;top:4px;background:#636366;left:calc(50% - 21px);width:42px;border-radius:2px}
+#dockGrip:before{content:'';position:absolute;height:3px;top:4px;background:transparent}
 #dockGrip:is(:hover,:active,:focus-visible):before{left:0;width:100%;background:#97b5ce}
 #dockGrip:focus-visible{outline:none}
 .dock .bar{min-width:0;overflow:hidden}
@@ -556,10 +556,13 @@ body.superPage :is(main,#leftPanel,#rightPanel){display:none}
 #srPage{display:grid;grid-template-columns:minmax(0,1fr) clamp(max(328px,21rem),24vw,460px);min-height:0;gap:3px}
 .srMonitor,.srSide{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--panel)}
 .srMonitor .bar{padding-left:6px}
-#srStage{flex:1;display:grid;place-items:center;background:#101011;min-height:0;position:relative}
+#srStage{flex:1;overflow:hidden;display:grid;place-items:center;background:#101011;min-height:0;position:relative}
 #srImages,#srImages img,#srSplit{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 #srImages{--split:50%}
-#srAfter{clip-path:inset(0 0 0 var(--split))}
+#srAfter{clip-path:inset(0 0 0 var(--clip-x,var(--split)))}
+#srImages img{transform:var(--image-zoom,none);-webkit-user-drag:none;user-select:none}
+#srStage.zoomed :is(#srImages,#srSplit,#wipeView,#wipeArea){cursor:grab;touch-action:none}
+#srStage.zoomed #wipeLine{cursor:ew-resize}
 #srImages:has(#srAfter:not([hidden]))::after{content:'';position:absolute;left:var(--split);top:0;bottom:0;width:2px;background:#eee;pointer-events:none}
 #srStage #srSplit{opacity:0;margin:0;cursor:ew-resize;z-index:1}
 #srPlayer{display:block;position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#101011}
@@ -669,7 +672,10 @@ body.imagePage:not(.focus):not(.imageLibrary) .inspector,body.imagePage.imageLib
 .imagePage .monitor>.bar .fill:first-of-type{display:none}
 .imagePage .monitor>.bar .fill{flex:0}
 .imagePage #mediaName{margin-right:auto}
-.imagePage #stage img{-webkit-user-drag:none;user-select:none}
+.imagePage #stage img{-webkit-user-drag:none;user-select:none;transform:var(--view-transform,none);cursor:zoom-in}
+.imagePage #stage.zoomed,.imagePage #stage.zoomed img{cursor:grab;touch-action:none}
+.imagePage #stage.panning,.imagePage #stage.panning img{cursor:grabbing}
+.imagePage .monitor #fullscreen,.imagePage .monitor #fit{display:none}
 .imagePage .player{padding:0 10px;min-height:var(--bh);background:var(--bar);border-top:1px solid var(--line)}
 .imagePage .monitor:not(:has(#media video,#media audio)) #dims{display:block}
 .imagePage .actions{display:flex;align-items:center;gap:5px}
@@ -732,7 +738,7 @@ body.generalMode #imageActions .minor{flex:1;min-width:0}
 #clearPicture,#srClearPreview{flex:none}
 .imagePage .monitor>.bar .fill{display:none}
 .imagePage #pictureStrip button{cursor:pointer}
-.imagePage .inspector #genPanel label:has(#pictureDenoise),.imagePage .inspector #genPanel #pictureStack label:has(input){grid-template-columns:5em minmax(0,1fr) auto}
+.imagePage .inspector #genPanel label:has(#pictureDenoise),.imagePage .inspector #genPanel #pictureStack label:has(input){grid-template-columns:5em minmax(0,1fr) 4.5em}
 .imagePage .monitor #paintCurrent,.imagePage .monitor #use{color:var(--sub)}
 .imagePage .monitor #paintCurrent:hover,.imagePage .monitor #use:hover{color:var(--ink)}
 .imagePage .monitor #paintCurrent{margin-right:4px}

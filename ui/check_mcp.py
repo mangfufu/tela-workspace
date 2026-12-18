@@ -97,6 +97,7 @@ def test():
                     time.sleep(.15)
                 assert call('tabs')
                 assert ui(dict(op='list',search='settings'))[0]['count']
+                assert call('ui',**ref(),steps=[dict(op='wait',ms=1) for _ in range(45)])['completed']==45
                 initial=page.evaluate('getComputedStyle(document.body).fontSize')
                 font=17 if initial!='17px' else 14
                 ui(click('#settings'),click('[data-page="界面"]'),dict(op='set',target='#fontSize',value=font),click('#opApply'))

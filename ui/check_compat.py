@@ -36,10 +36,14 @@ def test_upscale_paths():
             return f
         old=put('SEEDVR2/ema_vae_fp16.safetensors')
         model=put('diffusion_models/nested/SeedVR2-3B-INT8.safetensors')
-        assert sr.pair(root,'seedvr2-3b',{})==(model,old)
+        assert 'sr-seed-vae' not in sr.discover(root)
+        put('diffusion_models/ema_vae_fp16.safetensors')
+        assert 'sr-seed-vae' not in sr.discover(root)
         put(sr.WEIGHTS['sr-seed-vae'],b'')
         new=put('vae/more/ema_vae_fp16.safetensors')
         assert sr.pair(root,'seedvr2-3b',{})==(model,new)
+        standard=put('vae/ema_vae_fp16.safetensors')
+        assert sr.pair(root,'seedvr2-3b',{})==(model,standard)
         alt=put('other/custom.safetensors')
         assert sr.pair(root,'seedvr2-3b',{'sr-seed-vae':'other/custom.safetensors'})==(model,alt)
         relay=put('upscale_models/sub/'+Path(sr.WEIGHTS['sr-relay']).name)
@@ -47,12 +51,43 @@ def test_upscale_paths():
         assert sr.pair(root,'relayvsr',{})==(relay,vae)
         put('diffusion_models/seedvr2_7b_fp8.safetensors')
         assert 'sr-seed7' not in sr.discover(root)
+        with tempfile.TemporaryDirectory() as fallback,patch.dict('os.environ',COMFYUI_MODELS=fallback):
+            ff=Path(fallback)/'diffusion_models'/'sub'/'relayvsr_x4_lightx2v_bf16.safetensors'
+            ff.parent.mkdir(parents=True)
+            ff.write_bytes(b'model')
+            four=put(sr.WEIGHTS['sr-relay4-vae'])
+            assert sr.pair(root,sr.RELAY4,{})==(ff,four)
+            assert sr.params(sr.RELAY4,{})['scale']==4 and sr.family(sr.RELAY4)==sr.RELAY
+            assert sr.model_arg(root,ff)==ff.as_posix()
+            assert sr.model_arg(root,four)==sr.WEIGHTS['sr-relay4-vae']
         for name in ['../outside.safetensors','x:vae=y.safetensors','bad.exe']:
             try:sr.checked_path(root,name)
             except ValueError:continue
             raise AssertionError(name)
 
+def test_workers():
+    from unittest.mock import Mock
+    import runtime
+    a,b=Mock(),Mock()
+    a.poll.return_value=b.poll.return_value=None
+    with patch.object(runtime,'worker',a),patch.object(runtime,'signature',('video',)),patch.object(runtime,'_parked',{}),patch.object(runtime,'_slot','h3'):
+        runtime.select_slot('ideogram')
+        assert runtime.loaded() and runtime.worker is None
+        runtime.worker=b
+        runtime.signature=('picture',)
+        runtime.select_slot('h3')
+        assert runtime.worker is a and runtime.signature==('video',)
+        job={}
+        runtime.cancel(job,a)
+        assert job['cancel'] and not a.terminate.called and not b.terminate.called
+        runtime.cancel(job,a)
+        assert a.terminate.called and not b.terminate.called
+        a.poll.return_value=1
+        runtime.release()
+        assert b.terminate.called and not runtime.loaded()
+
 def test():
+    test_workers()
     test_upscale_paths()
     test_preview()
     legacy=compat.parse_help('usage: tela render --prompt --frames --quant --preview <on|off|linear>\n dit=int8|w4a8 text=int8|nvfp4')
@@ -108,6 +143,14 @@ def test():
         weight('diffusion_models/custom.safetensors',{'__metadata__':{'architecture':'minimax_h3_ref2va','quantization':'int4'}})
         weight('diffusion_models/renamed.safetensors',{key+'.weight':{'shape':[5376,width]} for key,width in
                 [('video_patch_proj',96),('audio_patch_proj',32),('condition_proj',5120)]})
+        renamed=weight('diffusion_models/misc/one.safetensors',{
+            'embed_image_indicator.weight':{'shape':[2,4608]},'input_proj.weight':{'shape':[4608,128]}})
+        assert catalog.family(renamed)=='ideogram'
+        assert catalog.family(weight('diffusion_models/misc/two.safetensors',{
+            'model.diffusion_model.blocks.0.attn.qkv_proj.q_weight':{'shape':[1]}}))=='image'
+        assert catalog.family(weight('diffusion_models/misc/three.safetensors',{
+            'transformer.transformer_blocks.0.attn.to_qkv.weight':{'shape':[1]},
+            'transformer.audio_proj_in.weight':{'shape':[1]}}))=='h3'
         weight('diffusion_models/other.safetensors')
         weight('diffusion_models/RelayVSR/relayvsr_x2.safetensors')
         weight('diffusion_models/invalid.safetensors').write_bytes(b'\xff'*20)
@@ -117,13 +160,32 @@ def test():
         files=s.scan()
         assert all(files[k]['installed'] for k in ['refnv','flnv','imagenv'])
         custom=[f for f in files.values() if not f.get('url')]
-        assert len(custom)==6,custom
-        assert sorted(f['mode'] for f in custom if f['kind']=='dit')==['','fl','ref','ref']
+        assert {'other.safetensors','renamed.safetensors','series_h3_ref2v_lora.safetensors'}<={f['name'] for f in custom}
+        assert {'','fl','ref'}=={f['mode'] for f in custom if f['kind']=='dit'}
         assert {f['id'] for f in custom}=={k for k in s.scan() if k.startswith('user')}
         assert next(f for f in custom if f['name']=='custom.safetensors')['quant']=='w4a8'
+        import production as prod
+        prod.validate({'anchorFrames':'100001','window-frames':'10001','window-overlap':'10000','longFrames':'120000'})
+        quant=dict(tool='quantize',quantBase='other.safetensors',quantHadamard='16',
+                   quantAct=str(renamed),quantHess=str(renamed.parent),quantAV='0.4',quantKeep='0,1,3-5',quantMerge='on')
+        quantLora=next(k for k,f in files.items() if f['installed'] and f['kind']=='lora')
+        args=s.build(dict(draft,pro=quant,lora=quantLora,strength=0.8),'testquant',files)
+        for flag in ['act-scales','hessians','hadamard','av-lambda','keep-int8-blocks','lora']:
+            assert '--'+flag in args,flag
         draft.update(prompt='Studio',pro={'shots':[dict(frames=120,prompt='Studio')]})
         def build(**engine):return s.build(dict(draft,engine=engine),'sample',files)
         a=build()
+        rows=[dict(file='image.png',type='image',slotId=str(i)) for i in range(14)]
+        refs=[dict(file='image.png',slotId=str(i),size=f'{i+1}mp') for i in range(len(rows))]
+        with patch.object(s,'media',side_effect=lambda file,kind:file):
+            cmd=s.build(dict(draft,mode='ref',frames=800,refs=rows,pro=dict(refs=refs)),'bounds',files)
+            assert [cmd[i+1] for i,arg in enumerate(cmd) if arg=='--ref']==[f'image.png:{i+1}mp' for i in range(len(rows))]
+            assert cmd[cmd.index('--frames')+1]=='800'
+            ext=[dict(file='clip.mp4',at=12*i,frames=5,soft=bool(i%2),silent=True) for i in range(4)]
+            cmd=s.build(dict(draft,mode='extend',source='clip.mp4',pro=dict(extendSources=ext)),'extend',files)
+            assert cmd.count('--extend')==5 and 'clip.mp4:5:at=36:soft:no-audio' in cmd
+            cmd=s.build(dict(draft,mode='text',pro=dict(shots=[dict(frames=5,prompt='scene')]*70)),'shots',files)
+            assert '--shots' in cmd
         assert a[a.index('--checkpoint')+1].endswith('minimax-h3-ref2va-nvfp4.safetensors')
         assert '--metadata' in a and a[a.index('--preview')+1]=='linear'
         assert build(preview='off')[build(preview='off').index('--preview')+1]=='off'
@@ -228,10 +290,15 @@ def test():
         # identical model settings, including a nested second Fold adapter.
         with patch.object(s,'CAPS',v0523),patch.object(s,'VERSION','0.5.24'),patch.object(s,'IN',Path(root)):
             weight('diffusion_models/'+catalog.lib['sing']['name'])
+            duplicate=weight('loras/其他/sub_h3_ref2v_lora.safetensors')
             shared_files=s.scan()
-            def h3_plan(still,adapter=None,strength=1):
+            alt=next(k for k,v in shared_files.items() if v.get('path')==str(duplicate))
+            assert shared_files[alt]['title']!=shared_files[sub_lora]['title']
+            with patch.object(s,'DATA',Path(root)):
+                models=runtime.RequestModels(s)
+            def h3_plan(still,adapter=None,strength=1,load='fold'):
                 x={'tool':'still'} if still else {}
-                if adapter:x['extraLoras']=[{'id':adapter,'strength':strength,'load':'fold'}]
+                if adapter:x['extraLoras']=[{'id':adapter,'strength':strength,'load':load}]
                 params=dict(job_a['params'],mode='text' if still else 'ref',refs=[] if still else job_a['params']['refs'],
                             dit='sing',lora=top_lora if adapter else '',loraMode='fold',pro=x,
                             sampler='euler' if still else 'lcm',steps=25 if still else 6,cfg=3 if still else 1,
@@ -241,36 +308,94 @@ def test():
                 assert runtime.use_service(job,s)
                 argv=s.build(params,'shared',shared_files)
                 assert argv[argv.index('--preview')+1]=='off'
-                return runtime.serve_plan(s,job,argv)[1:]
+                return runtime.serve_plan(s,job,argv,models)[1:]
             empty,image=h3_plan(True)
             video_launch,video=h3_plan(False)
             assert empty==video_launch and 'frames' not in image and video['frames']>1
             assert image['output_format']=='png' and 'output_format' not in video
             both,image=h3_plan(True,sub_lora)
             again,video=h3_plan(False,sub_lora)
-            assert both==again and empty!=both and both!=h3_plan(False,sub_lora,0.5)[0]
+            assert both==again==empty==h3_plan(False,sub_lora,0.5)[0]
             def launch_loras(cmd):
                 return [v for k,v in zip(cmd,cmd[1:]) if k=='--lora']
             assert launch_loras(empty)==['none']
-            assert launch_loras(both)==['none']+[
-                shared_files[k]['path']+':1:fold' for k in (top_lora,sub_lora)]
+            assert launch_loras(both)==['none']
+            def stack(request):
+                return [v[5:] for v in request['options'] if v.startswith('lora=')]
+            assert stack(image)==stack(video)
+            assert stack(image)[:2]==['none',shared_files[top_lora]['name']+':1:fold']
+            assert stack(image)[2].endswith(':1:fold')
+            for adapter in (sub_lora,alt,sub_lora):
+                cmd,req=h3_plan(False,adapter,0.75,'branch')
+                assert cmd==empty and stack(req)[:2]==stack(image)[:2]
+                name,scale,load=stack(req)[2].split(':')
+                assert scale=='0.75' and load=='branch'
+                assert (models.root/'loras'/name).samefile(shared_files[adapter]['path'])
+            other=weight('loras/嵌套/a.safetensors')
+            with patch('os.link',side_effect=OSError),patch.object(Path,'symlink_to',side_effect=OSError):
+                name=models.asset('loras',other)
+                assert (models.root/'loras'/name).read_bytes()==other.read_bytes()
+                assert name==models.asset('loras',other)
             # A nested adapter must also work on its own regardless of basename.
             for tool in ('', 'still'):
                 params=dict(job_a['params'],mode='text',refs=[],pro={'tool':tool} if tool else {},
                             lora=sub_lora,loraMode='branch',strength=0.75)
-                _,cmd,body=runtime.serve_plan(s,dict(params=params),s.build(params,'solo',shared_files))
-                assert launch_loras(cmd)==['none',shared_files[sub_lora]['path']+':0.75:branch']
-                assert not any(opt.startswith('lora=') for opt in body.get('options',[]))
+                _,cmd,body=runtime.serve_plan(s,dict(params=params),s.build(params,'solo',shared_files),models)
+                assert launch_loras(cmd)==['none']
+                assert stack(body)==['none',stack(image)[-1].split(':')[0]+':0.75:branch']
+            # Exercise the actual dispatch and reuse decision, without starting a GPU worker.
+            from unittest.mock import Mock
+            Response=io.BytesIO
+            posts=[]
+            def reply(req,timeout):
+                if req.method=='POST':
+                    posts.append(json.loads(req.data))
+                    return Response(b'{"id":"abc"}')
+                if req.full_url.endswith('/health'):return Response(b'{"status":"ok"}')
+                if req.full_url.endswith('/content'):return Response(b'video')
+                return Response(b'{"status":"completed"}')
+            proc=Mock(pid=42)
+            proc.poll.return_value=None
+            log=io.BytesIO()
+            with (patch.object(s,'DATA',Path(root)),patch.object(s,'process',None),
+                  patch.object(runtime,'worker',None),patch.object(runtime,'signature',None),
+                  patch('socket.socket'),patch('subprocess.Popen',return_value=proc) as launch,
+                  patch('urllib.request.build_opener',return_value=Mock(open=reply))):
+                try:
+                    for i,adapter in enumerate([sub_lora,alt,None]):
+                        x={'extraLoras':[{'id':adapter,'strength':.75,'load':'branch'}]} if adapter else {}
+                        params=dict(job_a['params'],dit='sing',lora=top_lora,loraMode='fold',pro=x,
+                                    steps=120,cfg=21,strength=2.25,vram='15500mb',spectral=False,
+                                    engine={'resident':'serve','preview':'off','metadata':'none','port':'8765'})
+                        argv=s.build(params,'shared',shared_files)
+                        assert argv[argv.index('--vram-budget')+1]=='15500mb'
+                        assert runtime.serve(s,dict(id=str(i),params=params),argv,Path(root)/f'result{i}.mp4',log)==0
+                        assert stack(posts[-1])[1].endswith(':2.25:fold')
+                        if adapter:
+                            alias=stack(posts[-1])[-1].split(':')[0]
+                            folder=Path(launch.call_args.kwargs['env']['COMFYUI_MODELS'])
+                            assert (folder/'loras'/alias).samefile(shared_files[adapter]['path'])
+                    assert len(stack(posts[-1]))==2 and len(posts)==3
+                    assert launch.call_count==1 and log.getvalue().count(b'reuse=1')==2
+                finally:
+                    runtime.stop()
+                    if isinstance(proc.request_models,runtime.RequestModels):proc.request_models.temp.cleanup()
+            models.temp.cleanup()
+            assert not models.root.exists() and duplicate.is_file()
             startup=Path(root)/'worker.log'
             startup.write_text("serve listening\ntela: lora 'adapter' not found (searched: private path)\n",encoding='utf8')
             assert runtime.startup_error(startup).splitlines()[-1]=="lora 'adapter' not found"
             assert 'resident.log' in runtime.startup_error(Path(root)/'absent.log')
-            assert not any(x.startswith('lora=') for x in video['options'])
+            assert stack(video)[0]=='none'
             assert (image['cfg'],image['steps'],image['sampler'])==(3,25,'euler')
             assert (video['cfg'],video['steps'],video['sampler'])==(1,6,'lcm')
             assert 'shift=6/3' in video['options'] and 'shift=12/3' in image['options']
-            assert not compat.resident_pro(s,{'extraLoras':[{'load':'ref'}]})
+            assert compat.resident_pro(s,{'extraLoras':[{'load':'ref'}]})
         weight('latent_upscale_models/TaoMate-RefVSR/upsampler.safetensors')
+        renamed=weight('latent_upscale_models/other-name.safetensors',{'spatial_residual.depthwise.weight':{},'spatial_residual.pointwise.weight':{}})
+        assert s.pro.taomate(renamed)
+        duplicates=s.pro.inventory(s)['extra']
+        assert 'studio-v1-int8.safetensors' not in duplicates and len([k for k in duplicates if k.endswith('/studio-v1-int8.safetensors')])==2
         v24=compat.parse_help('usage: tela render --frames --spectral --step-cache --video-codec --video-preset --latent-upscaler --spark')
         engine24={'step-cache':'liteca','video-codec':'h264_nvenc','video-preset':'p4'}
         with patch.object(s,'CAPS',v24),patch.object(s,'VERSION','sfumato tela 0.5.24'):
@@ -310,10 +435,8 @@ def test():
         assert s.pro.output_name({'label':''},'H3_20261217_150003_dddddd','湖畔',out_tmp)=='湖畔-镜头-001.mp4'
         assert s.pro.output_name({'engine':{'name':'{project}_{label}'},'label':'日落'},'H3_1','湖畔',out_tmp,{'湖畔_日落.mp4'})=='湖畔_日落-002.mp4'
         assert s.pro.valid_output_filename(n1,'.mp4') and not s.pro.valid_output_filename('../evil.mp4','.mp4')
-        draft.update(mode='ref',dit='flnv')
-        try:build()
-        except ValueError as e:assert '主模型' in str(e)
-        else:raise AssertionError('FL model was accepted as Ref2VA')
+        draft.update(mode='ref',dit='flnv',pro={'shots':[dict(frames=120,prompt='Studio')]})
+        assert files['flnv']['path'] in build()
     print('PASS: local discovery, NVFP4, custom weights, Tela 0.5.24, 0.5.23, legacy CLI and preview modes')
 
 if __name__=='__main__':test()

@@ -19,6 +19,7 @@
 !/docs/images/
 /docs/images/*
 !/docs/images/workspace-*.png
+!/docs/images/image-*.png
 !/docs/images/segments-*.png
 !/docs/images/compare-*.png
 !/docs/images/settings-*.png

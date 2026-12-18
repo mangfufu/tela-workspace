@@ -29,13 +29,43 @@ def image_stage(job_id):
         if line.startswith(b'text_encoder prefix'):return '编码提示词'
     return ''
 
-def stop():
+# The render queue is serial. Keep one reusable process per native transport.
+_parked={}
+_slot='h3'
+
+def loaded():
+    active=worker
+    return bool(active and active.poll() is None) or any(p.poll() is None for p,_ in _parked.copy().values())
+
+def select_slot(kind):
+    global _slot,worker,signature
+    if kind==_slot:return
+    if worker is not None and worker.poll() is None:_parked[_slot]=(worker,signature)
+    worker,signature=_parked.pop(kind,(None,None))
+    _slot=kind
+
+def terminate(proc):
+    if proc and proc.poll() is None:
+        proc.terminate()
+        try:proc.wait(timeout=6)
+        except subprocess.TimeoutExpired:proc.kill();proc.wait()
+
+def stop_current():
     global worker,signature
-    if worker and worker.poll() is None:
-        worker.terminate()
-        try:worker.wait(timeout=6)
-        except subprocess.TimeoutExpired:worker.kill();worker.wait()
+    terminate(worker)
     worker=signature=None
+
+def stop():
+    stop_current()
+    while _parked:terminate(_parked.popitem()[1][0])
+
+def cancel(job,proc):
+    # Native image calls are blocking and video DELETE rejects active jobs.
+    # Drain an in-flight reply before reusing the stream. A second click aborts.
+    force=job.get('cancel',False)
+    job['cancel']=True
+    if proc is not None and (proc is not worker or force) and proc.poll() is None:proc.terminate()
+
 atexit.register(stop)
 
 def release():
@@ -156,7 +186,8 @@ def use_service(j,s=None):
     import compat
     p=j['params'];e=p.get('engine',{})
     pro=p.get('pro') or {}
-    if e.get('resident')!='serve' or p['mode'] not in ('ref','text') or not compat.resident_pro(s,pro):
+    modes=('ref','text','frames','dub','extend') if compat.version_at_least(s,(0,5,24)) else ('ref','text')
+    if e.get('resident')!='serve' or p['mode'] not in modes or not compat.resident_pro(s,pro):
         return False
     if pro.get('tool') in compat.IMAGE_TOOLS:return True
     if e.get('preview','off')!='off':
@@ -173,18 +204,25 @@ def _write_serve_metadata(s,j,args,dst,log):
     i=2
     while i<len(args)-2:
         k=args[i][2:];i+=1
-        if k=='offline':continue
+        if k in ('offline','facefix'):continue
         v=args[i];i+=1
-        if k in ('checkpoint','lora','sampler','steps','shift','knots','spark','spectral','quant'):
-            if k in ('checkpoint','lora'):
+        if k in ('checkpoint','lora','sampler','steps','shift','knots','spark','spectral','quant','vae','text-encoder','video-vae','audio-vae','guidance','slg','denoise','ref-tokens','pins','first-frame','last-frame','extend','dub','canvas','mask','ref'):
+            if k in ('checkpoint','lora','vae','text-encoder','video-vae','audio-vae','first-frame','last-frame','extend','dub','canvas','mask','ref'):
                 # Export file names, keeping any :weight:mode suffix intact.
                 v=v.replace('\\','/').rsplit('/',1)[-1]
             opts.append(f'{k}={v}')
     payload=dict(tela_version=getattr(s,'VERSION','') or 'tela',prompt=p.get('prompt',''),
                  size=p.get('size',''),frames=p.get('frames',0),seed=p.get('seed',0),
                  cfg=p.get('cfg',1),options=opts)
+    if '--prompt-neg' in args:payload['prompt_neg']=p.get('pro',{}).get('negative','')
+    refs=[o[4:] for o in opts if o.startswith('ref=')]
+    if refs:
+        payload['refs']=refs
+        payload['options']=[o for o in opts if not o.startswith('ref=')]
     if dst.suffix.lower()=='.png':
-        width,height=map(int,p['size'].split('x'))
+        import struct
+        with dst.open('rb') as png:width,height=struct.unpack('>II',png.read(24)[16:24])
+        payload.update(size=f'{width}x{height}',frames=1)
         payload.update(frames=1,width=width,height=height,model=Path(args[args.index('--checkpoint')+1]).name)
     blob=json.dumps(payload,ensure_ascii=False)
     if mode=='embed' and dst.suffix.lower()=='.png':
@@ -211,19 +249,84 @@ def _write_serve_metadata(s,j,args,dst,log):
     else:
         dst.with_suffix('.json').write_text(blob,encoding='utf8')
 
-def _bare_lora(s,value):
+class RequestModels:
+    """Give the HTTP worker bare identifiers without touching model libraries."""
+    def __init__(self,s):
+        import tempfile
+        self.temp=tempfile.TemporaryDirectory(prefix='serve-',dir=s.DATA,ignore_cleanup_errors=True)
+        self.root=Path(self.temp.name)
+        (self.root/'loras').mkdir()
+        self.primary=s.MODELS
+        self.copies={}
+        # A private secondary root must not hide automatic encoder/VAE lookup.
+        import catalog
+        for base in list(catalog.model_roots(s.MODELS))[1:]:
+            for folder in ('vae','text_encoders','plato_keys'):
+                source=base/folder
+                if not source.is_dir():continue
+                target=self.root/folder
+                if target.is_symlink():continue
+                if not target.exists():
+                    try:
+                        target.symlink_to(source,target_is_directory=True)
+                        continue
+                    except OSError:
+                        if os.name=='nt':
+                            # Junctions also work between local drives without developer mode.
+                            import _winapi
+                            try:
+                                _winapi.CreateJunction(str(source),str(target))
+                                continue
+                            except OSError:pass
+                        target.mkdir(exist_ok=True)
+                for f in source.glob('*.safetensors'):
+                    if (self.primary/folder/f.name).exists() or not f.is_file():continue
+                    try:os.link(f,target/f.name)
+                    except FileExistsError:continue
+                    except OSError as error:
+                        raise OSError(f'无法接入模型目录 {source}，请检查权限或将其设为模型根目录') from error
+
+    @staticmethod
+    def copy_key(path):
+        stat=path.stat()
+        return (stat.st_ino,stat.st_size,stat.st_mtime_ns)
+
+    def asset(self,folder,path):
+        path=Path(path).resolve(strict=True)
+        stat=path.stat()
+        token=blake2s(str((str(path),stat.st_mtime_ns,stat.st_size,stat.st_ino)).encode(),digest_size=16).hexdigest()
+        name='tw_'+token+path.suffix
+        if (self.primary/folder/name).exists():raise FileExistsError(name)
+        dest=self.root/folder/name
+        dest.parent.mkdir(exist_ok=True)
+        if dest.exists():
+            if not dest.samefile(path) and self.copies.get(dest)!=self.copy_key(dest):
+                raise FileExistsError(name)
+        else:
+            try:os.link(path,dest)
+            except OSError:
+                try:dest.symlink_to(path)
+                except OSError:
+                    # Cross-volume copy only when both types of link are unavailable.
+                    try:
+                        shutil.copyfile(path,dest)
+                        self.copies[dest]=self.copy_key(dest)
+                    except OSError:
+                        dest.unlink(missing_ok=True)
+                        raise
+        return name
+
+def _bare_lora(s,value,models=None):
     if value in ('none','off'):return 'none'
     parts=value.rsplit(':',2)
     if len(parts)!=3:return None
     path=Path(parts[0])
-    try:
-        if path.parent.resolve()!=(s.MODELS/'loras').resolve():return None
-    except OSError:
-        return None
-    if any(ch in path.name for ch in ('/','\\',':')):return None
-    return path.name+':'+parts[1]+':'+parts[2]
+    if path.parent.resolve()==(s.MODELS/'loras').resolve() and '..' not in path.name:name=path.name
+    elif models is not None:name=models.asset('loras',path)
+    else:return None
+    return name+':'+parts[1]+':'+parts[2]
 
-def serve_plan(s,j,args):
+def serve_plan(s,j,args,models=None):
     import compat
     opts=j['params']['engine']
     image_job=j['params'].get('pro',{}).get('tool') in compat.IMAGE_TOOLS
@@ -236,18 +339,20 @@ def serve_plan(s,j,args):
     while i<len(args)-2:
         k=args[i][2:];i+=1
         if k=='offline':continue
+        if k=='facefix':
+            pairs.append((k,'on'))
+            continue
         v=args[i];i+=1
         pairs.append((k,v))
-    # H3 stills and videos share a worker. A nested LoRA needs a startup
-    # path, but that does not make the sampler and schedule startup options.
-    shared_h3=compat.version_at_least(s,(0,5,24)) and j['params'].get('pro',{}).get('tool') in (None,'','still')
-    per_request_lora=compat.supports(s,'serve-lora') and (not image_job or shared_h3)
+    modern=compat.version_at_least(s,(0,5,24))
+    shared_h3=modern and j['params'].get('pro',{}).get('tool') in (None,'','still')
+    per_request_lora=compat.supports(s,'serve-lora') and (modern or not image_job)
     request_sampling=image_job or (shared_h3 and per_request_lora)
     lora_specs=[]
     if per_request_lora:
         for k,v in pairs:
             if k!='lora':continue
-            spec=_bare_lora(s,v)
+            spec=_bare_lora(s,v,models)
             if spec is None:
                 per_request_lora=False
                 break
@@ -267,7 +372,7 @@ def serve_plan(s,j,args):
             if k=='lora':launch+=['--lora',v]
     for k,v in pairs:
         if image_job and k in ('frames','audio'):continue
-        if image_job and k=='prompt-neg':body[k]=j['params']['pro']['negative']
+        if k=='prompt-neg':body[k]=j['params']['pro']['negative']
         elif image_job and k=='snapback':body[k]=v=='on'
         elif image_job and k=='mask':
             pro=j['params']['pro']
@@ -286,6 +391,17 @@ def serve_plan(s,j,args):
         elif k in ('size','audio','spectral'):body[k]=v
         elif k in ('seed','frames'):body[k]=int(v)
         elif (per_request_lora or shared_h3) and k=='lora':continue
+        elif modern and k in ('crf','pix-fmt','video-codec','video-preset'):
+            if not image_job:body[k]=int(v) if k=='crf' else v
+        elif modern and k in ('dial','refmod','latent-upscaler','controlnet'):
+            folder={'dial':'dials','refmod':'refmods','latent-upscaler':'latent_upscale_models','controlnet':'model_patches'}[k]
+            i=v.lower().rindex('.safetensors')+len('.safetensors')
+            if models is None:raise ValueError('Missing model resolver')
+            options.append(k+'='+models.asset(folder,v[:i])+v[i:])
+        elif modern and k in ('guidance','slg','window-frames','window-rope','window-overlap','window-blend',
+                'ref-tokens','ref-vlm-drop','ref-mask','pins','keyframe-until','canvas','mask','facefix',
+                'denoise','diff-diffusion','control','dub','extend','remake'):
+            options.append(k+'='+v)
         elif (per_request_lora or request_sampling) and k in ('steps','sampler','cfg','shift','knots','spark'):
             if k=='steps':body['steps']=int(v)
             elif k=='cfg':body['cfg']=float(v)
@@ -302,7 +418,7 @@ def picture_request(j,args,dst):
     if p.get('pro',{}).get('tool')!='ideogram':return None
     w,h=map(int,p['size'].split('x'))
     req=dict(width=w,height=h,seed=int(p['seed']),cfg=float(p['cfg']),prompt=p['prompt'],
-             negative='',refs=[],options=[],dst=str(dst))
+             negative=p.get('pro',{}).get('negative','') if '--prompt-neg' in args else '',refs=[],options=[],dst=str(dst))
     i=2
     while i<len(args)-2:
         flag=args[i];i+=1
@@ -324,12 +440,13 @@ def picture_serve(s,j,args,dst,log):
     if not dll.is_file() or not script.is_file():return None
     req=picture_request(j,args,dst)
     if not req:return None
+    select_slot('ideogram')
     env=env_for(s,j)
     config=('image-abi5',str(dll),dll.stat().st_mtime_ns,env.get('TELA_MODELS'),env.get('TELA_CACHE'),env.get('TELA_OFFLINE'))
     reuse=signature==config and worker and worker.poll() is None
     if not reuse:
-        stop()
-        with (s.DATA/'resident.log').open('wb') as out:
+        stop_current()
+        with (s.DATA/'ideogram.log').open('wb') as out:
             worker=subprocess.Popen([sys.executable,'-X','utf8','-B','-u',str(script.resolve()),str(dll.resolve())],
                 cwd=s.ENGINE,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=out,
                 creationflags=subprocess.CREATE_NO_WINDOW)
@@ -338,24 +455,26 @@ def picture_serve(s,j,args,dst,log):
     try:
         if not reuse:
             if worker.stdout.readline().strip()!=b'TW_IMAGE ready':
-                stop()
+                stop_current()
                 return None
         if j.get('cancel'):return 1
         log.write(f'ideogram pid={worker.pid} reuse={int(bool(reuse))}\n'.encode());log.flush()
         worker.stdin.write(json.dumps(req).encode()+b'\n');worker.stdin.flush()
         for raw in worker.stdout:
-            if j.get('cancel'):stop();return 1
             if not raw.startswith(b'TW_IMAGE '):continue
             event=raw[9:].strip()
             if event==b'done':
+                if j.get('cancel'):
+                    dst.unlink(missing_ok=True)
+                    return 1
                 _write_serve_metadata(s,j,args,dst,log)
                 return 0
             if event.startswith(b'error '):raise ValueError(event[6:].decode('utf8','replace'))
             log.write(event+b'\n');log.flush()
         if j.get('cancel'):return 1
-        raise ValueError('图片引擎已退出，请查看 local-ui/resident.log')
+        raise ValueError('图片引擎已退出，请查看 local-ui/ideogram.log')
     except Exception:
-        stop()
+        stop_current()
         raise
 
 def startup_error(path):
@@ -379,7 +498,14 @@ def serve(s,j,args,dst,log):
     if dst.suffix.lower()=='.png':
         result=picture_serve(s,j,args,dst,log)
         if result is not None:return result
-    port,launch,body=serve_plan(s,j,args)
+    select_slot('h3')
+    # The private read root lives exactly as long as the worker using it.
+    import compat
+    models=None
+    if compat.supports(s,'serve-lora'):
+        models=getattr(worker,'request_models',None)
+        if models is None or models.primary!=s.MODELS:models=RequestModels(s)
+    port,launch,body=serve_plan(s,j,args,models)
     config=(launch,opts.get('cache'),opts.get('offline'),str(s.MODELS))
     url=f'http://127.0.0.1:{port}'
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -395,18 +521,21 @@ def serve(s,j,args,dst,log):
         except urllib.error.HTTPError as ex:raise ValueError(ex.read(2000).decode('utf8','replace'))
     reuse=config==signature and worker is not None and worker.poll() is None
     if not reuse:
-        stop()
+        stop_current()
         log.write(b'serve starting\n');log.flush()
         with socket.socket() as sock:sock.bind(('127.0.0.1',port))
         auth=secrets.token_urlsafe(30)
         with (s.DATA/'resident.log').open('wb') as out:
+            env=dict(env_for(s,j),TELA_API_KEY=auth)
+            if models:env['COMFYUI_MODELS']=str(models.root)
             worker=subprocess.Popen(launch,cwd=s.ENGINE,stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.STDOUT,
-              env=dict(env_for(s,j),TELA_API_KEY=auth),creationflags=subprocess.CREATE_NO_WINDOW)
+                env=env,creationflags=subprocess.CREATE_NO_WINDOW)
+        worker.request_models=models
         worker.auth=auth;signature=config
     s.process=worker
     try:
         for _ in range(900):
-            if j.get('cancel'):stop();return 1
+            if j.get('cancel'):return 1
             if worker.poll() is not None:raise ValueError(startup_error(s.DATA/'resident.log'))
             try:
                 if request('/health').get('status')=='ok':break
@@ -430,20 +559,20 @@ def serve(s,j,args,dst,log):
             return 0
         route='/v1/videos/'+request('/v1/videos',body,'POST')['id']
         last=None
-        while not j.get('cancel'):
+        while True:
             state=request(route)
             if state['status']=='failed':raise ValueError(str(state.get('error')))
             if state['status']=='completed':
-                request(route+'/content',file=dst)
+                if not j.get('cancel'):request(route+'/content',file=dst)
                 try:request(route,method='DELETE')
                 except (ValueError,OSError):pass
+                if j.get('cancel'):return 1
                 _write_serve_metadata(s,j,args,dst,log)
                 return 0
             percent=int(state.get('progress') or 0)
             if last!=percent:
                 log.write(f'serve {percent}%\n'.encode());log.flush();last=percent
             time.sleep(1)
-        stop();return 1
     except Exception:
-        stop()
+        if worker is not None and worker.poll() is not None:stop_current()
         raise

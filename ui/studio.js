@@ -3,17 +3,17 @@
 const h3Fps=24
 const toSeconds=frames=>Number((frames/h3Fps).toFixed(2))
 const toFrames=seconds=>Math.round(seconds*h3Fps)
-const resultExt=j=>({still:'.png',image:'.png',ideogram:'.png',relay:'.png',seed:'.png',refmod:'.safetensors',wav:'.wav'}[j?.params?.pro?.tool]||'.mp4')
+const resultExt=j=>({still:'.png',image:'.png',ideogram:'.png',relay:'.png',seed:'.png',refmod:'.safetensors',quantize:'.safetensors',request:'.safetensors',wav:'.wav'}[j?.params?.pro?.tool]||'.mp4')
 const resultFile=j=>j.id+resultExt(j)
 const resultType=j=>({'.png':'image','.wav':'audio','.mp4':'video'}[resultExt(j)])
-const studioNames={liteca:'LiteCa',h264_nvenc:'NVENC',libx264:'x264',render:'卸载模型',serve:'保留模型',off:'关闭',on:'开启',auto:'自动',host:'内存',sidecar:'独立 JSON',embed:'嵌入文件',none:'无',linear:'线性',vae:'TAEH3',still:'单帧输出',image:'H3 Image',ideogram:'Ideogram 4.6',relay:'RelayVSR 图片超分',seed:'SeedVR2 7B 图片超分',remake:'Viggle Remake',refmod:'创建 RefMod',wav:'配音导出 WAV'}
+const studioNames={liteca:'LiteCa',h264_nvenc:'NVENC',libx264:'x264',render:'卸载模型',serve:'保留模型',off:'关闭',on:'开启',auto:'自动',host:'内存',sidecar:'独立 JSON',embed:'嵌入文件',none:'无',linear:'线性',vae:'TAEH3',still:'单帧输出',image:'H3 Image',ideogram:'Ideogram 4.6',relay:'RelayVSR 图片超分',seed:'SeedVR2 7B 图片超分',remake:'Viggle Remake',refmod:'创建 RefMod',quantize:'模型量化',request:'原生潜空间任务',wav:'配音导出 WAV'}
 const studioAction=(actName,data={})=>act('studio',{act:actName,rev:live.project.rev,...data})
 function studioSelect(items,val,attrs='',empty=''){
  const opts=(empty?['<option value="">'+esc(empty)+'</option>']:[]).concat(items.map(([k,t])=>'<option '+(k===val?'selected ':'')+'value="'+esc(k)+'">'+esc(t)+'</option>'))
  if(val&&!items.some(([k])=>k===val))opts.push('<option selected value="'+esc(val)+'">缺失 '+esc(val)+'</option>')
  return '<select '+attrs+'>'+opts.join('')+'</select>'
 }
-const availableFiles=kind=>Object.values(cfg.files).filter(f=>f.kind===kind&&f.installed).map(f=>[f.id,f.title+' '+f.code])
+const availableFiles=kind=>Object.values(cfg.files).filter(f=>f.installed&&(f.kind===kind||kind==='video'&&f.kind==='audio')).map(f=>[f.id,f.title+' '+f.code])
 const mediaChoices=kind=>[...mediaIndex.values()].filter(m=>({visual:['image','video'],sound:['video','audio'],video:['video'],image:['image']}[kind]||[]).includes(m.type)).map(m=>[m.file,m.name])
 function studioRow([key,title,type,hint],obj,prefix='op-'){
  if(key==='resident')title='生成后'
@@ -26,7 +26,7 @@ function studioRow([key,title,type,hint],obj,prefix='op-'){
   const preset=key==='resident'?'serve':keys.find(v=>v===hint||studioNames[v]===hint)
   const items=keys.filter(Boolean).map(v=>{
    const rx={remake:/viggle/i,image:/h3[-_ ]?image/i,ideogram:/ideogram/i}[v]
-   const missing=key==='tool'&&rx&&!Object.keys(cfg.studio.weights.extra).some(n=>rx.test(n))
+   const missing=key==='tool'&&rx&&!Object.keys(cfg.studio.weights.extra).length
    return [v,(key.endsWith('-quant')?v.toUpperCase():studioNames[v]||v)+(missing?' (缺少底模)':'')]
   })
   const attrs='id="'+prefix+key+'" data-pro="'+key+'"'+(preset?' data-default="'+esc(preset)+'"':'')
@@ -135,7 +135,7 @@ let loraSig=''
 function drawLoras(){
  const box=$('#loraStack'),rows=d.pro?.extraLoras||[]
  const mode=h3Family()
- const choices=Object.values(cfg.files).filter(f=>f.kind==='lora'&&f.installed&&(!f.mode||f.mode===mode)&&f.id!==d.lora&&(f.id!=='flowfl'||d.mode==='text'))
+ const choices=Object.values(cfg.files).filter(f=>f.kind==='lora'&&f.installed&&f.id!==d.lora)
  const key=JSON.stringify([live.pid,d.lora,mode,canFold(),rows,choices.map(f=>[f.id,f.title,f.code])])
  if(key===loraSig)return
  loraSig=key
@@ -146,13 +146,13 @@ function drawLoras(){
   return '<div class="stackRow" data-idx="'+i+'">'+
    '<label>LoRA '+(i+2)+studioSelect(items,r.id,'data-val="id" aria-label="选择 LoRA"','无')+'</label>'+
    '<label>强度<input type="range" min="-2" max="2" step="0.05" data-val="strength" aria-label="强度" value="'+esc(r.strength)+'">'+
-   '<input type="number" min="-2" max="2" step="0.05" data-val="strength" aria-label="强度" value="'+esc(r.strength)+'"></label>'+
+   '<input type="number" step="any" data-val="strength" aria-label="强度" value="'+esc(r.strength)+'"></label>'+
    '<label>加载方式'+studioSelect([['branch','Branch'],['fold','Fold'],['ref','Ref']],r.load,'data-val="load" aria-label="加载方式"')+'</label></div>'
  }).join('')
- for(const fold of box.querySelectorAll('[data-val=load] option[value=fold]'))fold.disabled=!canFold()
+ for(const fold of box.querySelectorAll('[data-val=load] option[value=fold]'))fold.disabled=!canFold()&&!fold.selected
  for(const slider of box.querySelectorAll('input[type=range]'))range(slider)
  const items=available(-1)
- $('#nextLoraRow').hidden=!d.lora||!items.length||rows.length>=64
+ $('#nextLoraRow').hidden=!d.lora||!items.length
  opts('#nextLora',[['','选择 LoRA',true],...items],'')
 }
 function initLoras(){
@@ -193,17 +193,17 @@ function initLoras(){
  $('#nextLora').onchange=e=>update(e.target)
 }
 function storyboard(x){
- return (x.shots||[]).map((r,i)=>'<div class="opShot" data-idx="'+i+'"><div class="opPath"><span>'+pad(i+1)+'</span><input type="number" data-val="frames" value="'+toSeconds(r.frames)+'" min="'+toSeconds(5)+'" max="'+toSeconds(100000)+'" step="any" aria-label="时长" required>秒<input type="number" data-val="seed" value="'+esc(r.seed??-1)+'" aria-label="种子">种子<button data-del="'+i+'" title="删除镜头">'+icon('x')+'</button></div><textarea rows="3" data-val="prompt" placeholder="这一镜的提示词">'+esc(r.prompt)+'</textarea></div>').join('')+'<button id="opAdd">'+icon('plus')+'添加镜头</button>'
+ return (x.shots||[]).map((r,i)=>'<div class="opShot" data-idx="'+i+'"><div class="opPath"><span>'+pad(i+1)+'</span><input type="number" data-val="frames" value="'+toSeconds(r.frames)+'" min="'+toSeconds(5)+'" max="'+toSeconds(2147483629)+'" step="any" aria-label="时长" required>秒<input type="number" data-val="seed" value="'+esc(r.seed??-1)+'" aria-label="种子">种子<button data-del="'+i+'" title="删除镜头">'+icon('x')+'</button></div><textarea rows="3" data-val="prompt" placeholder="这一镜的提示词">'+esc(r.prompt)+'</textarea></div>').join('')+'<button id="opAdd">'+icon('plus')+'添加镜头</button>'
 }
 function referenceRows(x){
  return d.refs.map((r,i)=>{
-  const o=x.refs?.find(v=>v.file===r.file)||{}
-  return '<div class="opRef" data-file="'+esc(r.file)+'"><span class="cut">'+esc(item(r.file)?.name||r.file)+'</span><input data-ref="size" placeholder="尺寸 / match" value="'+esc(o.size)+'"><input data-ref="window" placeholder="窗口 0-2" value="'+esc(o.window)+'"><label><input type="checkbox" data-ref="prompt" '+(o.prompt?'checked':'')+'>仅提示</label></div>'
+  const o=x.refs?.find(v=>v.file===r.file&&v.slotId===r.slotId)||{}
+  return '<div class="opRef" data-row="'+i+'" data-file="'+esc(r.file)+'"><span class="cut">'+esc(item(r.file)?.name||r.file)+'</span><input data-ref="size" placeholder="尺寸 / match" value="'+esc(o.size)+'"><input data-ref="window" placeholder="窗口 0-2" value="'+esc(o.window)+'"><label><input type="checkbox" data-ref="prompt" '+(o.prompt?'checked':'')+'>仅提示</label></div>'
  }).join('')||'<p>先在全能参考中添加素材。</p>'
 }
 // Use the same field definitions and draft for the inspector and the expanded editor.
 const inspectorPages={
- shotPanel:{sections:['长视频','采样与引导','音轨与续写'],links:['故事板'],keys:['shots']},
+ shotPanel:{sections:['长视频','采样与引导','音轨与续写'],links:['故事板'],keys:['shots','extendSources']},
  referencePanel:{sections:['参考与关键帧'],links:['逐项参考'],keys:['refs']},
  toolsPanel:{sections:['创作工具','重绘与修复','结构与放大'],links:[],keys:[]}
 }
@@ -231,11 +231,14 @@ function refreshShotPanel(){
  if(signature===panel.signature&&cfg.studio===panel.spec)return
  if(panel.contains(document.activeElement)&&document.activeElement.matches('input,textarea,select'))return
  const scroll=panel.scrollTop,x=d.pro||{}
- const tao=/taomate|^upsampler[.]safetensors$/i.test(x.latent||'')
+ const tao=cfg.studio.taoModels?.includes(x.latent)??/taomate|^upsampler[.]safetensors$/i.test(x.latent||'')
  const visible=([k])=>{
   if(['first','last','pins','ref-mask','refmod'].includes(k))return d.mode==='ref'
   if(k==='taoSteps'||k==='taoDenoise')return tao
-  if(k==='split')return !tao
+  if(k==='split'||k==='splitSigma')return !tao
+  if(k.startsWith('quant'))return x.tool==='quantize'
+  if(k==='rawRequest')return x.tool==='request'
+  if(['concept','description','dtype','refRetention'].includes(k))return x.tool==='refmod'
   if(k==='checkpoint')return ['image','ideogram','remake'].includes(x.tool)
   if(k==='picture')return ['relay','seed'].includes(x.tool)
   if(k==='imageScale')return x.tool==='seed'
@@ -244,8 +247,23 @@ function refreshShotPanel(){
  panel.innerHTML=[...sections,...links].map(name=>{
   const rows=(cfg.studio.groups[name]||[]).filter(visible)
   let html=rows.map(([key,title,type,hint])=>studioRow([key,title,type,key==='longFrames'?'沿用生成时长':key==='target'&&tao?'自动两倍':hint],x,'shot-')).join('')
+  if(name==='音轨与续写'&&d.mode==='extend'){
+   const t=(zh,en)=>englishUI?en:zh
+   html+=(x.extendSources||[]).map((r,i)=>'<div class="opShot" data-extension="'+i+'">'+
+    studioSelect(mediaChoices('video'),r.file,'data-extend="file"',t('选择续写视频','Choose video'))+
+    '<label>'+t('起点','Start')+'<input type="number" step="1" data-extend="at" value="'+esc(r.at??0)+'"></label>'+
+    '<label>'+t('帧数','Frames')+'<input type="number" min="1" step="1" data-extend="frames" placeholder="'+t('自动','Auto')+'" value="'+esc(r.frames??'')+'"></label>'+
+    '<label><input type="checkbox" data-extend="soft" '+(r.soft?'checked':'')+'>'+t('软约束','Soft')+'</label>'+
+    '<label><input type="checkbox" data-extend="silent" '+(r.silent?'checked':'')+'>'+t('静音','Mute')+'</label>'+
+    '<button data-remove-extension="'+i+'">'+t('移除','Remove')+'</button></div>').join('')+
+    '<button id="addExtension">'+t('添加续写视频','Add continuation')+'</button>'
+  }
+  if(name==='长视频'&&x['window-frames']&&cfg.studio.windowDisablesCaches&&['step-cache','ref-cache'].some(k=>live.engine[k]&&live.engine[k]!=='off')){
+   html+='<small role="status">'+(englishUI?'Windowing disables step and reference caching for this job.':'启用分窗后，本次生成会关闭采样缓存和参考缓存。')+'</small>'
+  }
   if(name==='故事板')html=storyboard(x)
   if(name==='逐项参考')html=referenceRows(x)
+  if(name==='创作工具'&&x.renderOptions)html+='<div class="opPath"><small>'+esc(Object.entries(x.renderOptions).map(([k,v])=>k+'='+v).join(', '))+'</small><button id="clearImported">'+(englishUI?'Use workspace settings':'沿用工作台设置')+'</button></div>'
   if(name==='创作工具')html+='<div class="opPath"><button id="readMeta">读取来源参数</button><button id="readJson">导入参数 JSON</button><input type="file" id="metaFile" accept=".json" hidden></div>'
   return '<section data-section="'+esc(name)+'"><div class="toolTitle">'+esc(pageTitles[name]||name)+'</div><div class="shotFields">'+html+'</div></section>'
  }).join('')
@@ -280,12 +298,21 @@ function initToolPanel(panel){
  panel.onclick=safe(async e=>{
   const button=e.target.closest('button')
   if(!button)return
+  if(button.id==='clearImported'){const pro={...d.pro};delete pro.renderOptions;save(pro,true);return}
   if(button.id==='readJson')return $('#metaFile').click()
   if(button.id==='readMeta')return importSource()
   const pro=structuredClone(d.pro||{})
+  if(button.id==='addExtension'){
+   ;(pro.extendSources??=[]).push({file:'',at:0})
+   return save(pro,true)
+  }
+  if(button.hasAttribute('data-remove-extension')){
+   pro.extendSources.splice(+button.dataset.removeExtension,1)
+   if(!pro.extendSources.length)delete pro.extendSources
+   return save(pro,true)
+  }
   if(button.id==='opAdd'){
    const shots=pro.shots??=[]
-   if(shots.length>=64)return
    shots.push({prompt:'',frames:d.frames,seed:-1})
    save(pro,true)
    panel.querySelector('.opShot:last-of-type textarea')?.focus()
@@ -305,6 +332,12 @@ function initToolPanel(panel){
  }
  panel.onchange=e=>{
   const field=e.target,k=field.dataset.pro
+  if(field.dataset.extend){
+   if(!field.reportValidity())return
+   const pro=structuredClone(d.pro),r=pro.extendSources[+field.closest('[data-extension]').dataset.extension]
+   r[field.dataset.extend]=field.type==='checkbox'?field.checked:field.type==='number'?(field.value?field.valueAsNumber:field.dataset.extend==='at'?0:null):field.value
+   return save(pro)
+  }
   if(field.id==='metaFile'){
    const file=field.files[0]
    field.value=''
@@ -324,9 +357,9 @@ function initToolPanel(panel){
    return save(pro)
   }
   if(field.dataset.ref){
-   const pro=structuredClone(d.pro||{}),file=field.closest('[data-file]').dataset.file
-   const refs=(pro.refs||[]).filter(r=>d.refs.some(v=>v.file===r.file))
-   const row=refs.find(r=>r.file===file)||{file}
+   const pro=structuredClone(d.pro||{}),{file,slotId}=d.refs[+field.closest('[data-row]').dataset.row]
+   const refs=(pro.refs||[]).filter(r=>d.refs.some(v=>v.file===r.file&&v.slotId===r.slotId))
+   const row=refs.find(r=>r.file===file&&r.slotId===slotId)||{file,...(slotId?{slotId}:{})}
    if(!refs.includes(row))refs.push(row)
    row[field.dataset.ref]=field.type==='checkbox'?field.checked:field.value.trim()
    pro.refs=refs.filter(r=>r.prompt||r.window||r.size)
@@ -350,6 +383,7 @@ function initToolPanel(panel){
   else x[k]=k==='longFrames'?String(toFrames(value)):value
   if(k==='longFrames'&&x[k])field.value=toSeconds(x[k])
   if(k==='tool'){
+   for(const id of ['concept','description','dtype','refRetention','quantBase','quantFormat','quantAct','quantHess','quantHadamard','quantAV','quantKeep','quantMerge','rawRequest'])delete x[id]
    delete x.checkpoint
    if(!['relay','seed'].includes(x.tool))delete x.picture
    if(x.tool!=='seed')delete x.imageScale
@@ -363,24 +397,180 @@ function initToolPanel(panel){
 
 async function importSource(file){
  await flush()
- const pid=live.pid,rev=live.project.rev,x=structuredClone(d.pro||{})
+ const pid=live.pid,rev=live.project.rev,x={from:d.pro?.from}
  if(!file&&!x.from)throw Error('请先选择来源文件')
- if(file?.size>2000000)throw Error('参数文件过大')
+ if(file?.size>4*1024*1024)throw Error('参数文件过大')
  const meta=file?JSON.parse(await file.text()):await api('/api/studio',{pid,rev,act:'inspect',file:x.from})
  if(!meta?.tela_version||typeof meta.prompt!=='string')throw Error('未找到 Tela 参数')
  if(pid!==live.pid||rev!==live.project.rev)throw Error('草稿已变化')
- const patch={prompt:meta.prompt.slice(0,32000)}
- const size=snapSize(meta.size)
+ if(!file&&meta.workspace){
+  const patch=meta.workspace
+  if(!askUI(englishUI?'Restore this job’s models, media and settings?':'还原这次生成的模型、素材和参数？'))return
+  return apply(await api('/api/edit',{pid,rev,changes:patch}),true)
+ }
+ const patch={prompt:meta.prompt,refs:[],source:'',first:'',last:'',mode:'text',lora:'',spectral:false,schedule:false}
+ const unresolved=new Set(),skipped=new Set(),adapters=[],extensions=[]
+ const engine=(k,v)=>{(x.renderOptions??={})[k]=String(v)}
+ for(const k of ['crf','pix_fmt','video_codec','video_preset'])if(meta[k]!=null)engine(k.replace('_','-'),meta[k])
+ const norm=v=>String(v).replaceAll('\\','/').toLowerCase()
+ function match(value,rows){
+  const name=norm(value),leaf=name.split('/').pop()
+  const hits=rows.filter(r=>r.names.some(v=>v&&norm(v).split('/').pop()===leaf))
+  const exact=hits.filter(r=>r.names.some(v=>v&&norm(v).includes('/')&&(name===norm(v)||name.endsWith('/'+norm(v)))))
+  if(exact.length===1)return exact[0]
+  if(hits.length===1)return hits[0]
+  unresolved.add(leaf)
+ }
+ function media(v){
+  return match(v,[...mediaIndex.values()].map(m=>({...m,names:[m.file,m.name,m.diskPath]})))
+ }
+ const files=Object.values(cfg.files).filter(f=>f.installed).map(f=>({...f,names:[f.relative,f.name]}))
+ const model=(v,kind)=>match(v,files.filter(f=>kind==='dit'?['extra','dit'].includes(f.kind):f.kind===kind))
+ const weight=(v,kind)=>match(v,Object.keys(cfg.studio.weights[kind]||{}).map(id=>({id,names:[id]})))?.id
+ const size=snapSize(meta.size||(meta.width&&meta.height?meta.width+'x'+meta.height:''))
+ if(typeof meta.prompt_neg==='string')x.negative=meta.prompt_neg
+ const lines=[...(Array.isArray(meta.options)?meta.options:[])]
+ for(const key of ['steps','sampler','shift','spectral','knots'])if(meta[key]!=null)lines.push(key+'='+meta[key])
+ if(meta.model&&!lines.some(v=>String(v).startsWith('checkpoint='))&&/\.safetensors$/i.test(meta.model))lines.push('checkpoint='+meta.model)
+ for(const v of Array.isArray(meta.refs)?meta.refs:[])lines.push('ref='+v)
+ if(meta.frames===1)x.tool='still'
+ if(Array.isArray(meta.shots))x.shots=meta.shots
+ if(typeof meta.size==='string'&&/^\d+(?:\.\d+)?mp$/i.test(meta.size))x.area=meta.size.slice(0,-2)
+ // Resolve the checkpoint before handling text encoders and LoRAs, regardless of option order.
+ const checkpoint=lines.find(line=>typeof line==='string'&&line.startsWith('checkpoint='))?.slice(11)
+ if(checkpoint){
+  const f=model(checkpoint,'dit')
+  if(f){
+   const family=f.family||checkpointFamily(f.name)
+   if(['image','ideogram','remake'].includes(family)){
+    x.tool=family
+    x.checkpoint=weight(checkpoint,'extra')||''
+   }else patch.dit=f.id
+  }
+ }
+ if(meta.seconds&&!meta.frames)meta.frames=toFrames(meta.seconds)
  if(size){
   patch.size=size
   if(size!==meta.size)say('已按 '+cfg.sizeStep+' 像素对齐到 '+size)
  }
- for(const [k,lo,hi] of [['frames',2,651],['cfg',0,20],['seed',-1,4294967295]])if(typeof meta[k]==='number'&&meta[k]>=lo&&meta[k]<=hi&&(k==='cfg'||Number.isInteger(meta[k])))patch[k]=meta[k]
- for(const line of Array.isArray(meta.options)?meta.options:[]){
+ for(const [k,lo,hi] of [['frames',2,2147483629],['cfg',0,3.4028234e38],['seed',-1,4294967295]])if(typeof meta[k]==='number'&&meta[k]>=lo&&meta[k]<=hi&&(k==='cfg'||Number.isInteger(meta[k])))patch[k]=meta[k]
+ for(const line of lines){
   if(typeof line!=='string')continue
-  const [k,v]=line.split('=')
+  const i=line.indexOf('=')
+  if(i<=0)continue
+  const k=line.slice(0,i),v=line.slice(i+1)
+  if(['knots','guidance','slg','pins','denoise','ref-vlm-drop','window-frames','window-overlap','window-rope','keyframe-until','diff-diffusion','facefix','snapback'].includes(k)){x[k]=v;continue}
+  if(['crf','pix-fmt','video-codec','video-preset'].includes(k)){engine(k,v);continue}
+  if(k==='megapixels'){x.area=v;continue}
+  if(k==='window-blend'){
+   const [blend,first,second]=v.split(':')
+   x[k]=blend
+   if(blend==='warmup'&&first)x.warmSteps=first
+   if(blend==='pin'&&first||second)x.carry=second||first
+   continue
+  }
+  if(k==='ref-tokens'){
+   const [token,drop,sigma]=v.split(':')
+   x[k]=token
+   if(drop)x.refDrop=drop
+   if(sigma)x.refSigma=sigma
+   continue
+  }
+  if(k==='video-vae-decode'){
+   const f=model(v,'video')
+   if(f)engine('decoder',f.id)
+   continue
+  }
+  if(k==='quant'){
+   const [part,value]=v.split('=')
+   if(part==='dit'&&x.tool==='ideogram')x.pictureQuant=value
+   else if(value&&['dit','text','vae-video-enc','vae-video-dec','attn','attn-dense','attn-sparse'].includes(part))engine(['dit','text'].includes(part)?part+'-quant':part,value)
+   else skipped.add(line)
+   continue
+  }
+  if(['controlnet','dial','refmod','latent-upscaler','plato-key','dwd-adapter','image-vae','preset','from'].includes(k)){
+   if(k==='image-vae'&&v==='off'){x[k]=v;continue}
+   const kind={controlnet:'control',dial:'dial',refmod:'refmod','latent-upscaler':'latent','plato-key':'plato','dwd-adapter':'adapter','image-vae':'pictureVae',preset:'preset',from:'latentFiles'}[k]
+   const parts=v.match(/^(.+?\.(?:safetensors|txt))(?::(.*))?$/i)
+   if(!parts){skipped.add(k);continue}
+   const id=weight(parts[1],kind),mods=parts[2]?.split(':')||[]
+   if(!id)continue
+   if(k==='controlnet'){
+    x.controlnet=id
+    for(const [j,key] of ['power','start','end'].entries())if(mods[j])x[key]=mods[j]
+   }else if(k==='dial'||k==='refmod'){
+    if(x[k]){
+     const more=k==='dial'?'dials':'modules'
+     x[more]=[x[more],[id,...mods].join(':')].filter(Boolean).join('\n')
+    }else{
+     x[k]=id
+     if(mods[0])x[k==='dial'?'dialPower':'retention']=mods[0]
+     if(mods[1])x[k==='dial'?'dialHold':'copies']=k==='dial'?'on':mods[1]
+    }
+   }else if(k==='latent-upscaler'){
+    x.latent=id
+    for(const token of mods){
+     const [key,value]=token.split('=')
+     if(['steps','denoise','size','split'].includes(key))x[{steps:'taoSteps',denoise:'taoDenoise',size:'target',split:'splitSigma'}[key]]=value
+     else if(token.startsWith('x'))x.latentScale=token.slice(1)
+     else if(token.includes('+'))x.split=token
+     else skipped.add(k)
+    }
+   }else x[k==='from'?'nativeFrom':k]=id
+   continue
+  }
+  if(k==='canvas'&&/\.safetensors$/i.test(v)){x.latentCanvas=weight(v,'latentFiles');continue}
+  if(!['audio','control','checkpoint','lora','spectral','prompt-neg','spark','shift','text-encoder','vae','video-vae','audio-vae','ref','first-frame','last-frame','canvas','mask','dub','extend','ref-mask','sampler','steps'].includes(k))skipped.add(k)
+  if(k==='prompt-neg')x.negative=v
+  if(k==='spark')patch.spark=v==='on'
+  if(k==='audio'){
+   const [,name,start,end]=v.match(/^(.+?)(?::([\d.]+)s-([\d.]+)s)?$/)
+   patch.forceAudio=name==='forced';patch.sound=name==='generate'
+   if(!['generate','none','forced'].includes(name))x.audioFile=media(name)?.file
+   if(start&&end){x.audioStart=start;x.audioEnd=end}
+  }
+  if(k==='shift'&&!['6/3','12/3','3/3'].includes(v))x.shift=v
+  if(x.tool==='ideogram'&&['text-encoder','vae'].includes(k)){
+   const group=k==='vae'?'pictureVae':'pictureText'
+   x[group]=weight(v,group)||''
+   continue
+  }
+  if(k==='vae')skipped.add(k)
+  if(['text-encoder','video-vae','audio-vae'].includes(k)){
+   const kind={'text-encoder':'text','video-vae':'video','audio-vae':'audio'}[k]
+   const f=model(v,kind)
+   if(f)patch[kind]=f.id
+  }
+  if(['control','ref','first-frame','last-frame','canvas','mask','dub','extend','ref-mask'].includes(k)){
+   const a=v.match(/^(.+?\.(?:png|jpe?g|webp|mp4|webm|mov|mkv|avi|m4v|flac|wav|mp3|m4a))(?::(.*))?$/i)
+   if(!a){unresolved.add(k);continue}
+   const m=media(a[1]),mods=(a[2]||'').split(':').filter(Boolean)
+   if(!m)continue
+   if(k==='ref'){
+    const entry={file:m.file,type:m.type}
+    if(patch.refs.some(r=>r.file===m.file))entry.slotId=crypto.randomUUID()
+    patch.refs.push(entry)
+    const row={file:m.file,slotId:entry.slotId}
+    for(const token of mods){
+     if(token==='prompt')row.prompt=true
+     else if(token.startsWith('w'))row.window=token.slice(1)
+     else row.size=token
+    }
+    if(mods.length)(x.refs??=[]).push(row)
+   }else if(k==='extend'){
+    extensions.push({file:m.file,frames:+mods.find(t=>/^\d+$/.test(t))||null,at:+(mods.find(t=>t.startsWith('at='))?.slice(3)||0),soft:mods.includes('soft'),silent:mods.includes('no-audio')})
+   }else if(k==='dub'){patch.mode='dub';patch.source=m.file}
+   else if(k.endsWith('-frame'))patch[k.split('-')[0]]=m.file
+   else{
+    x[k]=m.file
+    for(const token of mods){
+     if(token==='invert')x.invert='on'
+     if(/^(grow|feather)=\d+$/.test(token)){const [key,n]=token.split('=');x[key]=n}
+    }
+   }
+  }
   if(k==='sampler'&&cfg.samplers.includes(v))patch.sampler=v
-  if(k==='steps'&&Number.isInteger(+v)&&+v>0&&+v<=100)patch.steps=+v
+  if(k==='steps'&&Number.isInteger(+v)&&+v>0&&+v<=2147483647)patch.steps=+v
   if(k==='shift'&&['6/3','12/3','3/3'].includes(v))patch.shift=v
   if(k==='spectral'&&cfg.studio.spectralSupported&&typeof v==='string'){
    const spec=v.trim(),low=spec.toLowerCase()
@@ -388,12 +578,40 @@ async function importSource(file){
    else if(low==='on'){patch.spectral=true;delete x.spectral}
    else if(low.startsWith('on:')||low.startsWith('fixed:')||low==='speed'||low.startsWith('speed:')){patch.spectral=true;x.spectral=spec}
   }
-  if(k==='checkpoint'||k==='lora'){
-   const f=Object.values(cfg.files).find(f=>f.installed&&f.kind===(k==='checkpoint'?'dit':'lora')&&v?.includes(f.name))
-   if(f){patch[f.kind]=f.id;if(f.kind==='dit'&&f.mode)patch.mode=f.mode==='ref'?'ref':'text'}
+
+  if(k==='lora'){
+   if(v==='none'||v==='off'){adapters.length=0;continue}
+   const a=v.match(/^(.+\.safetensors)(?::([-+0-9.eE]+))?(?::(branch|fold|ref))?$/i)
+   if(!a){unresolved.add(k);continue}
+   adapters.push({path:a[1],strength:a[2]||'1',load:a[3]||'branch'})
   }
  }
- if(!askUI('载入提示词和兼容的生成参数？保留当前素材，原始引用需自行核对。'))return
+ if(patch.mode!=='dub'&&(patch.refs.length||x.control||x.refmod||x.canvas||x.latentCanvas||x.shots)){
+  patch.mode='ref'
+  for(const key of ['first','last'])if(patch[key]){x[key]=patch[key];patch[key]=''}
+ }else if(patch.first||patch.last)patch.mode='frames'
+ if(extensions.length){
+  const [first,...rest]=extensions
+  Object.assign(patch,{mode:'extend',source:first.file,anchor:first.frames||d.anchor,keepAudio:!first.silent})
+  x.at=String(first.at);x.soft=first.soft?'on':'off'
+  if(rest.length)x.extendSources=rest
+ }
+ for(const a of adapters){
+  if(['image','ideogram'].includes(x.tool)){
+   const id=weight(a.path,'pictureLora')
+   if(!id)continue
+   if(!x.pictureLora)Object.assign(x,{pictureLora:id,pictureStrength:a.strength,pictureLoad:a.load})
+   else (x.pictureLoras??=[]).push({id,strength:a.strength,load:a.load})
+  }else{
+   const f=model(a.path,'lora')
+   if(!f)continue
+   if(!patch.lora)Object.assign(patch,{lora:f.id,strength:+a.strength,loraMode:a.load})
+   else (x.extraLoras??=[]).push({id:f.id,strength:+a.strength,load:a.load})
+  }
+ }
+ if(unresolved.size)throw Error((englishUI?'Missing or ambiguous files: ':'文件缺失或重名，请核对后再导入\n')+[...unresolved].join(', '))
+ const warning=skipped.size?(englishUI?'Unmapped options: ':'未映射的选项：')+[...skipped].join(', ')+'\n':''
+ if(!askUI(warning+(englishUI?'Replace the prompt, references and compatible settings?':'载入提示词、参考素材和可识别的生成参数？')))return
  delete x.from;patch.pro=x
  const state=await api('/api/edit',{pid,rev,changes:patch})
  await apply(state,true)
@@ -412,7 +630,7 @@ async function startFolder(){
    const ext=child.name.split('.').pop().toLowerCase()
    if(!types.includes('.'+ext))continue
    const file=await child.getFile(),id='twSync:'+pid+':'+path+'/'+file.name,stamp=file.size+':'+file.lastModified
-   if(!file.size||file.size>512*1024*1024||localStorage[id]===stamp||watchDir!==state||live.pid!==pid)continue
+   if(!file.size||localStorage[id]===stamp||watchDir!==state||live.pid!==pid)continue
    await api('/upload/'+ext,{folder:path},file);localStorage[id]=stamp
   }
  }
@@ -425,17 +643,23 @@ async function startFolder(){
 }
 const presetKeys='mode dit lora text video audio size frames steps strength cfg shift sampler seed vram sound schedule spark spectral loraMode forceAudio anchor keepAudio'.split(' ')
 const getPresets=()=>JSON.parse(localStorage.twRecipes||'[]')
-const savedProKeys='tool checkpoint pictureVae pictureText pictureQuant pictureLora pictureStrength pictureLoras snapback extraLoras spectral shift knots guidance slg'.split(' ')
+// Recipes include the active generation inputs, never the monitor, other prompt tabs or project settings.
+const recipeInputs=['prompt','source','first','last','refs']
 function paramsOf(draft,restore=false){
- const values=Object.fromEntries(presetKeys.filter(k=>Object.hasOwn(draft,k)).map(k=>[k,draft[k]]))
- const pro=restore?{...d.pro}:{}
- for(const k of savedProKeys){
-  if(Object.hasOwn(draft.pro||{},k))pro[k]=structuredClone(draft.pro[k])
-  else if(draft.pro)delete pro[k]
- }
- if(restore&&isImagePage()){
-  delete values.mode
-  if(draft.pro?.tool!==d.pro.tool&&imageMode()==='mask')throw Error(uiText('请先退出局部重绘'))
+ const values=structuredClone(Object.fromEntries([...presetKeys,...recipeInputs].filter(k=>Object.hasOwn(draft,k)).map(k=>[k,draft[k]])))
+ const pro=structuredClone(draft.pro||{})
+ delete pro.from
+ if(restore){
+  if(!Object.hasOwn(draft,'refs')){
+   // Older parameter-only recipes did not save media or the prompt.
+   if(isImagePage())delete values.mode
+   return {...values,pro:{...d.pro,...pro}}
+  }
+  const mediaTypes=['image','video','visual','sound']
+  const fields=Object.values(cfg.studio.groups).flat().filter(([, ,type])=>mediaTypes.includes(type))
+  const required=[values.source,values.first,values.last,...values.refs.map(r=>r.file),
+   ...fields.map(([k])=>pro[k]),...(pro.extendSources||[]).map(r=>r.file)]
+  if(required.some(f=>f&&!item(f)))throw Error(englishUI?'Recipe media missing in this project. Draft unchanged.':'当前项目缺少方案素材，已保留当前草稿')
  }
  return {...values,pro}
 }
@@ -507,7 +731,7 @@ async function openPanel(page){
    const picture=isImagePage()&&d.pro.tool!=='still'
    const ids=picture?pictureLoraRows().map(r=>r.id):[d.lora,...(d.pro?.extraLoras||[]).map(r=>r.id)]
    const axes=ids.flatMap((id,i)=>id?[['lora:'+i,uiText('LoRA 强度')+' '+(i+1)+' ('+id+')']]:[])
-   pane.innerHTML=row('生成次数','<input id="opCount" type="number" value="'+Math.max(2,+$('#batchCount').value||2)+'" min="1" max="32">')+
+   pane.innerHTML=row('生成次数','<input id="opCount" type="number" value="'+Math.max(2,+$('#batchCount').value||2)+'" min="1">')+
    row('种子',studioSelect(seedModes,seedMode(),'id="opSeeds"'))+
    row('比较参数',studioSelect([['','无'],['steps','步数'],['cfg','CFG'],...axes,['sampler','采样器']],'','id="opAxis"'))+
    row('各次取值','<input id="opValues" placeholder="每次一个，用逗号分隔">')+
@@ -516,7 +740,7 @@ async function openPanel(page){
    $('#opAxis').onchange()
    opBind('opQueue',async()=>{
     const n=+$('#opCount').value,k=$('#opAxis').value,seed=$('#opSeeds').value,vals=$('#opValues').value.split(/[,，]/).map(v=>v.trim())
-    if(!Number.isInteger(n)||n<1||n>32||k&&(vals.length!==n||vals.some(v=>!v)))throw Error('请检查次数和对应取值')
+    if(!Number.isSafeInteger(n)||n<1||k&&(vals.length!==n||vals.some(v=>!v)))throw Error('请检查次数和对应取值')
     const variants=batchVariants(n,seed,k,vals)
     await commit('batch',{variants,seedStep:seed===seedMode()?seedStep(seed):0})
     openTab('queue')
@@ -534,7 +758,12 @@ async function openPanel(page){
     presets.push({name:title,page,values:paramsOf(d)});localStorage.twRecipes=JSON.stringify(presets);draw(name)
    })
    presets.forEach((r,i)=>{
-    opBind('applyRecipe'+i,async()=>{if(live.pid!==pid)throw Error('项目已切换');set(paramsOf(r.values,true),true);await flush();closeDlg()})
+    opBind('applyRecipe'+i,async()=>{if(live.pid!==pid)throw Error('项目已切换');const patch=paramsOf(r.values,true)
+     if('prompt' in patch&&recipeInputs.some(k=>JSON.stringify(patch[k])!==JSON.stringify(d[k]))&&!askUI(englishUI?'Restore this recipe’s prompt, references and settings?':'载入方案中的提示词、参考素材和生成参数？'))return
+     await flush()
+     if(live.pid!==pid)throw Error('项目已切换')
+     const next=await api('/api/edit',{pid,rev:live.project.rev,changes:patch})
+     await apply(next,true);closeDlg()})
     opBind('delRecipe'+i,()=>{presets.splice(i,1);localStorage.twRecipes=JSON.stringify(presets);draw(name)})
    })
   }

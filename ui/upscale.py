@@ -1,5 +1,5 @@
-"""Shared draft settings and validated CLI switches for the installed INT8 upscalers."""
-import math, re, os
+"""Shared draft settings and validated CLI switches for the installed upscalers."""
+import math, re, os, catalog
 from pathlib import Path
 
 SEED='seedvr2'
@@ -8,21 +8,28 @@ SEED_WEIGHTS={
     'seedvr2-7b':'seedvr2_7b_sharp_int8_convrot.safetensors',
 }
 def family(mode):
-    return SEED if mode in SEED_WEIGHTS else mode
+    return SEED if mode in SEED_WEIGHTS else RELAY if mode==RELAY4 else mode
 
 RELAY='relayvsr'
+RELAY4='relayvsr-x4'
 WEIGHTS={
+    'sr-relay4':'diffusion_models/RelayVSR/relayvsr_x4_lightx2v_int8_convrot.safetensors',
+    'sr-relay4-vae':'vae/RelayVSR/relayvsr_flash_vae_x4_fp32.safetensors',
     'sr-relay':'diffusion_models/RelayVSR/relayvsr_x2_lightx2v_int8_convrot.safetensors',
     'sr-relay-vae':'vae/RelayVSR/relayvsr_flash_vae_x2_fp32.safetensors',
     'sr-seed3':'diffusion_models/SeedVR2/'+SEED_WEIGHTS['seedvr2-3b'],
     'sr-seed7':'diffusion_models/SeedVR2/'+SEED_WEIGHTS['seedvr2-7b'],
-    'sr-seed-vae':'vae/SeedVR2/ema_vae_fp16.safetensors',
+    'sr-seed-vae':'vae/ema_vae_fp16.safetensors',
 }
-PAIRS={RELAY:('sr-relay','sr-relay-vae'),'seedvr2-3b':('sr-seed3','sr-seed-vae'),
+PAIRS={RELAY4:('sr-relay4','sr-relay4-vae'),RELAY:('sr-relay','sr-relay-vae'),'seedvr2-3b':('sr-seed3','sr-seed-vae'),
        'seedvr2-7b':('sr-seed7','sr-seed-vae')}
 
 def checked_path(root,value):
     path=Path(value)
+    if path.is_absolute():
+        for base in catalog.model_roots(root):
+            if path.is_relative_to(base):
+                return checked_path(base,path.relative_to(base).as_posix())
     if (path.drive or path.root or '..' in path.parts or re.search(r'[:\x00-\x1f]',value)
             or path.suffix.lower()!='.safetensors'):
         raise ValueError('请选择模型根目录内的 safetensors 文件')
@@ -36,32 +43,53 @@ def usable(f):
     except OSError:return False
 
 def discover(root):
-    """Rank known INT8 pairs without opening model weights."""
+    found={}
+    for base in catalog.model_roots(root):
+        for key,name in _discover(base).items():
+            found.setdefault(key,name if base==root else (base/name).as_posix())
+    return found
+
+def model_arg(root,file):
+    return (file.relative_to(root) if file.is_relative_to(root) else file).as_posix()
+
+def _discover(root):
     best={}
     names={Path(v).name:k for k,v in WEIGHTS.items()}
-    for folder,dirs,files in os.walk(root):
-        dirs[:]=[d for d in dirs if not d.startswith('.') and d.lower() not in ('loras','text_encoders','embeddings','cache')
+    # Only search the model categories Tela uses. Do not scan other plugins' caches.
+    for category in ('diffusion_models','upscale_models','vae'):
+        for key,rank in _candidates(root,category,names):
+            if key not in best or rank<best[key]:best[key]=rank
+    return {k:v[-1] for k,v in best.items()}
+
+def _candidates(root,category,names):
+    for folder,dirs,files in os.walk(root/category):
+        dirs[:]=[d for d in dirs if not d.startswith('.') and not (Path(folder)/d).is_symlink()
                  and not getattr(os.path,'isjunction',lambda p:False)(Path(folder)/d)]
         for name in files:
             n=name.lower()
             if not n.endswith('.safetensors'):continue
-            key=names.get(n)
+            path=Path(folder)/name
+            if path.is_symlink():continue
+            detected,_,_=catalog.identify(path)
+            if detected and not detected.startswith('sr-'):continue
+            key=detected or names.get(n)
             stem=re.sub('[^a-z0-9]','',n[:-12])
             if not key:
-                if re.fullmatch(r'seedvr2[37]b(sharp)?int8(convrot)?',stem):key='sr-seed'+stem[7]
+                if re.fullmatch(r'seedvr2[37]b(sharp)?(?:int8|bf16)(convrot)?',stem):key='sr-seed'+stem[7]
                 elif re.fullmatch(r'(seedvr2)?emavaefp16',stem):key='sr-seed-vae'
-                elif re.fullmatch(r'relayvsrx2(lightx2v)?int8(convrot)?',stem):key='sr-relay'
+                elif re.fullmatch(r'relayvsrx[24](lightx2v)?(int8|bf16|fp16)?(convrot)?',stem):key='sr-relay4' if 'x4' in stem else 'sr-relay'
+                elif stem=='relayvsrflashvaex4fp32':key='sr-relay4-vae'
                 elif stem=='relayvsrflashvaex2fp32':key='sr-relay-vae'
                 else:continue
+            if key.endswith('-vae') != (category=='vae'):continue
             rel=(Path(folder)/name).relative_to(root)
             try:f=checked_path(root,rel.as_posix())
             except (ValueError,OSError,RuntimeError):continue
             if not usable(f):continue
             preferred=Path(WEIGHTS[key])
-            rank=(rel.parts[0].lower()!=preferred.parts[0],n!=preferred.name,
+            rank=('bf16' in stem,rel.parts[0].lower()!=preferred.parts[0],n!=preferred.name,
                   rel.as_posix().lower()!=preferred.as_posix().lower(),len(rel.parts),rel.as_posix().lower(),rel.as_posix())
-            if key not in best or rank<best[key]:best[key]=rank
-    return {k:v[-1] for k,v in best.items()}
+            yield key,rank
 
 def pair(root,mode,options,found=None):
     if found is None:found=discover(root)
@@ -71,6 +99,7 @@ def field(key,title,default,group,model='',**opts):
     return dict(key=key,field='upscale'+key[0].upper()+key[1:],title=title,default=default,group=group,model=model,**opts)
 
 FIELDS=[
+    field('quant','超分精度','int8','模型',SEED,values={'int8':'INT8','bf16':'BF16'}),
     field('scale','倍率',2,'模型',SEED,min=1,max=8,step=.1,slider=True,unit='×'),
     field('detail','细节强度',1,'模型',RELAY,min=0,max=1,step=.01,slider=True),
     field('interval','关键帧间隔',15,'模型',RELAY,min=1,step=1,unit='帧'),
@@ -125,7 +154,7 @@ def params(mode,values,draft=False):
     if mode in SEED_WEIGHTS:
         if p['tile'] and p['tileOverlap']>=p['tile']:raise ValueError('分块重叠需小于 VAE 分块尺寸')
         if p['batch'] and p['overlap']>=(p['batch']-1)//4+1:raise ValueError('时间重叠过大，请降低重叠或增加每批帧数')
-    else:p['scale']=2
+    else:p['scale']=4 if mode==RELAY4 else 2
     return p
 
 def switches(mode,values):
@@ -133,7 +162,7 @@ def switches(mode,values):
     image=values.get('pro',{}).get('tool') in ('seed','relay')
     if image:p.update(batch=1,overlap=0,interval=1)
     if mode in SEED_WEIGHTS:
-        mods=(':quant=int8:color-fix={color}:batch={batch}:overlap={overlap}'
+        mods=(':quant={quant}:color-fix={color}:batch={batch}:overlap={overlap}'
               ':tile={tile}:tile-overlap={tileOverlap}:noise={noise:g}').format(**p)
     else:mods=':detail={detail:g}:interval={interval}'.format(**p)
     args=['--vram-budget',p['budget'],'--crf',str(p['crf']),'--pix-fmt',p['pixFmt'],'--cuda-graph',p['graph']]

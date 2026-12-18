@@ -21,7 +21,7 @@ def check():
                      'diffusion_models/h3_image.safetensors'):
             f=base/'models'/name
             f.parent.mkdir(exist_ok=True,parents=True)
-            f.touch()
+            f.write_bytes(b'weight')
         s.MODELS=catalog.MODELS=base/'models'
         for k in ('sing','pikaref','fl','flowfl','ref4','flowref','v8','a32','awq'):
             f=s.MODELS/catalog.ROOTS[catalog.lib[k]['kind']]/catalog.lib[k]['name']
@@ -151,6 +151,23 @@ def check():
             p.click('#pictureStrip button')
             p.wait_for_selector('.imagePage #media img')
             assert p.locator('#previewParams').is_hidden()
+            assert not p.is_visible('#fullscreen') and not p.is_visible('#fit')
+            img=p.locator('#media img')
+            img.click()
+            p.wait_for_selector('#mediaViewer[open]',timeout=2000)
+            p.mouse.click(2,2)
+            p.wait_for_selector('#mediaViewer',state='hidden')
+            img.hover()
+            p.mouse.wheel(0,-240)
+            p.wait_for_selector('#stage.zoomed',timeout=2000)
+            before=p.eval_on_selector('#stage','s=>s.style.getPropertyValue("--view-transform")')
+            box=p.locator('#stage').bounding_box()
+            x,y=box['x']+box['width']/2,box['y']+box['height']/2
+            p.mouse.move(x,y);p.mouse.down();p.mouse.move(x+20,y+20);p.mouse.up()
+            assert before!=p.eval_on_selector('#stage','s=>s.style.getPropertyValue("--view-transform")')
+            p.mouse.dblclick(x,y)
+            p.wait_for_timeout(330)
+            assert not p.is_visible('#mediaViewer') and not p.locator('#stage.zoomed').count()
             assert p.evaluate('''()=>{
                 const bar=document.querySelector('#imageActions')
                 const centers=['saved','chars','clear','cmd','batchCount','openOutput','run'].map(id=>{
@@ -180,12 +197,13 @@ def check():
             p.wait_for_selector('#media img')
             p.select_option('#pictureLora','a.safetensors')
             p.select_option('#pictureLora1','b.safetensors')
+            p.select_option('#pictureLoad1','branch')
             p.locator('#pictureStrength1').evaluate("e=>{e.value='.65';e.dispatchEvent(new Event('change'))}")
             p.evaluate('()=>flush()')
             draft=d.project['draft']
             args=s.build(dict(draft,prompt='test',engine={}),key,{},base)
             flags=[args[i+1] for i,v in enumerate(args) if v=='--lora']
-            assert len(flags)==2 and flags[0].endswith('a.safetensors:1:fold') and flags[1].endswith('b.safetensors:0.65:fold'),flags
+            assert len(flags)==2 and flags[0].endswith('a.safetensors:1:fold') and flags[1].endswith('b.safetensors:0.65:branch'),flags
             request=s.runtime.picture_request({'params':draft},args,base/'example.png')
             assert [v for v in request['options'] if v.startswith('lora=')]==['lora='+v for v in flags]
             assert '--preview' not in args and 'preview' not in request
@@ -298,11 +316,12 @@ def check():
             model.select_option('sing')
             p.wait_for_selector('#nextLora option[value=pikaref]',state='attached')
             p.evaluate('()=>flush()')
+            previous={k:d.project['draft'][k] for k in ('steps','sampler','cfg','shift')}
             p.select_option('[data-key=lora]','pikaref')
             p.select_option('[data-key=loraMode]','fold')
             p.evaluate('()=>flush()')
             single=dict(d.project['draft'],prompt='Test',engine={'resident':'serve'})
-            assert single['lora']=='pikaref' and single['steps']==6 and single['sampler']=='lcm'
+            assert single['lora']=='pikaref' and all(single[k]==v for k,v in previous.items())
             args=s.build(single,key,s.scan(),base)
             assert args[args.index('--frames')+1]=='1' and args[-1].endswith('.png')
             assert args[args.index('--checkpoint')+1].endswith(catalog.lib['sing']['name'])
@@ -347,6 +366,20 @@ def check():
             p.select_option('#srSelect',key+'.png')
             p.wait_for_function("()=>document.getElementById('srPicture').naturalWidth===16")
             assert p.locator('#srAudio').is_hidden()
+            # Commit the source change before creating the synthetic comparison.
+            p.evaluate('()=>flush()')
+            p.evaluate("()=>{srOutput=srActive;pictureCompare(true)}")
+            p.wait_for_function("()=>document.getElementById('srAfter').naturalWidth===16")
+            rect=p.locator('#srImages').bounding_box()
+            x,y=rect['x']+rect['width']*.35,rect['y']+rect['height']*.48
+            p.mouse.move(x,y);p.mouse.wheel(0,-180)
+            p.wait_for_selector('#srStage.zoomed',timeout=2000)
+            saved=p.evaluate("()=>[compareZoom.x,$('#srSplit').value]")
+            p.mouse.down();p.mouse.move(x+24,y+16);p.mouse.up()
+            assert p.evaluate("([x,split])=>compareZoom.x!==x && $('#srSplit').value===split && getComputedStyle($('#srPicture')).transform===getComputedStyle($('#srAfter')).transform",saved)
+            p.mouse.dblclick(x,y)
+            assert p.evaluate("()=>compareZoom.scale===1 && !compareZoom.x && !compareZoom.y")
+            p.evaluate("()=>{pictureCompare(false);srOutput=''}")
             p.click('#srClearPreview')
             assert p.locator('#srImages').is_hidden() and p.input_value('#srSelect')==key+'.png'
             p.click('#srOriginal')

@@ -18,7 +18,12 @@ def parse_help(text):
     flags=set(re.findall(r'--([a-z][a-z0-9-]*)',text))
     quant={k:v.split('|') for k,v in re.findall(
         r'(?:^|\s)(dit|text|attn(?:-dense|-sparse)?|vae-video-(?:enc|dec))=([a-z0-9:]+(?:\|[a-z0-9:]+)*)',text)}
-    return dict(flags=flags,quant=quant,serve=bool(re.search(r'\btela(?:\.exe)?\s+serve\b',text,re.I)))
+    features=set()
+    if re.search(r'TaoMate|latent-upscaler[^\n]*denoise=',text,re.I):features.update(('taoSteps','taoDenoise'))
+    if re.search(r'--spectral[^\n]*\bspeed\b',text,re.I):features.add('spectral-speed')
+    if re.search(r'--step-cache[^\n]*liteca',text,re.I):features.add('liteca')
+    if re.search(r'per.request[^\n]*lora|lora[^\n]*per.request',text,re.I):features.add('serve-lora')
+    return dict(flags=flags,quant=quant,features=features,serve=bool(re.search(r'\btela(?:\.exe)?\s+serve\b',text,re.I)))
 
 def probe(exe):
     try:
@@ -30,6 +35,9 @@ def probe(exe):
 
 def supports(s,key):
     caps=getattr(s,'CAPS',None)
+    if caps and key in caps.get('features',()):return True
+    if key in ('image-vae','plato-key','dwd-adapter','preset','capture-hessians'):
+        return key in caps['flags'] if caps else version_at_least(s,(0,5,24))
     if key=='preview-image':return supports(s,'preview')
     if key in ('taoSteps','taoDenoise','spectral-speed','liteca'):
         return version_at_least(s,(0,5,24))
@@ -43,7 +51,7 @@ def supports(s,key):
         # These switches are documented from 0.5.22 onward even when omitted from short help.
         return key in caps['flags'] or version_at_least(s,(0,5,22))
     if key in ('resident','port'):return caps['serve']
-    if key=='serve-lora':return caps['serve'] and ('spectral' in caps['flags'] or version_at_least(s,(0,5,23)))
+    if key=='serve-lora':return caps['serve'] and version_at_least(s,(0,5,23))
     if key=='preview-scale' and 'preview' not in caps['flags']:return False
     if key in OPTIONAL:return key in caps['flags']
     if key in QUANTS:return 'quant' in caps['flags'] and (not caps['quant'] or QUANTS[key] in caps['quant'])
@@ -60,22 +68,20 @@ def h3_family(mode,tool,checkpoint):
     family=checkpoint.get('mode')
     return family if family in families else families[0]
 
+def check_fold(dit):
+    if dit.get('quant') in ('int4','w4a4','w4a8','nvfp4','nvfp4a8'):
+        raise ValueError('INT4 和 NVFP4 底模不支持 Fold，请使用 Branch')
+
 def resident_pro(s,pro):
-    # The HTTP service omits :ref overlays from its startup options.
-    if any(row.get('load') not in ('fold','branch') for row in pro.get('extraLoras',[])):
-        return False
-    if pro.get('tool') in IMAGE_TOOLS:
-        if not version_at_least(s,(0,5,24)):return False
-        allowed={'tool','checkpoint','extraLoras','spectral','shift','knots','guidance','slg','negative'}
-        if pro['tool']=='ideogram':allowed.update(('snapback','pictureVae','pictureText','pictureLora','pictureLoras','pictureStrength','pictureQuant','canvas','mask','invert','grow','feather','denoise','diff-diffusion'))
-        if any(int(pro.get(k) or 0)>256 for k in ('feather','grow')):return False
-        return all(k in allowed or not v for k,v in pro.items())
-    allowed={'spectral'}
-    if version_at_least(s,(0,5,24)) and supports(s,'serve-lora'):
-        allowed.add('extraLoras')
-    if version_at_least(s,(0,5,23)):
-        allowed.update(('first','last'))
-    return set(pro)<=allowed
+    # Match the transport that actually exists. Empty draft fields have no effect.
+    active={k for k,v in pro.items() if v not in (None,'',[],{},False)}
+    if version_at_least(s,(0,5,24)):
+        if any(int(pro.get(k) or 0)>256 for k in ('feather','grow')) or pro.get('hessians')=='on':return False
+        if active & {'shots','plato-key','dwd-adapter','preset','rawRequest','nativeFrom','previewPath','latentCanvas'}:return False
+        if pro.get('tool') in ('refmod','wav','seed','relay'):return False
+        if pro.get('tool') in ('quantize','request') or (pro.get('tool')=='ideogram' and pro.get('area')):return False
+        return not pro.get('extraLoras') or supports(s,'serve-lora')
+    return not pro.get('tool') and active <= ({'spectral','first','last'} if version_at_least(s,(0,5,23)) else {'spectral'})
 
 def options(s,key,choices):
     if not supports(s,key):return []

@@ -48,9 +48,9 @@
 <div class="compose">
 <div class="bar"><div id="modes" class="tabs"></div><div id="imageModes" class="tabs" hidden>
 <button data-still="text">文生图</button><button data-still="ref">参考图编辑</button><button data-still="mask">局部重绘</button></div><div class="fill"></div><button id="editor" title="展开提示词" aria-expanded="false" aria-controls="prompt"><i data-i="diagonal"></i></button></div>
-<div id="entry"><div id="refs"></div><textarea id="prompt" placeholder="输入提示词…" maxlength="32000" aria-label="提示词"></textarea>
+<div id="entry"><div id="refs"></div><textarea id="prompt" placeholder="输入提示词…" aria-label="提示词"></textarea>
 <button id="negativeToggle" aria-expanded="false" aria-controls="negativePrompt" hidden><span>负面提示词</span><i data-i="down"></i><span id="negativeHint"></span></button>
-<textarea id="negativePrompt" aria-label="负面提示词" placeholder="描述不想出现的内容" maxlength="6000" hidden></textarea>
+<textarea id="negativePrompt" aria-label="负面提示词" placeholder="描述不想出现的内容" hidden></textarea>
 <div class="minor"><span id="saved"></span><div class="fill"></div><span id="chars"></span><button id="clear" title="清空提示词"><i data-i="trash"></i></button></div></div>
 <div id="imageActions"></div></div>
 </section>
@@ -82,8 +82,8 @@
 <label>重绘强度<input id="pictureDenoise" type="range" min="0" max="1" step=".01"><output id="pictureAmount"></output></label>
 <label>反转遮罩<input id="pictureInvert" type="checkbox"></label>
 <label>差分扩散<select id="pictureDiff"><option value="auto">自动</option><option value="on">开启</option><option value="off">关闭</option></select></label>
-<label>扩张 (px)<input id="pictureGrow" type="number" min="0" max="256" step="1"></label>
-<label>羽化 (px)<input id="pictureFeather" type="number" min="0" max="256" step="1"></label>
+<label>扩张 (px)<input id="pictureGrow" type="number" min="0" max="2048" step="1"></label>
+<label>羽化 (px)<input id="pictureFeather" type="number" min="0" max="2048" step="1"></label>
 </div>
 <div class="group" id="pictureOptions" hidden>
 <label>精度<select id="pictureQuant"><option value="">自动</option><option value="int8">INT8</option><option value="bf16">BF16</option></select></label>
@@ -92,11 +92,16 @@
 
 <label>保留背景<input type="checkbox" id="snapback"></label>
 </div>
+<div class="group" id="pictureNative" hidden>
+<label>H3 图片 VAE<select id="image-vae"></select></label>
+<label>加载方式<select id="pictureLoad"><option value="fold">Fold</option><option value="branch">Branch</option></select></label>
+<label>目标像素 (MP)<input id="pictureArea" type="number" min="0.001" step="any" placeholder="沿用宽高"></label>
+</div>
 <div class="group" id="pictureStack" hidden></div>
 <div class="group" id="loraGroup">
 <label>LoRA<select data-key="lora"></select></label>
-<label id="strengthrow">强度<input type="range" min="-2" max="2" step=".05" data-key="strength"><input type="number" min="-2" max="2" step=".05" data-key="strength"></label>
-<label id="loraLoad">加载方式<select data-key="loraMode"><option value="branch">Branch</option><option value="fold">Fold</option></select></label>
+<label id="strengthrow">强度<input type="range" min="-2" max="2" step=".05" data-key="strength"><input type="number" step="any" data-key="strength"></label>
+<label id="loraLoad">加载方式<select data-key="loraMode"><option value="branch">Branch</option><option value="fold">Fold</option><option value="ref">Ref</option></select></label>
 <div id="loraStack"></div>
 <label id="nextLoraRow"><select id="nextLora" aria-label="选择 LoRA"></select></label>
 </div>
@@ -106,31 +111,31 @@
 <div class="size-axis"><label for="widthRange">宽度</label><input id="widthRange" type="range"><input id="widthValue" type="number" aria-label="宽度像素" inputmode="numeric"></div>
 <div class="size-axis"><label for="heightRange">高度</label><input id="heightRange" type="range"><input id="heightValue" type="number" aria-label="高度像素" inputmode="numeric"></div>
 </div>
-<label id="duration">时长<input type="number" data-key="frames" data-seconds min="2" max="651" step="any" required><span class="timeUnit">秒</span><span class="frameInfo"><span id="frameRate"></span><span id="frameCount"></span></span></label>
-<label id="anchorRow">延续时长<input type="number" data-key="anchor" data-seconds min="1" max="650" step="any" required><span class="timeUnit">秒</span></label>
+<label id="duration">时长<input type="number" data-key="frames" data-seconds min="2" max="2147483629" step="any" required><span class="timeUnit">秒</span><span class="frameInfo"><span id="frameRate"></span><span id="frameCount"></span></span></label>
+<label id="anchorRow">延续时长<input type="number" data-key="anchor" data-seconds min="1" max="2147483629" step="any" required><span class="timeUnit">秒</span></label>
 <label id="audioRow">沿用音频<input type="checkbox" data-key="keepAudio"></label>
 
 <label id="forcedRow">沿用原声<input type="checkbox" data-key="forceAudio"></label>
 <label id="soundRow">生成声音<input type="checkbox" data-key="sound"></label>
 </div>
 <div class="group sampling"><label>采样器<select data-key="sampler"></select></label>
-<label>步数<input type="range" min="1" max="100" data-key="steps"><input type="number" min="1" max="100" data-key="steps"></label>
+<label>步数<input type="range" min="1" max="100" data-key="steps"><input type="number" min="1" max="2147483647" data-key="steps"></label>
 <label>种子<input type="number" data-key="seed" min="-1" max="4294967295"><select id="seedMode" aria-label="种子模式"><option value="fixed">固定</option><option value="inc">递增</option><option value="dec">递减</option><option value="random">随机</option></select></label></div><div class="group" id="advanced">
 
 
-<label>CFG<input type="number" data-key="cfg" min="0" max="20" step=".1"></label>
+<label>CFG<input type="number" data-key="cfg" min="0" step="any"></label>
 <label>Shift<select data-key="shift"></select></label>
 <label>时间步<input type="checkbox" data-key="schedule"></label>
 <label>Spark<input type="checkbox" data-key="spark"></label>
-<label title="频谱追踪粗到细采样加速">Spectral<select data-key="spectral"><option value="off">关闭</option><option value="on">标准</option><option value="speed">速度优先</option></select></label>
-<label>显存预算<select data-key="vram"></select></label>
+<label title="频谱追踪粗到细采样加速">Spectral<select data-key="spectral"><option value="off">关闭</option><option value="on">标准</option><option value="speed">速度优先</option></select></label><small id="spectralHint" role="status" hidden></small>
+<label>显存预算<input type="text" data-key="vram" list="budgetChoices" placeholder="自动"><datalist id="budgetChoices"><option value="6gb"><option value="8gb"><option value="10gb"><option value="12gb"><option value="16gb"><option value="24gb"></datalist></label>
 <label>文本编码<select data-key="text"></select></label>
 <label>视频 VAE<select data-key="video"></select></label>
 <label>音频 VAE<select data-key="audio"></select></label>
 <div id="previewParams" hidden>
 <label id="picturePreviewToggle" hidden>实时预览<input type="checkbox" id="picturePreview" aria-describedby="previewNotice"></label>
 <label id="videoPreviewToggle" hidden>实时预览<select id="videoPreview" aria-describedby="previewNotice"><option value="">自动</option><option value="off">关闭</option><option value="linear">线性</option><option value="on">开启</option><option value="vae">TAEH3</option></select></label>
-<small id="previewNotice" hidden>开启实时预览后，生成结束会卸载模型。</small>
+<small id="previewNotice" hidden>实时预览会单独加载模型，可能增加显存占用。</small>
 </div>
 </div>
 </div>
@@ -138,7 +143,7 @@
 <div class="scroll toolPanel" id="shotPanel" role="tabpanel" aria-labelledby="shotTab" hidden></div>
 <div class="scroll toolPanel" id="referencePanel" role="tabpanel" aria-labelledby="referenceTab" hidden></div>
 <div class="scroll toolPanel" id="toolsPanel" role="tabpanel" aria-labelledby="toolsTab" hidden></div>
-<div class="submit"><button id="cmd" title="检查命令"><i data-i="terminal"></i></button><div id="batchControl"><input id="batchCount" aria-label="生成次数" title="生成次数" type="number" min="1" max="32" value="1"><button id="batchOptions" title="批量生成" aria-label="批量生成"><i data-i="down"></i></button></div><button id="run" title="生成" class="primary"><i data-i="run"></i><span>生成</span> <kbd>Ctrl ↵</kbd></button><button id="openOutput" title="打开输出目录" aria-label="打开输出目录"><i data-i="folder"></i><span>打开输出目录</span><span class="shortOutput">输出目录</span></button></div>
+<div class="submit"><button id="cmd" title="检查命令"><i data-i="terminal"></i></button><div id="batchControl"><input id="batchCount" aria-label="生成次数" title="生成次数" type="number" min="1" value="1"><button id="batchOptions" title="批量生成" aria-label="批量生成"><i data-i="down"></i></button></div><button id="run" title="生成" class="primary"><i data-i="run"></i><span>生成</span> <kbd>Ctrl ↵</kbd></button><button id="openOutput" title="打开输出目录" aria-label="打开输出目录"><i data-i="folder"></i><span>打开输出目录</span><span class="shortOutput">输出目录</span></button></div>
 </aside>
 </main>
 <button class="sidebarHandle" id="openLeftPanel" type="button" title="展开素材库" aria-label="展开素材库" aria-controls="librarySidebar"><i data-i="right"></i></button>
@@ -147,11 +152,11 @@
 <div class="srMonitor">
 <div class="bar"><strong>超清</strong><div class="sep"></div><span id="srName" class="cut"></span><div class="fill"></div>
 <div id="srSwitch" class="tabs" hidden><button id="srOriginal">原片</button><button id="srResult">超清</button><button id="srCompare" aria-pressed="false">对比</button></div><button id="srClearPreview" title="清除预览" aria-label="清除预览" disabled><i data-i="x"></i></button></div>
-<div id="srStage"><button id="srBrowse"><i data-i="import"></i>选择或拖入文件（图片、MP4）</button><div id="srImages" hidden><img id="srPicture" alt=""><img id="srAfter" alt="" hidden><input type="range" id="srSplit" min="0" max="100" value="50" aria-label="对比位置" hidden></div><video id="srPlayer" playsinline controls hidden></video>
+<div id="srStage"><button id="srBrowse"><i data-i="import"></i>选择或拖入文件（图片、视频）</button><div id="srImages" hidden><img id="srPicture" alt=""><img id="srAfter" alt="" hidden><input type="range" id="srSplit" min="0" max="100" value="50" aria-label="对比位置" hidden></div><video id="srPlayer" playsinline controls hidden></video>
 <div id="wipe" hidden>
  <div id="wipeView"><video id="wipeVideo" muted playsinline disablepictureinpicture></video>
  <div id="wipeArea"><div id="wipeLine" role="slider" tabindex="0" aria-label="对比分界线" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M9 7l-5 5 5 5m6-10 5 5-5 5"/></svg></span></div></div></div>
- <div id="wipeTools"><button id="wipePlay" title="播放或暂停"></button><span id="wipeTime" class="mono"></span><input type="range" id="wipeSeek" min="0" max="10000" value="0" aria-label="进度"><div class="volumeCtrl"><button id="wipeMute" title="静音"></button><div class="volumeLevel"><input type="range" id="wipeVolume" aria-label="预览音量" min="0" max="100" step="1" value="100"><output for="wipeVolume">100%</output></div></div><select id="pairLayout" aria-label="对比布局"><option value="wipe">划线</option><option value="horizontal">并排</option><option value="vertical">竖排</option></select><button id="pairExport" disabled>导出</button><button id="wipeFull" title="全屏"></button></div>
+ <div id="wipeTools"><button id="wipePlay" title="播放或暂停"></button><span id="wipeTime" class="mono"></span><input type="range" id="wipeSeek" min="0" max="10000" value="0" aria-label="进度"><div class="volumeCtrl"><button id="wipeMute" title="静音"></button><div class="volumeLevel"><input type="range" id="wipeVolume" aria-label="预览音量" min="0" max="100" step="1" value="100"><output for="wipeVolume">100%</output></div></div><select id="pairLayout" aria-label="对比布局"><option value="wipe">划线</option><option value="horizontal">并排</option><option value="vertical">竖排</option></select><button id="pairEncoding" title="导出设置" aria-label="导出设置"><i data-i="settings"></i></button><button id="pairExport" disabled>导出</button><button id="wipeFull" title="全屏"></button></div>
 </div></div>
 </div>
 <div class="srSide">
@@ -165,7 +170,7 @@
 </div>
 <div class="submit"><a id="srDownload" title="另存为" aria-label="另存为" hidden download><i data-i="download"></i></a><button id="srStart" class="primary" disabled><i data-i="run"></i><span>开始超清</span></button></div>
 </div>
-<input id="srFile" type="file" hidden accept=".png,.jpg,.jpeg,.webp,.mp4">
+<input id="srFile" type="file" hidden accept=".png,.jpg,.jpeg,.webp,.mp4,.mov,.webm,.mkv,.avi,.m4v">
 </section>
 <section class="dock">
 <div id="dockGrip" role="separator" aria-label="调整底部面板高度" aria-orientation="horizontal" tabindex="0" title="拖动调整高度，双击还原"></div>
@@ -173,7 +178,7 @@
 <div id="feed" tabindex="0" aria-label="操作记录、队列与日志"></div></section>
 
 <input type="file" id="directory" multiple webkitdirectory hidden>
-<input id="files" type="file" multiple hidden accept=".png,.jpg,.jpeg,.webp,.mp4,.mov,.webm,.wav,.mp3,.flac,.m4a">
+<input id="files" type="file" multiple hidden accept=".png,.jpg,.jpeg,.webp,.mp4,.mov,.webm,.mkv,.avi,.m4v,.wav,.mp3,.flac,.m4a">
 <dialog id="maskEditor" aria-labelledby="maskTitle">
 <div class="bar"><strong id="maskTitle">手绘蒙版</strong><div class="fill"></div>
 <button id="maskBrush" aria-pressed="true">画笔</button><button id="maskErase" aria-pressed="false">橡皮</button>

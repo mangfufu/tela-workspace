@@ -28,7 +28,7 @@ KNOTS={'pikaref':(6,'1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0'),
        'flowref':(4,'1.0,0.968944,0.905660,0.705882,0.0'),
        'flowfl':(4,'1.0,0.967742,0.900000,0.666667,0.0'),
        'l8':(8,'1.0,0.976744,0.947368,0.909091,0.857143,0.782609,0.666667,0.461538,0.0')}
-kinds={'image':{'.png','.jpg','.jpeg','.webp'},'video':{'.mp4','.mov','.webm'},'audio':{'.mp3','.wav','.m4a','.flac'}}
+kinds={'image':{'.png','.jpg','.jpeg','.webp'},'video':{'.mp4','.mov','.webm','.mkv','.avi','.m4v'},'audio':{'.mp3','.wav','.m4a','.flac'}}
 lock=threading.RLock()
 active=None
 process=None
@@ -117,12 +117,12 @@ def media(name,kind):
 def relay_files():
     return upscale.pair(MODELS,'relayvsr',{})
 
-UPSCALERS={'relayvsr':'RelayVSR','seedvr2-3b':'SeedVR2 3B INT8','seedvr2-7b':'SeedVR2 7B Sharp INT8'}
+UPSCALERS={'relayvsr':'RelayVSR','relayvsr-x4':'RelayVSR','seedvr2-3b':'SeedVR2 3B','seedvr2-7b':'SeedVR2 7B Sharp'}
 def seed_files(mode):
     return upscale.pair(MODELS,mode,{})
 
 def upscale_files(mode,opts):
-    if any(opts.get(k) for k in upscale.PAIRS[mode]):
+    if mode==upscale.RELAY4 or any(opts.get(k) for k in upscale.PAIRS[mode]):
         return upscale.pair(MODELS,mode,opts)
     return seed_files(mode) if mode in upscale.SEED_WEIGHTS else relay_files()
 
@@ -138,10 +138,8 @@ def upscale_params(file,name,draft):
             im.verify()
         def edge(n):return max(1,int(n*scale+.5))
         return dict(mode=mode,source=file,**settings,label=UPSCALERS[mode]+f' ×{scale:g} '+name[:64],
-                    pro={'tool':'relay' if mode=='relayvsr' else 'seed'},size=f'{edge(width)}x{edge(height)}',frames=1)
+                    pro={'tool':'relay' if upscale.family(mode)==upscale.RELAY else 'seed'},size=f'{edge(width)}x{edge(height)}',frames=1)
     source=media(file,'video')
-    check(source.lower().endswith('.mp4'),'请选择 MP4 视频')
-    check(shutil.which('ffmpeg'),'找不到 ffmpeg，无法保留原声音轨')
     try:
         data=subprocess.check_output(['ffprobe','-v','error','-protocol_whitelist','file',
             '-select_streams','v:0','-show_entries','stream=width,height,nb_frames,avg_frame_rate,duration',
@@ -149,7 +147,7 @@ def upscale_params(file,name,draft):
         stream=json.loads(data)['streams'][0]
         width,height=int(stream['width']),int(stream['height'])
     except (OSError,subprocess.SubprocessError,IndexError,KeyError,TypeError,ValueError) as exc:
-        raise ValueError('无法读取视频，请检查 MP4 文件和 ffprobe') from exc
+        raise ValueError('无法读取视频，请检查视频文件和 ffprobe') from exc
     check(width>0 and height>0,'视频尺寸无效')
     # Match Tela's float32 scale, round-to-nearest and even video dimensions.
     factor=struct.unpack('f',struct.pack('f',scale))[0]
@@ -162,7 +160,7 @@ def upscale_params(file,name,draft):
 def build(p,job,files,destination=None):
     dst=(destination or OUT)/pro.target(p,job)
     tool=p.get('pro',{}).get('tool')
-    if tool in ('relay','seed','refmod') and p.get('mode') not in UPSCALERS:
+    if tool in ('relay','seed','refmod','quantize','request') and p.get('mode') not in UPSCALERS:
         return pro.decorate(sys.modules[__name__],p,job,files,[],dst)
     if p.get('mode') in UPSCALERS:
         seed=p['mode'] in upscale.SEED_WEIGHTS
@@ -170,56 +168,53 @@ def build(p,job,files,destination=None):
         check(upscale.usable(model) and upscale.usable(decoder),'缺少 '+UPSCALERS[p['mode']]+' 模型或 VAE')
         image=pro.extension(p)=='.png'
         src=media(p['source'],'image' if image else 'video')
-        if not image:check(src.lower().endswith('.mp4'),'请选择 MP4 视频')
         # Keep Windows drive colons out of Tela's colon-separated modifier list.
         mods,args=upscale.switches(p['mode'],p)
         if not image:pro.video_encoding(sys.modules[__name__],args,pro.validate(p.get('engine',{}),True))
-        scale=p.get('scale',2) if seed else 2
-        spec=model.relative_to(MODELS).as_posix()+f':x{scale:g}:vae='+decoder.relative_to(MODELS).as_posix()
+        scale=p.get('scale',2) if seed else (4 if p['mode']==upscale.RELAY4 else 2)
+        spec=upscale.model_arg(MODELS,model)+f':x{scale:g}:vae='+upscale.model_arg(MODELS,decoder)
         return [str(EXE),'render','-i',src,'--upscaler',spec+mods,*args,'--offline','-o',str(dst)]
     def pick(field,kind):
         obj=files.get(p.get(field))
-        check(obj and obj['installed'] and obj['kind']==kind,'请检查已选文件 '+field)
+        accepted={'dit':('dit','extra'),'video':('video','audio'),'audio':('audio','video')}
+        check(obj and obj['installed'] and obj['kind'] in accepted.get(kind,(kind,)),'请检查已选文件 '+field)
         return obj
     mode=option(p.get('mode'),['text','frames','ref','dub','extend'],'生成模式')
     if tool=='ideogram':
         check(mode in ('ref','text'),'请选择图片生成模式')
-        check(isinstance(p.get('prompt'),str) and 0<len(p['prompt'].strip())<=32000,'请输入提示词')
+        check(isinstance(p.get('prompt'),str) and p['prompt'].strip() and '\0' not in p['prompt'],'请输入提示词')
         resolution(p['size'])
         number(p['seed'],-1,4294967295,'种子',True)
-        number(p['steps'],1,100,'步数',True)
-        number(p['cfg'],0,20,'CFG')
+        number(p['steps'],1,2147483647,'步数',True)
+        number(p['cfg'],0,3.4028234e38,'CFG')
         option(p['sampler'],SAMPLERS,'采样器')
-        check(len(p.get('refs',[]))<=12,'最多 12 个参考素材')
+        check(isinstance(p.get('refs',[]),list),'参考列表无效')
         return pro.decorate(sys.modules[__name__],p,job,files,[],dst)
     # Dedicated checkpoints are selected and validated in production.decorate.
     dedicated=tool in ('image','remake')
     dit={} if dedicated else pick('dit','dit')
     if dedicated:check(not p.get('lora') and not p['pro'].get('extraLoras'),'请关闭视频 LoRA，再使用专用底模')
-    te=pick('text','text')
-    vae=pick('video','video')['path']
-    av=pick('audio','audio')['path']
-    family=compat.h3_family(mode,tool,dit)
-    check(dedicated or dit['mode'] in ('',family),'主模型与生成模式不匹配')
-    check(isinstance(p.get('prompt'),str) and 0<len(p['prompt'].strip())<=32000,'请输入提示词')
-    steps=number(p['steps'],1,100,'步数',True)
+    components=[]
+    for field,flags in [('text',('text-encoder',)),('video',('video-vae','video-vae-decode')),('audio',('audio-vae',))]:
+        if not p.get(field):continue
+        if tool in ('image','still') and not files.get(p[field],{}).get('installed'):continue
+        for flag in flags:components+=['--'+flag,pick(field,field)['path']]
+    check(isinstance(p.get('prompt'),str) and p['prompt'].strip() and '\0' not in p['prompt'],'请输入提示词')
+    steps=number(p['steps'],1,2147483647,'步数',True)
     checkpoint=[] if dedicated else ['--checkpoint',dit['path']]
-    args=[str(EXE),'render',*checkpoint,'--text-encoder',te['path'],
-          '--video-vae',vae,'--video-vae-decode',vae,'--audio-vae',av,
-          '--size',resolution(p['size']),'--frames',number(p['frames'],2,651,'帧数',True),
+    args=[str(EXE),'render',*checkpoint,*components,
+          '--size',resolution(p['size']),'--frames',number(p['frames'],2,2147483629,'帧数',True),
           '--seed',number(p['seed'],-1,4294967295,'种子',True),'--steps',steps,
-          '--sampler',option(p['sampler'],SAMPLERS,'采样器'),'--cfg',number(p['cfg'],0,20,'CFG'),
+          '--sampler',option(p['sampler'],SAMPLERS,'采样器'),'--cfg',number(p['cfg'],0,3.4028234e38,'CFG'),
           '--shift',option(p['shift'],['6/3','12/3','3/3'],'Shift'),
-          '--vram-budget',option(p['vram'],['auto','6gb','8gb','10gb','12gb','13gb','14gb','16gb'],'显存'),
+          '--vram-budget',pro.budget(p['vram']),
           '--audio','forced' if mode=='ref' and p.get('forceAudio') else 'generate' if p.get('sound') else 'none']
     if compat.supports(sys.modules[__name__],'spark'):args+=['--spark','on' if p.get('spark') else 'off']
     if p.get('lora'):
         l=pick('lora','lora')
-        check(not l['mode'] or l['mode']==family,'LoRA 不匹配')
-        check(not (p['lora']=='flowfl' and mode!='text'),'AnyFlow T2VA 仅用于文生视频')
-        lora_mode=option(p.get('loraMode','branch'),('branch','fold'),'LoRA 加载方式')
-        check(lora_mode!='fold' or (dit.get('quant')=='int8' or 'int8' in dit['name'].lower()),'Fold 仅对 INT8 主模型开放')
-        args+=['--lora',l['path']+':'+number(p['strength'],-2,2,'LoRA 强度')+':'+lora_mode]
+        lora_mode=option(p.get('loraMode','branch'),('branch','fold','ref'),'LoRA 加载方式')
+        if lora_mode=='fold':compat.check_fold(dit)
+        args+=['--lora',l['path']+':'+number(p['strength'],-3.4028234e38,3.4028234e38,'LoRA 强度')+':'+lora_mode]
         k=KNOTS.get(p['lora'])
         if k and p.get('schedule') and int(steps)==k[0]: args+=['--knots',k[1]]
     else: args+=['--lora','none']
@@ -230,7 +225,7 @@ def build(p,job,files,destination=None):
             if p.get(k): args+=['--'+k+'-frame',media(p[k],'image')]
     if mode=='ref':
         refs=p.get('refs',[])
-        check(isinstance(refs,list) and (1<=len(refs)<=12 or (not refs and (tool in ('image','ideogram','still') or any(p.get('pro',{}).get(k) for k in ('refmod','first','last','canvas','control','shots'))))),'请添加参考素材')
+        check(isinstance(refs,list) and (len(refs)>=1 or (not refs and (tool in ('image','ideogram','still') or any(p.get('pro',{}).get(k) for k in ('refmod','modules','first','last','canvas','latentCanvas','control','shots'))))),'请添加参考素材')
         if p.get('forceAudio'):
             check(sum(x['type'] in ('video','audio') for x in refs)==1,'沿用原声需要一条带声音的视频或音频参考')
         for ref in refs:
@@ -245,7 +240,7 @@ def build(p,job,files,destination=None):
                 i=args.index(flag)
                 del args[i:i+2]
         else:
-            anchor=int(number(p.get('anchor',39),1,651,'延续帧数',True))
+            anchor=int(number(p.get('anchor',39),1,2147483629,'延续帧数',True))
             check(anchor<p['frames'],'延续帧数必须少于总帧数')
             for flag in ('--size',):
                 i=args.index(flag)
@@ -290,13 +285,14 @@ def run(j,args):
                 check(checked_output(str(folder),True)==folder,'输出目录已变更，请重新选择')
                 dst=folder/pro.label_file(j)
                 check(Path(args[-1])==dst and dst.parent==folder and not dst.exists(),'输出目标已存在或路径不匹配')
+                if '--capture-hessians' in args:
+                    (DATA/'hessians'/key).mkdir(parents=True,exist_ok=True)
                 runtime.frame=None
                 preview='--preview' in args and args[args.index('--preview')+1]!='off'
                 service=not preview and runtime.use_service(j,sys.modules[__name__]) and compat.supports(sys.modules[__name__],'resident')
                 if not service:
-                    runtime.stop()
                     # Resolve upscaler modifiers relative to the model library, even on a different drive.
-                    workdir=MODELS if '--upscaler' in args else ENGINE
+                    workdir=MODELS if '--upscaler' in args and MODELS.is_dir() else ENGINE
                     process=subprocess.Popen(args,cwd=workdir,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE if preview else log,stderr=subprocess.STDOUT,
                         env=runtime.env_for(sys.modules[__name__],j),creationflags=subprocess.CREATE_NO_WINDOW)
             if service:rc=runtime.serve(sys.modules[__name__],j,args,dst,log)
@@ -358,7 +354,7 @@ def state():
     for mode,title in UPSCALERS.items():
         try:installed=all(map(upscale.usable,upscale.pair(MODELS,mode,opts,found)))
         except (ValueError,OSError,RuntimeError):installed=False
-        models[mode]=dict(name=title,family=upscale.family(mode),installed=installed)
+        models[mode]=dict(name=title,family=upscale.family(mode),installed=installed,factor=4 if mode==upscale.RELAY4 else 2)
     # Preserve details for historical probes without exposing unsupported weights.
     models['seedvr2-7b-tiny']=dict(name='SeedVR2 7B INT8 TinyVAE 测试',family=upscale.SEED,installed=False)
     return dict(studio=pro.settings(sys.modules[__name__]),h3Modes=compat.H3_MODES,upscalers=models,upscalePaths=found,upscaleFields=upscale.FIELDS,ramGiB=ram,files=files,installedDefaults=installed_defaults(files,is_blackwell(GPU,GPU_CC)),defaultRef=reference_plan(files),plans=PLANS,sizes=SIZES,sizeStep=SIZE_STEP,samplers=SAMPLERS,version=VERSION,gpu=GPU,
@@ -464,11 +460,13 @@ class Handler(BaseHTTPRequestHandler):
                 with lock:
                     group=desk.project.get('segments') or {}
                     return self.send(dict(pid=desk.db['current'],rev=desk.project['rev'],
-                        name=desk.project['name'],resident=bool(runtime.worker and runtime.worker.poll() is None),
+                        name=desk.project['name'],resident=runtime.loaded(),
                         running={k:active[k] for k in ('id','pid','label') if k in (active or {})},
                         queue=[j['id'] for j in desk.queue],paused=desk.db['paused'],
                         segments={k:group[k] for k in ('id','index','status','result','task','error') if group.get(k) is not None}))
-            if desk and path=='/api/live':return self.send(desk.snapshot())
+            if desk and path=='/api/live':
+                count=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('recent',[''])[0]
+                return self.send(desk.snapshot(int(count) if count.isdigit() and len(count)<10 else None))
             if path=='/api/guide':return self.send({'text':(HOME/'AGENTS.md').read_text(encoding='utf8').replace('{PROJECT_ROOT}',str(HOME))})
             if path=='/api/state':return self.send(state())
             if path=='/api/history':return self.send(desk.history() if desk else history())
@@ -480,7 +478,7 @@ class Handler(BaseHTTPRequestHandler):
             n=int(self.headers.get('Content-Length',0))
             if path.startswith('/upload/'):
                 ext='.'+path.split('/')[-1].lower()
-                check(ext in set.union(*kinds.values()) and 0<n<=512*1024*1024,'仅支持 512 MB 内的图片、视频或音频')
+                check(ext in set.union(*kinds.values()) and n>0,'请选择支持的非空图片、视频或音频')
                 ref_only=self.headers.get('X-Reference-Only')=='1'
                 folder=''
                 if desk:
@@ -491,6 +489,8 @@ class Handler(BaseHTTPRequestHandler):
                 name=secrets.token_hex(16)+ext
                 original=urllib.parse.unquote(self.headers.get('X-Name',name))
                 def stream_to(fp):
+                    import shutil
+                    check(n<=shutil.disk_usage(Path(fp.name).parent).free,'目标磁盘空间不足')
                     rem=n
                     while rem:
                         part=self.rfile.read(min(rem,1024*1024))
@@ -510,7 +510,7 @@ class Handler(BaseHTTPRequestHandler):
                     desk.uploaded(pid,who,asset,ref_only)
                 return self.send(asset)
             # Mode switches can carry both old and new UTF-8 prompt banks.
-            check(0<n<(3000000 if path=='/api/edit' else 300000),'请求大小无效')
+            check(0<n<(64*1024*1024 if path in ('/api/edit','/api/studio','/api/segments','/api/ui') else 300000),'请求大小无效')
             p=json.loads(self.rfile.read(n))
             if desk:
                 if path=='/api/ui':
@@ -540,8 +540,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/cancel':
                 with lock:
                     check(active and p['id']==active['id'],'任务已结束')
-                    active['cancel']=True
-                    if process and process.poll() is None:process.terminate()
+                    runtime.cancel(active,process)
                 return self.send({})
         self.send_error(404)
     def dispatch(self):

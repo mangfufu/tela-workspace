@@ -1,6 +1,6 @@
 """Structured Tela 0.5.22+ controls (including 0.5.24 features). No user-provided command strings."""
 from pathlib import Path
-import compat, upscale
+import compat, upscale, catalog
 import re, json, subprocess, copy, time, secrets, shutil
 from datetime import datetime
 
@@ -8,11 +8,11 @@ from datetime import datetime
 GROUPS={
  '性能与显存':[
  ('vram','显存预算','budget','留空沿用参数，默认自动'),
- ('ram-budget','内存预算','budget','auto / 32gb'),('gpu-limit','GPU 上限 %','10:100:1','100'),
+ ('ram-budget','内存预算','budget','auto / 32gb'),('gpu-limit','GPU 上限 %','gpu','auto / off / 10–100'),
  ('device','GPU 编号','0:31:1','0'),('cuda-graph','CUDA Graph','auto|on|off','auto'),
  ('swiglu-quant','SwiGLU 量化','on|off','引擎默认'),('spark-reblock-reuse','Spark 块复用','on|off','引擎默认'),
- ('step-cache','采样缓存','off|reuse|tea|taylor|liteca','off'),('step-cache-thresh','缓存阈值','0:10:0.01','0.30'),
- ('ref-cache','参考缓存','off|auto|dna','off'),('qkv-chunk','QKV 分块','chunk','auto / off / 正整数'),
+ ('step-cache','采样缓存','off|reuse|tea|taylor|reuse+tea|reuse+taylor|liteca','off'),('step-cache-thresh','缓存阈值','0:10:0.01','0.30'),
+ ('ref-cache','参考缓存','off|auto|dna','off'),('dnaSteps','DNA 步数','1:100000:1','自动'),('qkv-chunk','QKV 分块','chunk','auto / off / 正整数'),
  ('preload-codecs','预载编解码器','on|off','引擎默认'),('refiner-residency','精修模型驻留','auto|host','auto')],
  '精度与预览':[
  ('dit-quant','主模型量化','int8|w4a8|w4a4|nvfp4|nvfp4a8|bf16','自动'),
@@ -20,10 +20,11 @@ GROUPS={
  ('decoder','解码 VAE','@video','沿用视频 VAE'),('vae-video-dec','解码精度','int8|fp16|int8:bf16|int4','引擎默认'),
  ('vae-video-enc','编码精度','int8|fp16','引擎默认'),('attn','注意力精度','fp4|fp8|int8','引擎默认'),
  ('attn-dense','稠密注意力','f16|fp4|fp8|int8','引擎默认'),('attn-sparse','稀疏注意力','fp4|fp8|int8','引擎默认'),
- ('preview-image','H3 图片实时预览','on|off','开启'),('preview','视频实时预览','off|linear|on|vae','自动'),('preview-scale','预览缩放','0.5:4:0.1','1')],
+ ('preview-image','H3 图片实时预览','on|off','开启'),('preview','视频实时预览','off|linear|on|vae','自动'),('previewFps','预览帧率','1:1000:1','自动'),('previewPath','预览解码器','@pictureVae','自动'),('preview-scale','预览缩放','0.5:4:0.1','1')],
  '路径与输出':[
+ ('sr-relay4','RelayVSR ×4','weight','未找到匹配模型'),('sr-relay4-vae','RelayVSR ×4 VAE','weight','未找到匹配模型'),
  ('sr-relay','RelayVSR ×2','weight','未找到匹配模型'),('sr-relay-vae','RelayVSR VAE','weight','未找到匹配模型'),
- ('sr-seed3','SeedVR2 3B INT8','weight','未找到匹配模型'),('sr-seed7','SeedVR2 7B INT8','weight','未找到匹配模型'),
+ ('sr-seed3','SeedVR2 3B','weight','未找到匹配模型'),('sr-seed7','SeedVR2 7B','weight','未找到匹配模型'),
  ('sr-seed-vae','SeedVR2 VAE','weight','未找到匹配模型'),
  ('models','模型根目录','folder','models/'),('cache','缓存目录','folder','引擎默认'),
  ('spill-dir','临时文件目录','folder','引擎默认'),('offline','离线模式','on|off','引擎默认'),
@@ -37,38 +38,51 @@ GROUPS={
  ('negative','负面提示词','memo','CFG 大于 1 时生效'),('shift','自定义 Shift','shift','视频 / 音频，如 6/3'),
  ('knots','采样节点','csv','逗号分隔，步数 + 1 个值'),('guidance','引导策略','guidance','off / linear / apg / tcfg'),
  ('slg','跳层引导','slg','off 或层号与系数'),('spectral','Spectral 调度','spectral','on[:delta[:min_scale]] 或 fixed:0.65@0,1.0@2'),
- ('dial','方向向量','@dial','未使用'),('dialPower','向量强度','-10:10:0.05','1')],
+ ('dial','方向向量','@dial','未使用'),('dialPower','向量强度','-10:10:0.05','1'),('dialHold','向量正交','on|off','off'),
+ ('dials','更多向量','memo','文件名:强度:hold，每行一个'),
+ ('area','目标像素 (MP)','positive','沿用宽高'),
+ ('plato-key','Plato Key','@plato','自动'),('dwd-adapter','DWD Adapter','@adapter','无'),
+ ('preset','引擎预设','@preset','未使用'),('hessians','采集 Hessian','on|off','off')],
  '参考与关键帧':[
  ('first','全能参考首帧','image','未指定'),('last','全能参考尾帧','image','未指定'),
  ('pins','锁定参考帧','pins','如 none,0,42'),('keyframe-until','约束结束比例','0:1:0.01','引擎默认'),
- ('ref-tokens','参考编码','full|codec|pcrg','full'),('ref-mask','参考遮罩','image','无'),
+ ('ref-tokens','参考编码','full|codec|pcrg','full'),('refDrop','参考降采样','decimal','自动'),('refSigma','PCRG Sigma','decimal','自动'),('ref-mask','参考遮罩','image','无'),
  ('ref-vlm-drop','跳过视觉编码','on|off','引擎默认'),('refmod','引用 RefMod','@refmod','无'),
- ('retention','参考强度','0:1:0.01','1'),('copies','参考份数','1:10:1','1')],
+ ('retention','参考强度','0:1:0.01','1'),('copies','参考份数','1:10:1','1'),('modules','更多 RefMod','memo','文件名:强度:份数，每行一个')],
  '音轨与续写':[
  ('audioFile','指定音轨','sound','沿用主面板'),('audioStart','锁定起点 (秒)','0:86400:0.01','0'),
- ('audioEnd','锁定终点 (秒)','0:86400:0.01','留空使用整轨'),('at','续写起始帧','-100000:100000:1','0'),
- ('soft','软约束','on|off','off'),('anchor2','第二段视频','video','无'),('at2','第二段起点','-100000:100000:1','0')],
+ ('audioEnd','锁定终点 (秒)','0:86400:0.01','留空使用整轨'),('at','续写起始帧','-2147483648:2147483647:1','0'),
+ ('soft','软约束','on|off','off'),('anchor2','第二段视频','video','无'),('at2','第二段起点','-2147483648:2147483647:1','0'),('anchorFrames','第二段帧数','1:2147483629:1','自动'),('anchorSoft','第二段软约束','on|off','off'),('anchorSilent','第二段静音','on|off','off')],
  '长视频':[
- ('longFrames','总帧数','5:100000:1','沿用右栏'),('window-frames','分窗帧数','5:10000:1','如 141'),
- ('window-overlap','相邻重叠帧','0:9999:1','自动'),('window-rope','位置编码','local|global','引擎默认'),
- ('window-blend','分窗融合','auto|average|pin|warmup','auto')],
+ ('longFrames','总帧数','5:2147483629:1','沿用右栏'),('window-frames','分窗帧数','5:2147483629:1','如 141'),
+ ('window-overlap','相邻重叠帧','0:2147483628:1','自动'),('window-rope','位置编码','local|global','引擎默认'),
+ ('window-blend','分窗融合','auto|average|pin|warmup','auto'),
+ ('warmSteps','预热步数','1:100000:1','自动'),('carry','分窗传递','decimal','自动')],
  '重绘与修复':[
- ('canvas','原始画面','visual','图片或视频'),('mask','黑白遮罩','visual','白色区域重绘，黑色保留'),
+ ('latentCanvas','潜空间画布','@latentFiles','未使用'),('canvas','原始画面','visual','图片或视频'),('mask','黑白遮罩','visual','白色区域重绘，黑色保留'),
  ('invert','反转遮罩','on|off','off'),('grow','扩张 (px)','0:2048:1','0'),('feather','羽化 (px)','0:2048:1','0'),
  ('denoise','重绘强度','0:1:0.01','1'),('diff-diffusion','差分扩散','auto|on|off','auto'),('facefix','FaceFix','on|off','off')],
  '结构与放大':[
  ('controlnet','ControlNet','@control','未使用'),('control','引导画面','visual','姿态 / 深度 / 边缘'),
  ('power','引导强度','0:10:0.05','1'),('start','开始比例','0:1:0.01','0'),('end','结束比例','0:1:0.01','1'),
- ('latent','潜空间放大','@latent','未使用'),('taoSteps','精修步数','1|2','2'),('taoDenoise','精修强度','0.01:1:0.01','0.5'),('split','两段步数','split','6+2'),('target','目标分辨率','size','1920x1088')],
+ ('latent','潜空间放大','@latent','未使用'),('taoSteps','精修步数','1|2','2'),('taoDenoise','精修强度','0.01:1:0.01','0.5'),('splitSigma','分割 Sigma','decimal','自动'),('latentScale','放大倍率','positive','沿用目标分辨率'),('split','两段步数','split','6+2'),('target','目标分辨率','size','1920x1088')],
  '创作工具':[
- ('tool','任务类型','still|image|ideogram|relay|seed|remake|refmod|wav','常规视频'),
+ ('tool','任务类型','still|image|ideogram|relay|seed|remake|refmod|wav|quantize|request','常规视频'),
  ('checkpoint','专用底模','@extra','H3 Image / Ideogram / Viggle'),
  ('picture','图片超分源','image','选择图片'),('imageScale','SeedVR2 倍率','1:8:0.1','2'),
+ ('concept','参考概念','word','自动'),('description','参考描述','memo','自动'),
+ ('refRetention','特征保留','retention','自动'),('dtype','存储类型','f32|f16|bf16','自动'),
+ ('quantFormat','量化格式','int4|nvfp4','int4'),('quantBase','量化底模','@extra','请选择模型'),
+ ('quantAct','激活校准文件','calibration','本地文件路径'),('quantHess','Hessian 目录','folder','本地目录'),
+ ('quantHadamard','Hadamard','none|16','引擎默认'),('quantAV','AV Lambda','decimal','引擎默认'),
+ ('quantKeep','保留 INT8 层','blocks','如 0,1,31-37'),('quantMerge','合并所选 LoRA','on|off','off'),
+ ('rawRequest','原生任务','@requests','models/requests'),
+ ('nativeFrom','原生参数来源','@latentFiles','models/latents'),
  ('from','导入参数来源','visual','有 Tela 元数据的图片或视频')]
 }
 GROUPS['图片参数']=[
  ('pictureVae','VAE','@pictureVae','自动'),('pictureText','文本编码','@pictureText','自动'),
- ('pictureLora','LoRA','@pictureLora','无'),('pictureStrength','强度','-2:2:0.05','1'),
+ ('image-vae','H3 图片 VAE','@pictureVae','自动'),('pictureLoad','加载方式','fold|branch','fold'),('pictureLora','LoRA','@pictureLora','无'),('pictureStrength','强度','-2:2:0.05','1'),
  ('snapback','保留背景','on|off','on'),('pictureQuant','精度','int8|bf16','自动')]
 GLOBAL=list(GROUPS)[:4]
 FIELDS={k:(g,t,a) for g,rows in GROUPS.items() for k,t,a,h in rows}
@@ -137,7 +151,7 @@ def validate_prompt_slots(slots):
     need(type(slots)==dict and set(slots)<=allowed,'提示词分栏无效')
     for slot in slots.values():
         need(type(slot)==dict and set(slot)=={'prompt','negative'} and type(slot['prompt'])==str
-             and len(slot['prompt'])<=32000,'提示词格式无效')
+             and '\0' not in slot['prompt'],'提示词格式无效')
         validate(dict(negative=slot['negative']))
 
 def switch_prompt(draft,patch):
@@ -147,37 +161,69 @@ def switch_prompt(draft,patch):
     slots[before]=dict(prompt=draft['prompt'],negative=draft['pro'].get('negative',''))
     saved=slots.pop(after,{})
     spec=dict(patch.get('pro',draft['pro']))
-    if 'negative' not in patch.get('pro',{}) or spec.get('negative')==draft['pro'].get('negative'):
+    if not ('prompt' in patch and 'pro' in patch) and ('negative' not in patch.get('pro',{}) or spec.get('negative')==draft['pro'].get('negative')):
         spec.pop('negative',None)
         if saved.get('negative'):spec['negative']=saved['negative']
     return dict(patch,promptSlots=slots,pro=spec,prompt=patch.get('prompt',saved.get('prompt','')))
 
+def budget(value):
+    need(type(value)==str and re.fullmatch(r'auto|[1-9]\d*(?:\.\d+)?(?:gb|mb)',value.lower()),'显存预算格式无效')
+    return value.lower()
+
+RENDER_OVERRIDES=frozenset('crf video-codec video-preset pix-fmt dit-quant text-quant vae-video-enc vae-video-dec attn attn-dense attn-sparse decoder'.split())
+
+def render_engine(p,settings):
+    overrides=p.get('pro',{}).get('renderOptions',{})
+    need(type(overrides)==dict and set(overrides)<=RENDER_OVERRIDES,'原生参数无效')
+    return {**settings,**validate(overrides,True)}
+
 def validate(o,glob=False):
-    need(type(o)==dict and len(json.dumps(o,ensure_ascii=False))<95000,'设置过长')
+    need(type(o)==dict and len(json.dumps({k:v for k,v in o.items() if k not in ('negative','shots')},ensure_ascii=False))<95000,'设置过长')
     for k,v in o.items():
+        if not glob and k=='renderOptions':
+            need(type(v)==dict and set(v)<=RENDER_OVERRIDES,'原生参数无效')
+            validate(v,True)
+            continue
+        if not glob and k=='extendSources':
+            need(type(v)==list,'续写列表无效')
+            for row in v:
+                need(type(row)==dict and set(row)<={'file','frames','at','soft','silent'} and
+                     isinstance(row.get('file'),str) and isinstance(row.get('soft',False),bool) and
+                     isinstance(row.get('silent',False),bool),'续写来源无效')
+                need(type(row.get('at',0))==int and abs(row.get('at',0))<=2147483647 and
+                     (row.get('frames') is None or type(row['frames'])==int and 0<row['frames']<=2147483647),'续写起点或帧数无效')
+            continue
         if not glob and k=='pictureLoras':
-            need(type(v)==list and len(v)<=63,'图片 LoRA 列表无效')
+            need(type(v)==list,'图片 LoRA 列表无效')
             for r in v:
-                need(type(r)==dict and set(r)=={'id','strength'} and isinstance(r['id'],str) and r['id'] and isinstance(r['strength'],str) and r['strength'],'图片 LoRA 格式无效')
+                need(type(r)==dict and {'id','strength'}<=set(r)<={'id','strength','load'} and r.get('load','fold') in ('fold','branch') and isinstance(r['id'],str) and r['id'] and isinstance(r['strength'],str) and r['strength'],'图片 LoRA 格式无效')
                 validate(dict(pictureLora=r['id'],pictureStrength=r['strength']))
             continue
         if not glob and k in ('extraLoras','refs','shots'):
-            need(type(v)==list and len(v)<=64 and all(type(r)==dict for r in v),'列表格式错误')
+            need(type(v)==list and all(type(r)==dict for r in v),'列表格式错误')
             if k=='extraLoras':
                 for row in v:
                     need(isinstance(row.get('id'),str) and row['id'] and row.get('load') in ('branch','fold','ref'),'LoRA 格式无效')
                     strength=row.get('strength')
-                    need(type(strength) in (int,float) and -2<=strength<=2,'LoRA 强度无效')
+                    need(type(strength) in (int,float) and abs(strength)<=3.4028234e38,'LoRA 强度无效')
                 need(len({row['id'] for row in v})==len(v),'请勿重复选择 LoRA')
             continue
         need(k in FIELDS and (FIELDS[k][0] in GLOBAL)==glob,'未知设置 '+k)
         _,title,a=FIELDS[k]
-        need(type(v)==str and '\0' not in v and len(v)<=(6000 if a=='memo' else 512),title+' 格式无效')
+        need(type(v)==str and '\0' not in v and (k=='negative' or len(v)<=(6000 if a=='memo' else 512)),title+' 格式无效')
         if not v:continue
         if '|' in a:need(v in a.split('|'),title+' 无效')
+        elif a in ('positive','decimal'):
+            need(re.fullmatch(r'[0-9]+(?:\.[0-9]+)?',v) and 0<=float(v)<float('inf') and (a=='decimal' or float(v)>0),title+' 格式无效')
+        elif a=='gpu':need(re.fullmatch(r'auto|off|(?:[1-9][0-9]|100)%?',v),title+' 格式无效')
+        elif a=='word':need(re.fullmatch(r'[A-Za-z0-9_-]+',v),title+' 格式无效')
+        elif a=='retention':need(re.fullmatch(r'(?:0(?:\.\d+)?|1(?:\.0+)?|[a-zA-Z][\w-]*)',v),title+' 格式无效')
+        elif k=='pictureStrength':need(re.fullmatch(r'-?\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?',v) and abs(float(v))<=3.4028234e38,'LoRA 强度无效')
         elif ':' in a:
             lo,hi,step=a.split(':')
             need(re.fullmatch(r'-?\d+(\.\d+)?',v) and float(lo)<=float(v)<=float(hi) and (step!='1' or v.lstrip('-').isdigit()),title+' 超出范围')
+        elif a=='calibration':need(Path(v).is_absolute() and Path(v).is_file(),'请选择本地校准文件')
+        elif a=='blocks':need(re.fullmatch(r'\d+(?:(?:-|\.\.)\d+)?(?:,\d+(?:(?:-|\.\.)\d+)?)*',v),'请检查 INT8 层编号')
         elif a=='weight':need(Path(v).suffix.lower()=='.safetensors' and not any(ord(c)<32 for c in v),title+' 格式无效')
         elif a=='folder':need(Path(v).is_absolute() and re.fullmatch('[A-Za-z]:',Path(v).drive) and Path(v).is_dir(),'请选择本机现有目录')
         elif a in TYPES or a.startswith('@'):need(not v.startswith('-') and not v.startswith('@'),title+' 无效')
@@ -197,33 +243,49 @@ def video_encoding(s,args,e):
             args.extend(['--video-preset',preset])
 
 def taomate(name):
-    return name.lower()=='upsampler.safetensors' or 'taomate' in name.lower()
+    path=Path(name)
+    try:
+        stat=path.stat()
+        kind,_,_=catalog.header_info(path,stat.st_mtime_ns,stat.st_size)
+        if kind:return kind=='taomate'
+    except OSError:pass
+    return path.name.lower()=='upsampler.safetensors' or 'taomate' in path.name.lower()
 
 def inventory(s):
-    found={k:{} for k in ('control','dial','latent','extra','refmod','pictureVae','pictureText','pictureLora')}
-    for k,folder,pattern in [('control','model_patches','h3.*control'),('dial','dials','.'),('dial','loras/dials','.'),
-        ('latent','latent_upscale_models','latent.*upscal'),('latent','diffusion_models','latent.*upscal'),('latent','upscale_models','latent.*upscal'),
-        ('pictureVae','vae','flux.?2'),('pictureText','text_encoders','qwen.*3.*vl.*8b'),
-        ('pictureLora','loras','.'),
-        ('extra','diffusion_models','viggle|ideogram|h3[-_ ]?image'),('refmod','refmods','.')]:
-        root=s.MODELS/folder
-        for f in root.rglob('*.safetensors'):
-            if f.is_file() and f.resolve().is_relative_to(root.resolve()) and (re.search(pattern,f.name,re.I) or (k=='latent' and taomate(f.name) and compat.supports(s,'taoSteps'))):
-                if k.startswith('picture'):
-                    found[k][f.relative_to(root).as_posix()]=str(f)
-                else:found[k][f.name]=str(f)
+    categories={'control':['model_patches'],'dial':['dials','loras/dials'],
+        'latent':['latent_upscale_models','diffusion_models','upscale_models'],
+        'pictureVae':['vae'],'pictureText':['text_encoders'],'pictureLora':['loras'],
+        'extra':['diffusion_models'],'refmod':['refmods'],'plato':['plato_keys'],'adapter':['loras','diffusion_models'],'requests':['requests'],'latentFiles':['latents']}
+    found={k:{} for k in categories}
+    for group,folders in categories.items():
+        from collections import Counter
+        rows=list(catalog.assets(s.MODELS,folders))
+        def short(rel):return rel if group.startswith('picture') else Path(rel).name
+        counts=Counter(short(rel).casefold() for _,_,rel,_,_ in rows)
+        for index,folder,rel,f,_ in rows:
+            key=short(rel)
+            if counts[key.casefold()]>1 or key in found[group]:
+                key=('ComfyUI/' if index else '')+folder+'/'+rel
+                while key in found[group]:key='./'+key
+            found[group][key]=str(f)
+    found['preset']={}
+    for folder in (Path(s.ENGINE)/'presets',s.MODELS/'presets'):
+        for preset in sorted(folder.glob('*.txt')):
+            if preset.is_file() and preset.resolve().is_relative_to(folder.resolve()):
+                found['preset'].setdefault(preset.name,str(preset))
     if s.desk:
         for job in s.desk.history(True):
-            if job.get('status')=='done' and extension(job['params'])=='.safetensors':
+            if job.get('status')=='done' and job['params'].get('pro',{}).get('tool')=='refmod':
                 found['refmod'][job['id']+'.safetensors']=str(s.job_dir(job)/label_file(job))
     return found
 def settings(s):
-    return dict(imageNegativeSupported=compat.supports(s,'prompt-neg'),ideogramMask=compat.version_at_least(s,(0,5,24)),groups=compat.settings_groups(s,GROUPS),globalGroups=GLOBAL,weights=inventory(s),root=str(s.MODELS),
+    weights=inventory(s)
+    return dict(checkpointFamilies={k:catalog.family(v) for k,v in weights['extra'].items()},windowDisablesCaches=compat.version_at_least(s,(0,5,24)),taoModels=[key for key,path in weights['latent'].items() if taomate(path)],imageNegativeSupported=compat.supports(s,'prompt-neg'),ideogramMask=compat.version_at_least(s,(0,5,24)),groups=compat.settings_groups(s,GROUPS),globalGroups=GLOBAL,weights=weights,root=str(s.MODELS),
                 previewSupported=compat.supports(s,'preview'),imagePreviewSupported=compat.supports(s,'preview'),sparkSupported=compat.supports(s,'spark'),
                 spectralSupported=compat.supports(s,'spectral'),spectralSpeed=compat.supports(s,'spectral-speed'),serveLoraSupported=compat.supports(s,'serve-lora'),
                 residentSupported=compat.supports(s,'resident'),detected=bool(getattr(s,'CAPS',None)))
 def extension(p):
-    return {'still':'.png','image':'.png','ideogram':'.png','seed':'.png','relay':'.png','refmod':'.safetensors','wav':'.wav'}.get(p.get('pro',{}).get('tool'),'.mp4')
+    return {'still':'.png','image':'.png','ideogram':'.png','seed':'.png','relay':'.png','refmod':'.safetensors','quantize':'.safetensors','request':'.safetensors','wav':'.wav'}.get(p.get('pro',{}).get('tool'),'.mp4')
 def target(p,key):
     return key+extension(p)
 def label_file(j):
@@ -290,14 +352,13 @@ def output_name(p,key,project,destination=None,reserved=()):
 def negative_prompt(s,p):
     x=p.get('pro',{})
     text=x.get('negative','')
-    if x.get('tool') in compat.IMAGE_TOOLS:
-        if x['tool']=='ideogram' or not text.strip() or float(p['cfg'])<=1 or not compat.supports(s,'prompt-neg'):
-            return ''
+    if float(p.get('cfg',1))<=1 or not text.strip() or not compat.supports(s,'prompt-neg'):return ''
+    if x.get('tool')=='ideogram':return ''
     return text
 
 def decorate(s,p,key,files,args,dst):
     x=validate(p.get('pro',{}))
-    e={k:v for k,v in validate(p.get('engine',{}),True).items() if compat.supports(s,k)}
+    e={k:v for k,v in validate(render_engine(p,p.get('engine',{})),True).items() if compat.supports(s,k)}
     if e.get('step-cache')=='liteca':
         if not compat.supports(s,'liteca'):e['step-cache']='off'
         e.pop('step-cache-thresh',None)
@@ -308,21 +369,46 @@ def decorate(s,p,key,files,args,dst):
         else:args.extend([flag,str(v)])
     def model(k,kind):
         f=files.get(k)
-        need(f and f['kind']==kind and f['installed'],'找不到模型 '+str(k))
+        need(f and (f['kind']==kind or kind=='video' and f['kind']=='audio') and f['installed'],'找不到模型 '+str(k))
         return f['path']
-    weights=inventory(s) if any(k in x for k in ('checkpoint','latent','controlnet','refmod','dial')) else {}
+    weights=inventory(s) if any(FIELDS.get(k,('','',''))[2].startswith('@') or k in ('dials','modules','pictureLoras') for k in x) or e.get('previewPath') else {}
     def weight(k):
         w=weights.get(FIELDS[k][2][1:],{}).get(x.get(k))
+        if not w and x.get(k):
+            matches=[path for path in weights.get(FIELDS[k][2][1:],{}).values() if Path(path).name.casefold()==Path(x[k]).name.casefold()]
+            need(len(matches)<2,'有多个同名模型，请按路径重新选择'+FIELDS[k][1])
         need(w,'请先安装并选择'+FIELDS[k][1])
         return w
     def m(k):return media(s,x[k],FIELDS[k][2])
     def finish():
         need(sum(len(a)+3 for a in args)<32000,'命令过长，请减少参考文件或缩短路径')
         return args+['-o',str(dst)]
+    if tool=='quantize':
+        args=[str(s.EXE),'quantize','--in',weight('quantBase'),'--format',x.get('quantFormat','int4'),'--models',str(s.MODELS),'--device',e.get('device','0')]
+        for k,flag in [('quantAct','act-scales'),('quantHess','hessians'),('quantHadamard','hadamard'),
+                       ('quantAV','av-lambda'),('quantKeep','keep-int8-blocks')]:
+            if x.get(k):put(flag,x[k])
+        if x.get('quantMerge')=='on':
+            adapters=list(x.get('extraLoras',[]))
+            if p.get('lora'):adapters.insert(0,dict(id=p['lora'],strength=p.get('strength',1)))
+            need(adapters and len({r['id'] for r in adapters})==len(adapters),'请检查要合并的 LoRA')
+            for row in adapters:
+                s.number(row['strength'],-3.4028234e38,3.4028234e38,'LoRA 强度')
+                args+=['--lora',model(row['id'],'lora')+':'+str(row['strength'])+':fold']
+        return finish()
+    if tool=='request':
+        args=[str(s.EXE),'render','--request',weight('rawRequest')]
+        return finish()
     if tool=='refmod':
         need(p['refs'],'请先添加参考素材')
         args=[str(s.EXE),'refmod','--models',str(s.MODELS),'--name',p.get('label') or key,'--device',e.get('device','0')]
-        for r in p['refs']:args+=['--ref',s.media(r['file'],r['type'])]
+        settings={r.get('slotId') or r['file']:r.get('size','') for r in x.get('refs',[])}
+        for r in p['refs']:
+            size=settings.get(r.get('slotId') or r['file'],'')
+            need(re.fullmatch(r'|match|max|\d+x\d+|\d+(?:\.\d+)?mp',size),'参考尺寸无效')
+            args+=['--ref',s.media(r['file'],r['type'])+(':'+size if size else '')]
+        for k in ('concept','description','dtype','refRetention'):
+            if x.get(k):put('retention' if k=='refRetention' else k,x[k])
         if x.get('mask'):put('mask',m('mask'))
         return finish()
     if tool in ('relay','seed'):
@@ -330,11 +416,10 @@ def decorate(s,p,key,files,args,dst):
         modelpath,decoder=s.upscale_files('relayvsr' if tool=='relay' else 'seedvr2-7b',e)
         need(upscale.usable(modelpath) and upscale.usable(decoder),'缺少超分模型或 VAE')
         scale='2' if tool=='relay' else x.get('imageScale','2')
-        args=[str(s.EXE),'render','-i',m('picture'),'--upscaler',modelpath.relative_to(s.MODELS).as_posix()+':x'+scale+':vae='+decoder.relative_to(s.MODELS).as_posix(),'--offline','--vram-budget',e.get('vram',p['vram'])]
+        args=[str(s.EXE),'render','-i',m('picture'),'--upscaler',upscale.model_arg(s.MODELS,modelpath)+':x'+scale+':vae='+upscale.model_arg(s.MODELS,decoder),'--offline','--vram-budget',e.get('vram',p['vram'])]
         return finish()
     if tool in ('image','ideogram','remake'):
         w=weight('checkpoint')
-        need(re.search(dict(image='h3[-_ ]?image',ideogram='ideogram',remake='viggle')[tool],Path(w).name,re.I),'专用底模与任务不匹配')
         if tool=='ideogram':
             args=[str(s.EXE),'render','--checkpoint',w,'--size',p['size'],'--seed',str(p['seed']),'--steps',str(p['steps']),'--sampler',p['sampler'],'--cfg',str(p['cfg'])]
             if x.get('pictureVae'):put('vae',weight('pictureVae'))
@@ -344,7 +429,7 @@ def decorate(s,p,key,files,args,dst):
             if mode=='ref':
                 for r in p['refs']:args+=['--ref',media(s,r['file'],'image')]
             if p.get('vram','auto')!='auto':
-                args+=['--vram-budget',s.option(p['vram'],['6gb','8gb','10gb','12gb','13gb','14gb','16gb'],'显存')]
+                args+=['--vram-budget',budget(p['vram'])]
         else:
             put('checkpoint',w)
             need(not p.get('lora'),'请关闭视频 LoRA，再使用专用底模')
@@ -356,9 +441,9 @@ def decorate(s,p,key,files,args,dst):
             for row in rows:
                 path=weights['pictureLora'].get(row['id'])
                 need(path,'找不到图片 LoRA '+row['id'])
-                args.extend(['--lora',path+':'+row['strength']+':fold'])
+                args.extend(['--lora',path+':'+row['strength']+':'+row.get('load',x.get('pictureLoad','fold'))])
         if tool=='remake':
-            need(sum(r['type']=='video' for r in p['refs'])==1 and (x.get('refmod') or any(r['type']=='image' for r in p['refs'])),'Remake 需要一段视频和人物图片')
+            need(sum(r['type']=='video' for r in p['refs'])==1 and (x.get('refmod') or x.get('modules') or any(r['type']=='image' for r in p['refs'])),'Remake 需要一段视频和人物图片')
             put('remake','on')
     if tool=='wav':need(mode=='dub','音频导出请先选择视频配音模式')
     if tool in ('still','image','ideogram'):
@@ -369,25 +454,40 @@ def decorate(s,p,key,files,args,dst):
     need(not x.get('from'),'请先读取来源参数或清空来源')
     if x.get('shift') and '--knots' in args and not x.get('knots'):
         i=args.index('--knots');del args[i:i+2]
+    if x.get('area') and '--size' in args:put('size',x['area']+'mp')
+    if x.get('preset'):args[2:2]=['--preset',weight('preset')]
+    if x.get('nativeFrom'):args[2:2]=['--from',weight('nativeFrom')]
+    for k in ('plato-key','dwd-adapter'):
+        if x.get(k):put(k,weight(k))
+    if x.get('hessians')=='on':
+        need(re.fullmatch(r'[a-zA-Z0-9_-]+',key),'任务编号无效')
+        put('capture-hessians',s.DATA/'hessians'/key)
+    if tool in ('image','still') and x.get('image-vae'):
+        put('image-vae','off' if x['image-vae']=='off' else weight('image-vae'))
     if e.get('vram'):put('vram-budget',e['vram'])
     if compat.supports(s,'preview') and tool in ('still','image'):
         put('preview','linear' if e.get('preview-image','on')=='on' else 'off')
     elif compat.supports(s,'preview') and tool not in ('wav','ideogram'):
-        serve_eligible=e.get('resident')=='serve' and compat.supports(s,'resident') and mode in ('ref','text') and compat.resident_pro(s,x)
+        serve_eligible=e.get('resident')=='serve' and compat.supports(s,'resident') and (mode in ('ref','text') or compat.version_at_least(s,(0,5,24))) and compat.resident_pro(s,x)
         preview=e.get('preview','off' if serve_eligible else 'linear')
         put('preview',preview)
         if preview!='off' and 'preview-scale' in e and compat.supports(s,'preview-scale'):put('preview-scale',e['preview-scale'])
+    if '--preview' in args and args[args.index('--preview')+1]!='off':
+        preview=weights['pictureVae'][e['previewPath']] if e.get('previewPath') else args[args.index('--preview')+1]
+        if e.get('previewFps'):preview+=':fps='+e['previewFps']
+        put('preview',preview)
+    if e.get('ref-cache')=='dna' and e.get('dnaSteps'):e['ref-cache']='dna:'+e['dnaSteps']
+    if x.get('window-frames') and compat.version_at_least(s,(0,5,24)):
+        for cache in ('step-cache','ref-cache'):e[cache]='off'
+        e.pop('step-cache-thresh',None)
     for k in ('ram-budget','gpu-limit','device','cuda-graph','swiglu-quant','spark-reblock-reuse','step-cache','step-cache-thresh','ref-cache','qkv-chunk','preload-codecs','refiner-residency','spill-dir','crf','pix-fmt'):
         if k in e:put(k,e[k])
     if extension(p)=='.mp4':
         video_encoding(s,args,e)
     if e.get('offline')=='on':args.append('--offline')
     if e.get('decoder') and tool!='ideogram':put('video-vae-decode',model(e['decoder'],'video'))
-    if tool!='ideogram' and e.get('vae-video-dec')=='fp16' and compat.options(s,'vae-video-dec',['fp16']):
-        decoder=files.get(e.get('decoder',p['video']),{})
-        need(decoder.get('id')=='v16' or decoder.get('quant')=='fp16','FP16 解码需要选择 FP16 视频 VAE')
     if tool!='ideogram':
-        te=files[p['text']]
+        te=files.get(p.get('text'),{}) if '--text-encoder' in args else {}
         text_default=te.get('quant') or {'awq':'nvfp4','te4':'w4a8','te8':'int8'}.get(p['text'],'')
         if text_default not in FIELDS['text-quant'][2].split('|'):text_default=''
         text=e.get('text-quant')
@@ -395,8 +495,7 @@ def decorate(s,p,key,files,args,dst):
         if e.get('dit-quant'):compat.quant_arg(s,args,'dit',e['dit-quant'])
     for k in ('vae-video-enc','vae-video-dec','attn','attn-dense','attn-sparse'):
         if k in e:compat.quant_arg(s,args,k,e[k])
-    if negative_prompt(s,p):
-        need(float(p['cfg'])>1,'负面提示词需要 CFG 大于 1')
+    if negative_prompt(s,p) and float(p['cfg'])>1:
         put('prompt-neg','@'+str(s.JOBS/(key+'.neg.txt')))
     if x.get('knots'):
         vals=list(map(float,x['knots'].split(',')))
@@ -425,42 +524,54 @@ def decorate(s,p,key,files,args,dst):
         elif mode_name=='speed' or '@' in tail:
             spectral=('fixed' if '@' in tail else 'on')+sep+tail
         put('spectral',spectral)
-    if x.get('dial'):put('dial',weight('dial')+':'+x.get('dialPower','1'))
+    blend=x.get('window-blend','')
+    if blend=='warmup' and (x.get('warmSteps') or x.get('carry')):blend+=':'+x.get('warmSteps','1')
+    if x.get('carry') and x.get('window-blend') in ('warmup','pin'):blend+=':'+x['carry']
+    if blend:put('window-blend',blend)
+    token=x.get('ref-tokens')
+    if token in ('codec','pcrg') and x.get('refDrop'):
+        put('ref-tokens',token+':'+x['refDrop']+(':'+x['refSigma'] if token=='pcrg' and x.get('refSigma') else ''))
+    if x.get('dial'):put('dial',weight('dial')+':'+x.get('dialPower','1')+(':hold' if x.get('dialHold')=='on' else ''))
+    for group,flag in [('dials','dial'),('modules','refmod')]:
+        for line in x.get(group,'').splitlines():
+            if not line.strip():continue
+            name,sep,spec=line.strip().partition(':')
+            file=weights[flag].get(name)
+            need(file and (not sep or re.fullmatch(r'-?\d+(?:\.\d+)?(?::hold)?' if flag=='dial' else r'\d+(?:\.\d+)?(?::\d+)?',spec)),'请检查文件名和强度 '+name)
+            args+=['--'+flag,file+sep+spec]
     if x.get('latent'):
-        if taomate(x['latent']):
+        if taomate(weight('latent')):
             need(compat.supports(s,'taoSteps'),'TaoMate-RefVSR requires Tela 0.5.24+')
             spec=':denoise='+x.get('taoDenoise','0.5')+':steps='+x.get('taoSteps','2')
             spec+=(':size='+x['target']) if x.get('target') else ':x2'
         else:
             spec=':'+x.get('split','6+2')+':size='+x.get('target','1920x1088')
+        if x.get('latentScale'):spec=spec.split(':size=')[0].removesuffix(':x2')+':x'+x['latentScale']
+        if x.get('splitSigma') and not taomate(weight('latent')):spec+=':split='+x['splitSigma']
         put('latent-upscaler',weight('latent')+spec)
     if x.get('longFrames'):
         need(x.get('window-frames') and mode!='dub','长视频需要设置分窗帧数')
         put('frames',x['longFrames'])
     if x.get('window-overlap'):need(int(x['window-overlap'])<int(x.get('window-frames',0)),'重叠帧数需小于分窗帧数')
-    if x.get('window-frames') or x.get('controlnet'):
-        need(e.get('step-cache','off')==e.get('ref-cache','off')=='off','分窗或结构控制需要关闭采样缓存和参考缓存')
+    if x.get('controlnet'):
+        need(e.get('step-cache','off')==e.get('ref-cache','off')=='off','结构控制需要关闭采样缓存和参考缓存')
     if x.get('extraLoras'):
         need(all(r['id']!=p.get('lora') for r in x['extraLoras']),'请勿重复选择 LoRA')
         if '--lora' in args and args[args.index('--lora')+1]=='none':
             i=args.index('--lora');del args[i:i+2]
         for r in x['extraLoras']:
             path=model(r['id'],'lora')
-            need(r['id']!='flowfl' or mode=='text','AnyFlow T2VA 仅用于文生视频')
-            need(not files[r['id']].get('mode') or files[r['id']]['mode']==compat.h3_family(mode,tool,files.get(p.get('dit'),{})),'LoRA 与底模不匹配')
-            if r['load']=='fold':
-                dit={'name':Path(w).name} if tool=='ideogram' else files[p['dit']]
-                need(dit.get('quant')=='int8' or 'int8' in dit['name'].lower(),'Fold 仅对 INT8 主模型开放')
-            args+=['--lora',path+':'+s.number(r['strength'],-2,2,'LoRA 强度')+':'+s.option(r['load'],['fold','branch','ref'],'加载方式')]
+            if r['load']=='fold':compat.check_fold(files.get(p.get('dit'),{}))
+            args+=['--lora',path+':'+s.number(r['strength'],-3.4028234e38,3.4028234e38,'LoRA 强度')+':'+s.option(r['load'],['fold','branch','ref'],'加载方式')]
     if mode=='ref':
-        if x.get('refmod'):put('refmod',weight('refmod')+':'+x.get('retention','1')+':'+x.get('copies','1'))
+        if x.get('refmod'):args+=['--refmod',weight('refmod')+':'+x.get('retention','1')+':'+x.get('copies','1')]
         if x.get('first') or x.get('last') or x.get('pins'):
             need(int(args[args.index('--frames')+1])>=5,'首尾帧至少需要 5 帧')
         for k,flag in [('first','first-frame'),('last','last-frame'),('ref-mask','ref-mask')]:
             if x.get(k):put(flag,m(k))
-        refs={r['file']:r for r in x.get('refs',[])}
+        refs={r.get('slotId') or r['file']:r for r in x.get('refs',[])}
         for i,raw in zip([i+1 for i,a in enumerate(args) if a=='--ref'],p['refs']):
-            r=refs.get(raw['file'],{})
+            r=refs.get(raw.get('slotId') or raw['file'],{})
             size=r.get('size','');window=r.get('window','')
             need(re.fullmatch(r'|match|max|\d+x\d+|\d+(?:\.\d+)?mp',size) and re.fullmatch(r'|\d+(?:[-,]\d+)?',window),'参考尺寸或分窗无效')
             need(not size or raw['type']=='image' or (raw['type']=='video' and size not in ('match','max')),'参考尺寸不适用')
@@ -476,13 +587,20 @@ def decorate(s,p,key,files,args,dst):
     if mode=='extend':
         args[args.index('--extend')+1]+=':at='+x.get('at','0') if x.get('at') else ''
         if x.get('soft')=='on':args[args.index('--extend')+1]+=':soft'
-        if x.get('anchor2'):args+=['--extend',m('anchor2')+':at='+x.get('at2','0')]
+        if x.get('anchor2'):args+=['--extend',m('anchor2')+(':'+x['anchorFrames'] if x.get('anchorFrames') else '')+':at='+x.get('at2','0')+(':soft' if x.get('anchorSoft')=='on' else '')+(':no-audio' if x.get('anchorSilent')=='on' else '')]
+        for row in x.get('extendSources',[]):
+            need(row['file'],'请选择续写视频')
+            suffix=(':'+str(row['frames']) if row.get('frames') else '')+':at='+str(row.get('at',0))
+            args+=['--extend',media(s,row['file'],'video')+suffix+(':soft' if row.get('soft') else '')+(':no-audio' if row.get('silent') else '')]
     if tool=='ideogram' and any(x.get(k) for k in ('canvas','mask','denoise','diff-diffusion')):
         need(compat.version_at_least(s,(0,5,24)),'Ideogram inpainting requires Tela 0.5.24+')
         for k in ('canvas','mask'):
             if x.get(k):media(s,x[k],'image')
     if x.get('canvas'):put('canvas',m('canvas'))
-    if x.get('mask') or x.get('denoise'):need(x.get('canvas'),'请指定重绘原始画面')
+    if x.get('latentCanvas'):
+        need(not x.get('canvas'),'请选择一种画布')
+        put('canvas',weight('latentCanvas'))
+    if x.get('mask') or float(x.get('denoise',1))<1:need(x.get('canvas') or x.get('latentCanvas'),'请指定重绘原始画面')
     if x.get('mask'):
         mask=m('mask')
         need(Path(mask).suffix in ('.png','.mp4'),'遮罩需要 PNG 或 MP4')
@@ -497,9 +615,9 @@ def decorate(s,p,key,files,args,dst):
     if x.get('shots'):
         for shot in x['shots']:
             need(set(shot)<=set(('prompt','frames','seed','cfg','prompt_neg')) and isinstance(shot.get('prompt'),str) and shot['prompt'].strip() and not shot['prompt'].startswith('@'),'请检查镜头描述')
-            s.number(shot['frames'],5,100000,'镜头帧数',True)
+            s.number(shot['frames'],5,2147483629,'镜头帧数',True)
             if 'seed' in shot:s.number(shot['seed'],-1,4294967295,'镜头种子',True)
-            if 'cfg' in shot:s.number(shot['cfg'],0,20,'镜头 CFG')
+            if 'cfg' in shot:s.number(shot['cfg'],0,3.4028234e38,'镜头 CFG')
         put('shots','@'+str(s.JOBS/(key+'.shots.json')))
     if compat.supports(s,'metadata'):put('metadata',e.get('metadata','sidecar'))
     put('prompt','@'+str(s.JOBS/(key+'.txt')))
@@ -544,9 +662,10 @@ def ops(desk,p,who):
                 next_draft=blank(pr['name'],gpu_blackwell(s))['draft']
                 if page=='image':
                     names=inventory(s)['extra']
-                    name=next((n for n in names if 'ideogram' in n.lower() and 'int8' in n.lower()),None)
-                    name=name or next((n for n in names if 'ideogram' in n.lower()),None)
-                    image=next((n for n in names if re.search('h3[-_ ]?image',n,re.I)),None)
+                    families={n:catalog.family(path) for n,path in names.items()}
+                    candidates=[n for n in names if families[n]=='ideogram']
+                    name=next((n for n in candidates if (catalog.identify(names[n])[2] or catalog.precision(n))=='int8'),next(iter(candidates),None))
+                    image=next((n for n in names if families[n]=='image'),None)
                     tool='ideogram' if name else 'image' if image else 'still'
                     spec={'tool':tool}
                     if name or image:spec['checkpoint']=name or image
@@ -575,10 +694,19 @@ def ops(desk,p,who):
         if a=='inspect':
             name=p['file']
             need(any(m['file']==name for m in pr['media']) or any(j.get('pid','local')==pid and target(j.get('params',{}),j['id'])==name for j in desk.history(True)),'请选本项目素材')
+            own=next((j for j in desk.history(True) if j.get('pid','local')==pid and target(j.get('params',{}),j['id'])==name),None)
+            if own and own.get('params',{}).get('mode') in ('text','ref','frames','dub','extend') and not own.get('assembly'):
+                saved={k:v for k,v in own['params'].items() if k in pr['draft'] and k not in
+                       ('view','label','promptSlots','upscaleSource','upscaleModel') and not k.startswith('upscale')}
+                if 'engine' in own['params']:
+                    saved.setdefault('pro',{}); saved['pro']=dict(saved['pro'])
+                    opts={k:v for k,v in own['params']['engine'].items() if k in RENDER_OVERRIDES and v}
+                    if opts:saved['pro']['renderOptions']=opts
+                return dict(tela_version='workspace',prompt=saved.get('prompt',''),workspace=saved)
             path=Path(media(s,name,'visual'))
             side=path.with_suffix('.json')
-            if name.startswith('H3_') and side.is_file() and not side.is_symlink() and side.stat().st_size<2000000:
-                obj=json.loads(side.read_text('utf8'))
+            if name.startswith('H3_') and side.is_file() and not side.is_symlink() and side.stat().st_size<=4*1024*1024:
+                obj=json.loads(side.read_text('utf-8-sig'))
             elif path.suffix=='.png':
                 from PIL import Image
                 with Image.open(path) as img:obj=json.loads(img.info.get('tela','{}'))
@@ -605,17 +733,12 @@ def ops(desk,p,who):
             for key in upscale.WEIGHTS:
                 if opts.get(key) and (changed_root or opts[key]!=previous.get(key)):
                     file=Path(opts[key])
-                    if file.is_absolute():
-                        need(file.is_relative_to(base),'请选择模型根目录内的 safetensors 文件')
-                        file=file.relative_to(base)
-                    opts[key]=file.as_posix()
+                    opts[key]=upscale.model_arg(base,file)
                     need(upscale.usable(upscale.checked_path(base,opts[key])),FIELDS[key][1]+' 文件不存在或为空')
             if changed_root:
                 need(not s.active and not desk.queue,'请在队列空闲时切换模型目录')
                 root(s,opts)
-            if not s.active and any(opts.get(k)!=previous.get(k) for k in set(opts)|set(previous) if k not in ('preview-image','preview')):
-                import runtime
-                runtime.stop()
+            # The next job compares its complete launch settings. Saving preferences does not evict the worker.
             desk.db['engine']=opts
             desk.record(who,'引擎设置','已应用')
         elif a=='order':
@@ -635,7 +758,7 @@ def ops(desk,p,who):
                 original=entry['params'];variants=[{}]
             else:
                 original=pr['draft'];variants=p['variants']
-            need(isinstance(variants,list) and 1<=len(variants)<=min(50-len(desk.queue),32),'批次或队列超出限制')
+            need(isinstance(variants,list) and bool(variants),'请添加批量任务')
             tasks=[]
             for variant in variants:
                 need(isinstance(variant,dict) and set(variant)<={'steps','seed','strength','cfg','sampler','lora','dit','prompt','label','loraAdjustment'},'批量参数无效')
@@ -644,7 +767,7 @@ def ops(desk,p,who):
                 if adj is not None:
                     need(isinstance(adj,dict) and type(adj.get('index')) is int and adj['index']>=0,'LoRA 编号无效')
                     idx=adj['index'];strength=adj.get('strength')
-                    need(type(strength) in (int,float) and -2<=strength<=2,'LoRA 强度超出范围')
+                    need(type(strength) in (int,float) and abs(strength)<=3.4028234e38,'LoRA 强度超出范围')
                     x=v.get('pro',{})
                     picture=x.get('tool') in ('ideogram','image')
                     if idx==0:
@@ -706,7 +829,7 @@ def ops(desk,p,who):
             desk.record(who,'整理素材',target or '未归档')
         elif a=='release':
             need(not s.active,'有任务运行中')
-            import catalog,runtime
+            import runtime
             runtime.release()
             catalog.header_info.cache_clear()
             desk.record(who,'释放显存')
@@ -767,7 +890,7 @@ def archive(desk,who,import_name=None):
             need(z.getinfo('project.json').file_size<5_000_000 and sum(o.file_size for o in z.infolist())<shutil.disk_usage(s.IN).free-2**30,'空间不足或项目过大')
             obj=json.loads(z.read('project.json'))
             from workspace import gpu_blackwell
-            pr=blank(str(obj['name'])[:58]+' 导入',gpu_blackwell(s))
+            pr=blank(str(obj['name'])+' 导入',gpu_blackwell(s))
             remap={}
             for m in obj['media']:
                 fn=m['file'];ext=Path(fn).suffix

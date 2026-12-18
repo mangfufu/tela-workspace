@@ -51,6 +51,26 @@ class ProjectTests(unittest.TestCase):
         snap=self.action('delete',target=target)
         return dict(target=target,expectedName=snap['deletedProjects'][target],deletedAt=snap['deletedTimes'][target],confirm=True)
 
+    def test_upscale_cache_location(self):
+        d=self.d
+        self.sample()
+        source=d.project['media'][0]['file']
+        d.project['draft']['upscaleSource']=source
+        request=dict(pid='local',rev=d.project['rev'],source=source)
+        original=dict(mode='relayvsr',source=source,label='Test',size='128x128')
+        cache=self.root/'cache'
+        cache.mkdir()
+        with patch.object(s,'upscale_params',return_value=original.copy()), \
+                patch.object(s,'build',return_value=['render','output']) as build:
+            d.db['engine']['cache']=str(cache)
+            d.submit(request,'Test',dry=True,upscale=True)
+            saved=build.call_args.args[0]
+            self.assertEqual(s.runtime.env_for(s,dict(params=saved))['TELA_CACHE'],str(cache))
+            d.db['engine'].pop('cache')
+            d.submit(request,'Test',dry=True,prepared=saved)
+            self.assertNotIn('cache',build.call_args.args[0]['engine'])
+            self.assertEqual(saved['engine']['cache'],str(cache))
+
     def test_move_and_new_install(self):
         path=self.sample()
         raw=(path/'project.tela').read_text('utf8')
@@ -98,7 +118,27 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual((text['prompt'],text['pro']['negative']),('lake','no glare'))
         self.assertEqual(edit(mode='ref')['prompt'],'')
         self.assertEqual(edit(pro={'tool':'still','canvas':''})['prompt'],'trees')
-        with self.assertRaises(ValueError):edit(promptSlots={'image:text':dict(prompt='short',negative='x'*6001)})
+        slots={'image:text':dict(prompt='字'*35000,negative='x'*6001)}
+        self.assertEqual(edit(promptSlots=slots)['promptSlots'],slots)
+        self.assertEqual(d.documents.read(d.project_dir())[0]['draft']['promptSlots'],slots)
+        with self.assertRaises(ValueError):edit(promptSlots={'image:text':dict(prompt='bad\0input',negative='')})
+
+    def test_user_limits(self):
+        name='项目名称很长'*12
+        self.action('new',name=name)
+        self.assertEqual(self.d.project['name'],name)
+        self.assertEqual(self.d.documents.read(self.d.project_dir())[0]['name'],name)
+        self.d.validate_folder('/'.join('f'+str(i) for i in range(30)))
+        with self.assertRaises(ValueError):self.d.validate_folder('a/b/../d')
+        pid=self.d.db['current']
+        for i in range(42):
+            self.d.action('edit',dict(pid=pid,rev=self.d.project['rev'],changes=dict(steps=i+10)),'手动')
+        self.assertEqual(len(self.d.changes[pid][0]),42)
+        self.d.db['events']=[dict(at=i,pid=pid,who='Test',what='edit',detail='') for i in range(270)]
+        self.d.record('Test','edit')
+        self.assertEqual(len(self.d.snapshot()['events']),271)
+        self.assertTrue(self.d.snapshot(100)['moreEvents'])
+        self.assertEqual(len(self.d.snapshot(100)['events']),100)
 
     def test_custom_weight_output(self):
         path=self.d.outputs_dir()/'adapter.safetensors'
