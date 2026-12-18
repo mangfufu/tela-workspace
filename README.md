@@ -16,8 +16,8 @@ You'll need Windows x64, an NVIDIA GPU and driver compatible with your Tela buil
    git clone https://github.com/mangfufu/tela-workspace.git
    ```
 
-2. Double-click **Tela Workspace.bat** (or **启动.bat**) in the repository root. If no engine is installed, the launcher downloads the [newest Tela release verified for this workspace](ui/tela_versions.py) from GitHub, checks its SHA-256 and installs it under `runtime/tela/`. If needed, it installs Pillow in a private environment under `runtime/python/`. Configure models separately.
-3. The launcher opens [the workspace](http://127.0.0.1:17861/) in your browser. Keep the console open and press Ctrl+C to stop the service. Launching again opens the running instance. The old `Tela Workspace.cmd` also works.
+2. Double-click **start.bat** in the repository root. If no engine is installed, the launcher downloads the [newest Tela release verified for this workspace](ui/tela_versions.py) from GitHub, checks its SHA-256 and installs it under `runtime/tela/`. If needed, it installs Pillow in a private environment under `runtime/python/`. Configure models separately.
+3. The launcher opens [the workspace](http://127.0.0.1:17861/) in your browser. Keep the console open and press Ctrl+C to stop the service. Launching again opens the running instance.
 
 **Existing installation** Set `TELA_HOME` to a folder containing `bin/tela.exe`. The launcher checks this location, the workspace root and then `runtime/tela/`, keeping existing versions. If the download fails, save the [official ZIP](https://github.com/sfumato-ai/tela/releases) matching the version and filename in the list beside the BAT without renaming it and retry.
 

@@ -6,9 +6,7 @@
 !/README*.md
 !/AGENTS.md
 !/requirements.txt
-!/Tela Workspace.cmd
-!/Tela Workspace.bat
-!/启动.bat
+!/start.bat
 !/ui/
 !/docs/
 /ui/*
