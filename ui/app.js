@@ -1685,7 +1685,7 @@ const srRemember=new Map()
 const activeFields=(model=d.upscaleModel)=>cfg.upscaleFields.filter(f=>!f.model||f.model===srFamily(model))
 const srId=f=>'sr'+f.field.slice(7)
 const srSnapshot=()=>JSON.stringify([live.pid,srSource,d.upscaleModel,...activeFields().map(f=>d[f.field])])
-const srMemory=(v)=>Number.parseFloat(v)/(/mib?$/.test(v)?1024:1)
+const srMemory=(v)=>Number.parseFloat(v)/(/mi?b$/i.test(v)?1024:1)
 const srMemoryLabel=v=>v==='auto'?'自动':Number(srMemory(v).toFixed(4))+' GB'
 const memoryLimit=f=>f.key==='budget'?Math.round((live?.gpu?.total||0)/1024):cfg.ramGiB
 function srValidate(){

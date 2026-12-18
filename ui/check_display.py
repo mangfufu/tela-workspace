@@ -462,6 +462,8 @@ def test():
             p.wait_for_function("()=>!srPlayer.seeking&&!wipeVideo.seeking&&Math.abs(srPlayer.currentTime-2.5)<.05&&Math.abs(wipeVideo.currentTime-2.5)<.05")
             p.click('#srOriginal')
             assert p.locator('#wipe').is_hidden() and p.evaluate('srPlayer.controls && wipeVideo.paused')
+            assert p.evaluate("['15872mb','15872MiB','15.5gb','15.5GiB','auto'].map(srMemoryLabel)") == ['15.5 GB']*4+['自动']
+            assert p.evaluate("srMemory('512MB')") == .5
             # Use a valid output ID for the simulated upscale and serve the blue test video.
             p.route('**/clip/H3_aaaa_0000.mp4',lambda route:route.fulfill(path=s.IN/files[1],content_type='video/mp4'))
             p.evaluate('''files=>{
