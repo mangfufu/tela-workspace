@@ -379,7 +379,9 @@ class Desk:
                 seq=packet[1] if packet and packet[0]==a['id'] else 0
                 argv=a.get('argv',[])
                 enabled='--preview' in argv and argv[argv.index('--preview')+1]!='off'
-                if a.get('cancel'):stage='正在取消'
+                if a.get('cancel'):
+                    stage='等待引擎结束' if s.process is not None and s.process is runtime.worker else '正在取消'
+                    if pct:stage+=' '+pct[-1]+'%'
                 running=dict(cancelling=bool(a.get('cancel')),mode=a.get('params',{}).get('mode',''),tool=(a.get('params',{}).get('pro') or {}).get('tool',''),preview=seq,previewEnabled=enabled,id=a['id'],start=a['start'],stage=stage,log=log,who=a['who'],label=a['label'],pid=a['pid'])
             events=(e for e in self.db['events'] if e['pid']==pid)
             if event_limit is not None:

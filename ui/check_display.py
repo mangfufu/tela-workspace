@@ -214,6 +214,14 @@ def check_monitor(browser,files):
         done=page.locator('.completedJobs .qitem').filter(has=page.locator('[data-inspect="'+job['id']+'"]'))
         assert done.count()==1 and '已完成' in done.inner_text() and '01:21' in done.inner_text()
         assert not done.locator('[data-cancel],[data-up],[data-down]').count()
+        assert page.evaluate('''()=>{
+            const feed=document.createElement('div')
+            const active={id:'busy',pid:live.pid,start:live.clock-1,cancelling:true}
+            drawQueue(feed,live,[active,{id:'queued',pid:live.pid}])
+            const rows=feed.querySelectorAll('.activeJobs .qitem')
+            return !rows[0].querySelector('[data-cancel]') && !!rows[0].querySelector('button:disabled')
+                && !!rows[1].querySelector('[data-cancel="queued"]:enabled')
+        }''')
         assert page.inner_text('#qcount')=='0'
         assert duration.input_value()=='5.5'
         assert page.locator('#download').get_attribute('title')=='另存为'

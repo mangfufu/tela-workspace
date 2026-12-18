@@ -281,7 +281,7 @@ window.segmentsUI=(()=>{
   view.innerHTML='<div id="sgStrip">'+button('Prev','‹',!offset)+rows.slice(offset,offset+3).map((r,i)=>card(r,i+offset)).join('')+button('Next','›',offset+3>=count)+'</div><div id="sgRuler">'+ruler()+'</div><footer><span>'+completed+' / '+count+'</span><span>'+Number(sec(total()).toFixed(2))+' s</span><span class="fill"></span>'+
     button('AddRef',T('加入参考','Add to references'))+
     button('Locate',T('定位当前段','Go to active clip'),!locked||model.status==='merging')+
-    (locked?(model.status==='merging'?T('合成中','Merging'):button('Pause',model.pause?T('继续','Resume'):T('本段后暂停','Pause after clip'))+button('Cancel',T('停止','Stop'))):
+    (locked?(model.status==='merging'?T('合成中','Merging'):model.stop?button('Cancel',T('正在停止','Stopping'),true):button('Pause',model.pause?T('继续','Resume'):T('本段后暂停','Pause after clip'))+button('Cancel',T('停止','Stop'))):
      editing?button('Start',T('生成全部','Render all')):(!ready?button('Resume',T('继续生成','Resume')):'')+
      button('Merge',T('合成','Merge'),!ready))+'</footer>'
   for(const v of view.querySelectorAll('video'))clipPlayer(v)

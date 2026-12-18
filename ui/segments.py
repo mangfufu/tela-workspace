@@ -234,6 +234,7 @@ def edit(desk, p, who):
             file,src = source(desk,p.get('source') or project['draft'].get('view'))
             return dict(file=file,**probe(src,details=True))
         require(p.get('group')==group.get('id'),'分段方案已变更')
+        if op=='cancel' and group.get('stop'):return desk.snapshot()
         if op in ('pause','cancel','resume') and getattr(desk,'segment_owner',None)==pid:
             require(group['status']!='merging','正在合成')
             if op=='cancel':

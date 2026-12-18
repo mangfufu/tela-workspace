@@ -962,6 +962,8 @@ const englishLabels={
  "编码提示词": "Encoding prompt",
  "超分": "Upscale",
  "生成中": "Generating",
+ "正在取消": "Cancelling",
+ "等待引擎结束": "Waiting for engine",
  "输出目录已变更": "Output folder changed",
  "请重新打开设置": "Reopen settings",
  "开始渲染": "Starting render",

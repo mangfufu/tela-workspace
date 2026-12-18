@@ -113,6 +113,7 @@ def check():
             assert len(desk.queue)==1 and len(list(s.IN.glob('*.mp4')))==3
             req['group']=desk.project['segments']['id']
             seg.edit(desk,dict(req,act='cancel'),'Test')
+            seg.edit(desk,dict(req,act='cancel'),'Test')
             for _ in range(100):
                 if not desk.segment_owner:break
                 time.sleep(.05)

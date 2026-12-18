@@ -60,11 +60,12 @@ def stop():
     while _parked:terminate(_parked.popitem()[1][0])
 
 def cancel(job,proc):
-    # Native image calls are blocking and video DELETE rejects active jobs.
-    # Drain an in-flight reply before reusing the stream. A second click aborts.
-    force=job.get('cancel',False)
+    # Queue, segment and API requests may all target the same render.
+    # Only a one-shot process belongs to the job. Shared workers outlive it.
+    if job.get('cancel'):return
     job['cancel']=True
-    if proc is not None and (proc is not worker or force) and proc.poll() is None:proc.terminate()
+    if proc is None or proc is worker or any(proc is p for p,_ in _parked.copy().values()):return
+    if proc.poll() is None:proc.terminate()
 
 atexit.register(stop)
 
@@ -469,7 +470,9 @@ def picture_serve(s,j,args,dst,log):
                     return 1
                 _write_serve_metadata(s,j,args,dst,log)
                 return 0
-            if event.startswith(b'error '):raise ValueError(event[6:].decode('utf8','replace'))
+            if event.startswith(b'error '):
+                if j.get('cancel'):return 1
+                raise ValueError(event[6:].decode('utf8','replace'))
             log.write(event+b'\n');log.flush()
         if j.get('cancel'):return 1
         raise ValueError('图片引擎已退出，请查看 local-ui/ideogram.log')
@@ -542,6 +545,7 @@ def serve(s,j,args,dst,log):
             except OSError:pass
             time.sleep(.5)
         else:raise ValueError('等待模型服务超时')
+        if j.get('cancel'):return 1
         log.write(f"serve pid={worker.pid} reuse={int(reuse)}\n".encode());log.flush()
         if dst.suffix.lower()=='.png':
             endpoint='edits' if body.get('refs') or body.get('canvas') else 'generations'
@@ -559,14 +563,28 @@ def serve(s,j,args,dst,log):
             return 0
         route='/v1/videos/'+request('/v1/videos',body,'POST')['id']
         last=None
+        delete_sent=False
         while True:
+            if j.get('cancel') and not delete_sent:
+                # Tela can remove queued jobs. On 409 keep polling until the
+                # active job finishes, then delete its output without saving.
+                delete_sent=True
+                try:
+                    request(route,method='DELETE')
+                    return 1
+                except (ValueError,OSError):
+                    log.write(b'serve cancellation pending\n');log.flush()
             state=request(route)
+            if state['status'] in ('cancelled','canceled'):return 1
             if state['status']=='failed':raise ValueError(str(state.get('error')))
             if state['status']=='completed':
-                if not j.get('cancel'):request(route+'/content',file=dst)
+                downloading=not j.get('cancel')
+                if downloading:request(route+'/content',file=dst)
                 try:request(route,method='DELETE')
                 except (ValueError,OSError):pass
-                if j.get('cancel'):return 1
+                if j.get('cancel'):
+                    if downloading:dst.unlink(missing_ok=True)
+                    return 1
                 _write_serve_metadata(s,j,args,dst,log)
                 return 0
             percent=int(state.get('progress') or 0)

@@ -402,7 +402,7 @@ function drawQueue(feed,a,active){
  function taskRow(j,i,done){
   const id=esc(j.id),pid=j.pid||'local'
   const order=!done&&!j.start&&pid===a.pid?'<button data-up="'+id+'" title="上移">↑</button><button data-down="'+id+'" title="下移">↓</button>':''
-  const cancel=done?'':'<button class="danger" data-cancel="'+id+'">'+(live.running?.id===id&&live.running.cancelling?(englishUI?'Force stop':'强制停止'):'取消')+'</button>'
+  const cancel=done?'':j.cancelling?'<button disabled title="'+(englishUI?'Waiting for the engine to finish. The result will be discarded.':'等待引擎结束当前任务，结果将丢弃。')+'">'+(englishUI?'Cancelling':'取消中')+'</button>':'<button class="danger" data-cancel="'+id+'">取消</button>'
   const duration=done?renderTime(j):j.start?elapsed(a.clock-j.start):''
   return '<div class="qitem"><span class="mono">'+(done?icon('check'):pad(i+1))+'</span><span>'+esc(j.who||'')+'</span><span>'+esc(a.projects[pid]||'')+'</span><span class="cut">'+esc(j.label||j.outputName||j.id)+'</span><span>'+esc(done?uiText(stat.done):j.stage||'等待')+'</span><time>'+duration+'</time>'+order+'<button data-inspect="'+id+'" title="查看任务参数">'+icon('sliders')+'</button>'+cancel+'</div>'
  }
@@ -2055,7 +2055,7 @@ $('#feed').onclick=safe(async e=>{
  const move=e.target.closest('[data-up],[data-down]')?.dataset
  if(move)return studioAction('order',{id:move.up||move.down,delta:move.up?-1:1})
  const cancel=e.target.closest('[data-cancel]')?.dataset.cancel
- if(cancel&&askUI(live.running?.id===cancel&&live.running.cancelling?(englishUI?'Force stop and unload this model?':'强制停止并卸载这个模型？'):'取消这项渲染任务？'))return act('cancel',{id:cancel})
+ if(cancel&&askUI('取消这项渲染任务？'))return act('cancel',{id:cancel})
  const id=e.target.closest('[data-inspect]')?.dataset.inspect
  if(!id)return
  const job=jobs.find(j=>j.id===id)

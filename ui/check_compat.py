@@ -81,10 +81,16 @@ def test_workers():
         runtime.cancel(job,a)
         assert job['cancel'] and not a.terminate.called and not b.terminate.called
         runtime.cancel(job,a)
-        assert a.terminate.called and not b.terminate.called
-        a.poll.return_value=1
+        runtime.cancel({},b)
+        assert runtime.loaded() and not a.terminate.called and not b.terminate.called
+        single=Mock()
+        single.poll.return_value=None
+        job={}
+        runtime.cancel(job,single)
+        runtime.cancel(job,single)
+        single.terminate.assert_called_once()
         runtime.release()
-        assert b.terminate.called and not runtime.loaded()
+        assert a.terminate.called and b.terminate.called and not runtime.loaded()
 
 def test():
     test_workers()
@@ -377,6 +383,40 @@ def test():
                             assert (folder/'loras'/alias).samefile(shared_files[adapter]['path'])
                     assert len(stack(posts[-1]))==2 and len(posts)==3
                     assert launch.call_count==1 and log.getvalue().count(b'reuse=1')==2
+                    # Cancel through the same bridge as the queue, then reuse
+                    # the very same process for a successful render.
+                    from urllib.error import HTTPError
+                    for scenario in ('queued','in_progress','downloading'):
+                        job=dict(id=scenario,params=params)
+                        calls=[]
+                        def cancel_twice():
+                            runtime.cancel(job,s.process)
+                            runtime.cancel(job,s.process)
+                        def cancelling(req,timeout):
+                            action=req.method
+                            if req.full_url.endswith('/health'):return reply(req,timeout)
+                            if req.full_url.endswith('/content'):
+                                assert scenario=='downloading'
+                                cancel_twice()
+                                return Response(b'video')
+                            calls.append(action)
+                            if action=='POST':
+                                if scenario!='downloading':cancel_twice()
+                                return Response(b'{"id":"test"}')
+                            if action=='DELETE' and scenario=='in_progress' and len(calls)==2:
+                                raise HTTPError(req.full_url,409,'busy',{},Response(b'in_progress'))
+                            if action=='GET' and scenario=='in_progress' and calls.count('GET')==1:
+                                return Response(b'{"status":"in_progress","progress":42}')
+                            return Response(b'{"status":"completed"}')
+                        target=Path(root)/(scenario+'.mp4')
+                        with patch('urllib.request.build_opener',return_value=Mock(open=cancelling)),patch('time.sleep'):
+                            assert runtime.serve(s,job,argv,target,log)==1
+                        assert not target.exists()
+                        assert calls=={'queued':['POST','DELETE'],
+                                       'in_progress':['POST','DELETE','GET','GET','DELETE'],
+                                       'downloading':['POST','GET','DELETE']}[scenario]
+                    assert runtime.serve(s,dict(id='next',params=params),argv,Path(root)/'next.mp4',log)==0
+                    assert launch.call_count==1 and not proc.terminate.called
                 finally:
                     runtime.stop()
                     if isinstance(proc.request_models,runtime.RequestModels):proc.request_models.temp.cleanup()
