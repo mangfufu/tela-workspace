@@ -30,6 +30,12 @@ class Handler(BaseHTTPRequestHandler):
 
 fixture_data = fixture()
 if __name__ == '__main__':
+    with patch.object(launch.sys,'argv',['launch.py','--prepare','--quiet']), patch.object(launch,'running',return_value=True) as online, patch.object(launch,'engine',return_value=launch.ROOT) as engine, patch.object(launch,'python_env',return_value=Path(launch.sys.executable)) as python:
+        assert launch.main()==0 and not engine.called
+        online.return_value=False
+        assert launch.main()==10
+        python.return_value=launch.ROOT/'runtime/python/Scripts/python.exe'
+        assert launch.main()==11
     versions = {v: ('demo.zip', 'stamp') for v in ('v0.5.9', 'v0.5.23', 'v0.5.8')}
     assert launch.latest_compatible(versions) == ('v0.5.23', 'demo.zip', 'stamp')
     with TemporaryDirectory(prefix='Tela 测试 ') as tmp, patch.dict(os.environ, TELA_HOME=''), \

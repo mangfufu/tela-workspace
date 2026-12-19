@@ -17,7 +17,7 @@ Tela Workspace 是 [Tela](https://github.com/sfumato-ai/tela) 的非官方 Windo
    ```
 
 2. 双击仓库根目录的 **start.bat**。如果没找到引擎，启动器会从 GitHub 下载[当前工作台已验证的最新 Tela 版本](ui/tela_versions.py)，校验 SHA-256 后安装到 `runtime/tela/`。缺少 Pillow 时会在 `runtime/python/` 创建独立环境。模型需另行配置。
-3. 浏览器会自动打开 [工作台](http://127.0.0.1:17861/)。使用期间保留启动窗口，按 Ctrl+C 关闭服务。再次双击会打开已运行的工作台。
+3. 启动器完成检查后退出，工作台服务在原窗口运行并自动打开[网页](http://127.0.0.1:17861/)。使用期间请保留窗口，按 Ctrl+C 结束服务。再次双击会打开已运行的工作台。
 
 **已有引擎** 可将 `TELA_HOME` 指向包含 `bin/tela.exe` 的目录。启动器依次检查该变量、工作台根目录、`runtime/tela/`，保留现有版本。若 GitHub 下载失败，将[官方发布页](https://github.com/sfumato-ai/tela/releases)中与清单版本、文件名一致的 ZIP 原样放在 BAT 旁边重试。
 

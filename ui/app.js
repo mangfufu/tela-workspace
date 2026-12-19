@@ -110,15 +110,21 @@ async function flush(){
  ++tick
  const changes=pending;pending={}
  const base=Object.fromEntries(keys.map(k=>[k,live.project.draft[k]]))
- writing=api('/api/edit',{pid:live.pid,rev:live.project.rev,promptMode:promptMode(live.project.draft),base,changes}).then(a=>{
+ writing=api('/api/edit',{pid:live.pid,rev:live.project.rev,promptMode:promptMode(live.project.draft),base,changes,compact:true}).then(a=>{
+   if(a.edited)a={...live,seq:a.seq,project:{...live.project,rev:a.rev,draft:{...live.project.draft,...a.edited}}}
    let merged=Object.keys(a.project.draft).some(k=>!(k in changes)&&JSON.stringify(a.project.draft[k])!==JSON.stringify(live.project.draft[k]));live=a;d={...a.project.draft,...pending};$('#saved').innerHTML=icon('check');$('#saved').title='草稿已同步';syncBar()
    if(!Object.keys(pending).length&&(merged||!(keys.length===1&&keys[0]==='prompt'&&d.prompt===$('#prompt').value)))paint()
  }).catch(e=>{
    pending={...changes,...pending};$('#saved').textContent='未保存'
    if(/同一项|项目已切换/.test(e.message)){conflict=true;resolveConflict()}
+   else if(!delay)delay=setTimeout(safe(flush),2000)
    throw e
  }).finally(()=>{writing=false})
  await writing
+ if(deferredState&&!Object.keys(pending).length&&!conflict){
+  const latest=deferredState;deferredState=null
+  if(latest.seq>=live.seq)await apply(latest,false)
+ }
 }
 async function resolveConflict(){
  const a=await api('/api/live')
@@ -208,10 +214,93 @@ async function sync(force=false){
  const n=++tick,a=await api('/api/live?recent='+(tab==='events'?eventLimit:100))
  if(n===tick)await apply(a,force)
 }
+// Keep the transport baseline independent of local drafts and action replies.
+// Never interpret a model, folder or asset name as a prototype property.
+function mergeDelta(base,changes){
+ for(const [path,...args] of changes){
+  let parent=base
+  for(const k of path.slice(0,-1)){
+   if(!Object.hasOwn(parent,k))throw Error('Missing state')
+   parent=parent[k]
+  }
+  const k=path.at(-1)
+  if(!args.length)delete parent[k]
+  else if(args.length===1)Object.defineProperty(parent,k,{value:args[0],writable:true,enumerable:true,configurable:true})
+  else{
+   const [at,count,items]=args,list=parent[k]
+   if(!Array.isArray(list)||!Object.hasOwn(parent,k))throw Error('Missing list')
+   parent[k]=list.slice(0,at).concat(items,list.slice(at+count))
+  }
+ }
+}
+let connection,reconnect,deferredState,failures=0
+const eventInfo=()=>({tab:window.workspaceAgent.tab,visible:!document.hidden,focus:document.hasFocus(),recent:eventLimit})
+function announce(){
+ if(connection)api('/api/ui',{op:'presence',...eventInfo()}).catch(()=>{})
+}
+for(const name of ['focus','blur'])window.addEventListener(name,announce)
+document.addEventListener('visibilitychange',announce)
+window.addEventListener('pagehide',()=>{
+ clearTimeout(reconnect)
+ connection?.abort();connection=null
+})
+window.addEventListener('pageshow',e=>{if(e.persisted&&cfg)watch()})
 async function watch(){
- try{if(Object.keys(pending).length&&!writing&&!delay&&!conflict)await flush();await sync()}
- catch(e){$('#online').className='off';$('#online').textContent=e.message.includes('重启')?'服务已重启，请刷新':'连接中断'}
- finally{setTimeout(watch,document.hidden?1500:450)}
+ clearTimeout(reconnect)
+ connection?.abort()
+ const ctrl=connection=new AbortController()
+ let reader,base,buffer=''
+ try{
+  const res=await fetch('/api/events',{method:'POST',headers:{'X-Local-UI':key,'Content-Type':'application/json'},
+   body:JSON.stringify(eventInfo()),signal:ctrl.signal,cache:'no-store'})
+  if(res.status===403)throw Error('服务已重启，请刷新')
+  if(!res.ok)throw Error('连接中断')
+  reader=res.body.pipeThrough(new TextDecoderStream()).getReader()
+  while(connection===ctrl){
+   const {done,value}=await reader.read()
+   if(done)break
+   buffer+=value
+   let end
+   while((end=buffer.indexOf('\n'))>=0&&connection===ctrl){
+    const msg=JSON.parse(buffer.slice(0,end))
+    buffer=buffer.slice(end+1)
+    if(msg.command){
+     window.workspaceAgent.execute(msg.command).catch(e=>say(e.message))
+     continue
+    }
+    if(msg.snapshot)base=msg.snapshot
+    else mergeDelta(base,msg.delta)
+    base.clock=msg.clock
+    failures=0
+    if(conflict||writing||Object.keys(pending).length){
+     deferredState=structuredClone(base)
+     continue
+    }
+    deferredState=null
+    if(live&&base.seq<live.seq)continue
+    const first=!live
+    await apply(structuredClone(base),!!msg.snapshot)
+    if(first){
+     if(location.hash==='#upscale')openSuper(d.upscaleSource,true)
+     checkStartupUpdates()
+    }
+   }
+  }
+ }catch(e){
+  if(ctrl.signal.aborted)return
+  if(e.message.includes('重启')){
+   $('#online').className='off';$('#online').textContent='服务已重启，请刷新'
+   connection=null
+   return
+  }
+ }finally{
+  ctrl.abort()
+  if(connection===ctrl){
+   connection=null
+   $('#online').className='off';$('#online').textContent='连接中断'
+   reconnect=setTimeout(watch,Math.min(8000,400*2**Math.min(failures++,5)))
+  }
+ }
 }
 let releasingMemory=false
 async function releaseMemory(){
@@ -388,7 +477,7 @@ function drawFeed(){
  const html=banner+a.events.map(e=>row(new Date(e.at*1000).toTimeString().slice(0,8),e.who,e.what,e.detail,e.job)).join('')+
   (a.moreEvents?'<button id="moreEvents" class="linebtn">'+(englishUI?'Show earlier activity':'查看更早记录')+'</button>':'')
  if(feed.rendered!==html||feed.querySelector('pre')){feed.rendered=html;feed.innerHTML=html
-  if(a.moreEvents)bind('moreEvents',()=>{eventLimit+=100;return sync(true)})
+  if(a.moreEvents)bind('moreEvents',()=>{eventLimit+=100;announce()})
  }
 }
 // A server still running the previous version has only the startup event.
@@ -1738,7 +1827,7 @@ function library(scope='plans'){
   $$('[data-folder]').forEach(b=>b.onclick=safe(()=>api('/api/folder',{id:b.dataset.folder})))
  }
  for(let id of ['local','all','plans']){bind(id,()=>library(id));$('#'+id).classList.toggle('on',scope===id)}
- bind('rescan',async()=>{cfg=await api('/api/state');syncSuperModels();paint();if($('#models'))draw()})
+ bind('rescan',async()=>{cfg=await api('/api/state?rescan=1');syncSuperModels();paint();if($('#models'))draw()})
  $('#query').oninput=draw;draw()
 }
 const reel=$('#reel')
@@ -2971,7 +3060,6 @@ async function boot(){
  initSuperControls()
  $('#version').textContent=cfg.version.replace('sfumato tela','Tela')
  $('#device').textContent=cfg.gpu
- await sync(true);if(location.hash==='#upscale')openSuper(d.upscaleSource,true);watch()
- checkStartupUpdates()
+ watch()
 }
 document.addEventListener('DOMContentLoaded',safe(boot),{once:true})

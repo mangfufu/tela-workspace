@@ -246,12 +246,12 @@ def video_encoding(s,args,e):
 def taomate(name):
     path=Path(name)
     try:
-        stat=path.stat()
-        kind,_,_=catalog.header_info(path,stat.st_mtime_ns,stat.st_size)
+        kind,_,_=catalog.identify(path)
         if kind:return kind=='taomate'
     except OSError:pass
     return path.name.lower()=='upsampler.safetensors' or 'taomate' in path.name.lower()
 
+@catalog.indexed
 def inventory(s):
     categories={'control':['model_patches'],'dial':['dials','loras/dials'],
         'latent':['latent_upscale_models','diffusion_models','upscale_models'],
@@ -833,7 +833,7 @@ def ops(desk,p,who):
             need(not s.active,'有任务运行中')
             import runtime
             runtime.release()
-            catalog.header_info.cache_clear()
+            catalog.clear_index()
             desk.record(who,'释放显存')
             return dict(desk.snapshot(),memoryCleared=True)
         else:raise ValueError('未知操作')

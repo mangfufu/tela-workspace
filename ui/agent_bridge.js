@@ -98,12 +98,7 @@
   await wait(s.delay??100)
   return el.isConnected?describe(el):{target:s.target,closed:true}
  }
- async function poll(){
-  const info={tab,visible:!document.hidden,focus:document.hasFocus()}
-  try{
-   if(!live)return
-   const cmd=await api('/api/ui',{...info,op:'poll'})
-   if(!cmd.id)return
+ async function execute(cmd){
    const result={tab,completed:0,values:[]}
    try{
     if(cmd.pid!==live.pid||cmd.rev!==live.project.rev||conflict)throw Error('Refresh the tab and reload status')
@@ -116,9 +111,7 @@
     if(Object.keys(pending).length)await flush()
    }catch(e){result.error=e.message}
    result.rev=live.project.rev
-   await api('/api/ui',{...info,op:'ack',id:cmd.id,result})
-  }catch{}
-  finally{setTimeout(poll,document.hidden?1600:700)}
+   await api('/api/ui',{tab,op:'ack',id:cmd.id,result})
  }
- poll()
+ window.workspaceAgent={tab,execute}
 })()

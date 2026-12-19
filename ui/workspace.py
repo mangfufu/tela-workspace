@@ -1,5 +1,5 @@
 """One local, shared workstation. Only validated Tela jobs are executable."""
-import project_files
+import project_files, agent_bridge
 import upscale as sr, production as pro, runtime
 import copy,hashlib,json,time,os,re,shutil,subprocess,secrets,threading
 from pathlib import Path
@@ -325,6 +325,7 @@ class Desk:
         t=self.path.with_suffix('.tmp')
         t.write_text(json.dumps(self.db,ensure_ascii=False),encoding='utf8')
         t.replace(self.path)
+        agent_bridge.notify(self)
     def record(self,who,what,detail='',pid=None,**meta):
         self.counter+=1
         self.db['events'].insert(0,dict(at=time.time(),pid=pid or self.db['current'],who=who,what=what,detail=detail,**meta))
@@ -337,6 +338,7 @@ class Desk:
                     v=subprocess.check_output(['nvidia-smi','--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu','--format=csv,noheader,nounits'],text=True,timeout=5,creationflags=subprocess.CREATE_NO_WINDOW)
                     self.gpu=dict(zip(['load','used','total','temp'],map(lambda x:round(float(x)),v.splitlines()[0].split(','))))
                 except (OSError,ValueError,subprocess.SubprocessError):self.gpu={}
+                agent_bridge.notify(self)
                 time.sleep(3 if active else 6)
             else:
                 time.sleep(5)
@@ -812,7 +814,8 @@ class Desk:
                         kind=next((t for t,v in s.kinds.items() if Path(patch[k]).suffix in v),'')
                         s.check(kind,'素材类型无效')
                         s.media(patch[k],kind)
-                if p.get('rev')!=proj['rev']:
+                same_revision=p.get('rev')==proj['rev']
+                if not same_revision:
                     s.check(all(p.get('base',{}).get(k)==d[k] or v==d[k] for k,v in patch.items()),'同一项刚被其他窗口修改，已保留本次输入')
                     if 'prompt' in patch or 'promptSlots' in patch:
                         s.check(p.get('promptMode')==pro.prompt_mode(d),'同一项刚被其他窗口修改，已保留本次输入')
@@ -837,6 +840,10 @@ class Desk:
                     prev=next(iter(self.db['events']),None)
                     if who=='手动' and changed==['prompt'] and prev and prev['pid']==pid and prev['who']==who and prev['what']=='编辑提示词' and time.time()-prev['at']<8:self.db['events'].pop(0)
                     self.record(who,'编辑提示词' if changed==['prompt'] else '调整工作台','  '.join(changes),fields=changed,rev=proj['rev'])
+                # Browser edits can be acknowledged against the exact draft sent.
+                # Merged edits and legacy/API clients still need a complete snapshot.
+                if same_revision and p.get('compact') is True:
+                    return dict(edited=copy.deepcopy(patch),rev=proj['rev'],seq=self.counter)
             elif path=='pause':
                 self.db['paused']=bool(p['value'])
                 self.record(who,'暂停队列' if self.db['paused'] else '继续队列')

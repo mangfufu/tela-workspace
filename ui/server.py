@@ -1,11 +1,11 @@
 """Single-user local Tela UI, Python 3.10+, no pip dependencies."""
-import struct, ctypes, upscale, production as pro, runtime, compat, updates
+import struct, select, ctypes, upscale, production as pro, runtime, compat, updates
 import json, mimetypes, os, re, secrets, shutil, socket, subprocess
 import sys, tempfile, threading, time, traceback, urllib.parse, webbrowser
 from datetime import datetime
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from catalog import ENGINE, MODELS, ROOTS, PLANS, scan, reference_plan, installed_defaults, is_blackwell
+from catalog import indexed, ENGINE, MODELS, ROOTS, PLANS, scan, reference_plan, installed_defaults, is_blackwell
 
 HERE=Path(__file__).resolve().parent
 HOME=HERE.parent
@@ -287,7 +287,7 @@ def run(j,args):
                 check(Path(args[-1])==dst and dst.parent==folder and not dst.exists(),'输出目标已存在或路径不匹配')
                 if '--capture-hessians' in args:
                     (DATA/'hessians'/key).mkdir(parents=True,exist_ok=True)
-                runtime.frame=None
+                runtime.clear_preview()
                 preview='--preview' in args and args[args.index('--preview')+1]!='off'
                 service=not preview and runtime.use_service(j,sys.modules[__name__]) and compat.supports(sys.modules[__name__],'resident')
                 if not service:
@@ -308,8 +308,8 @@ def run(j,args):
     finally:
         with lock:
             if j.get('cancel'):j['status']='cancelled'
-            runtime.frame=None
             process=active=None
+            runtime.clear_preview()
             j['end']=time.time()
             persist(j)
             if desk:desk.finished(j)
@@ -339,6 +339,7 @@ def history():
                 res.append(j)
             except (ValueError,OSError,KeyError):continue
     return res
+@indexed
 def state():
     files=scan()
     try:
@@ -417,6 +418,30 @@ class Handler(BaseHTTPRequestHandler):
                 if not block:break
                 self.wfile.write(block)
                 length-=len(block)
+    def preview_stream(self):
+        query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        job=query.get('job',[''])[0]
+        after=int(query.get('after',['0'])[0])
+        if not job or (active or {}).get('id')!=job:return self.send(b'','application/octet-stream',204)
+        self.close_connection=True
+        self.send_response(200)
+        self.send_header('Content-Type','application/octet-stream')
+        self.send_header('Cache-Control','no-store, no-transform')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Connection','close')
+        self.end_headers()
+        self.connection.settimeout(10)
+        try:
+            while (active or {}).get('id')==job:
+                if select.select([self.connection],[],[],0)[0]:break
+                packet=runtime.next_preview(job,after)
+                if not packet:continue
+                _,after,jpeg=packet
+                # Big-endian sequence and JPEG length. Socket writes never block capture.
+                self.wfile.write(struct.pack('!II',after,len(jpeg))+jpeg)
+                self.wfile.flush()
+        except OSError:pass
+
     def handle_ui(self,post):
         if self.headers.get('Host')!=URL[7:] or self.headers.get('Origin',URL)!=URL or self.headers.get('Sec-Fetch-Site')=='cross-site':
             return self.send_error(403)
@@ -438,6 +463,7 @@ class Handler(BaseHTTPRequestHandler):
             if f and f.is_file() and not f.is_symlink() and (f.suffix.lower() in set.union(*kinds.values()) or (kind=='clip' and f.suffix=='.safetensors')) and (kind!='clip' or f.resolve()==f):return self.stream(f)
         if self.headers.get('X-Local-UI')!=TOKEN:return self.send_error(403)
         if not post:
+            if path=='/api/preview-stream':return self.preview_stream()
             if path=='/api/preview':
                 frame=runtime.frame
                 if frame:
@@ -476,7 +502,10 @@ class Handler(BaseHTTPRequestHandler):
                 count=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('recent',[''])[0]
                 return self.send(desk.snapshot(int(count) if count.isdigit() and len(count)<10 else None))
             if path=='/api/guide':return self.send({'text':(HOME/'AGENTS.md').read_text(encoding='utf8').replace('{PROJECT_ROOT}',str(HOME))})
-            if path=='/api/state':return self.send(state())
+            if path=='/api/state':
+                if urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('rescan')==['1']:
+                    pro.catalog.clear_index()
+                return self.send(state())
             if path=='/api/history':return self.send(desk.history() if desk else history())
             if desk and path=='/api/tasks':return self.send(desk.history(include_cleared=True))
             if re.fullmatch('/api/log/H3_[0-9a-f_]+',path):return self.send({'log':tail(path.split('/')[-1],None)})
@@ -521,6 +550,9 @@ class Handler(BaseHTTPRequestHandler):
             check(0<n<(64*1024*1024 if path in ('/api/edit','/api/studio','/api/segments','/api/ui') else 300000),'请求大小无效')
             p=json.loads(self.rfile.read(n))
             if desk:
+                if path=='/api/events':
+                    import agent_bridge
+                    return agent_bridge.stream(self,desk,p)
                 if path=='/api/ui':
                     import agent_bridge
                     return self.send(agent_bridge.route(p,who,desk.db['current'],desk.project['rev']))
@@ -593,7 +625,7 @@ if __name__=='__main__':
         sys.exit(0)
     from workspace import Desk
     desk=Desk(sys.modules[__name__],start_general=True)
-    print('Tela Workspace   '+URL+'   Ctrl+C 退出',flush=True)
+    print('Tela Workspace   '+URL+'   Ctrl+C 结束服务 / Stop server',flush=True)
     if '--quiet' not in sys.argv:threading.Timer(.5,webbrowser.open,args=[URL]).start()
     try:server.serve_forever()
     except KeyboardInterrupt:pass

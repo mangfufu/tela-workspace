@@ -124,8 +124,18 @@ def main():
     exe = python_env(ROOT)
     if not all(shutil.which(x) for x in ('ffmpeg', 'ffprobe')):
         print('FFmpeg missing / 分段、超分和音轨处理需要 ffmpeg 和 ffprobe')
-    return subprocess.call([str(exe), '-X', 'utf8', '-B', 'ui/server.py'] + (['--quiet'] if quiet else []),
-                           cwd=ROOT, env=dict(os.environ, TELA_HOME=str(path)))
+    # The BAT owns the console and starts the server after this process exits.
+    # 0 means the running instance has already handled this launch.
+    if '--prepare' in sys.argv:
+        return 10 if exe == Path(sys.executable) else 11
+    # Also support invoking the launcher directly without a waiting parent.
+    os.chdir(ROOT)
+    os.environ['TELA_HOME'] = str(path)
+    if exe != Path(sys.executable):
+        os.execv(str(exe), [str(exe), '-X', 'utf8', '-B', 'ui/server.py'] + (['--quiet'] if quiet else []))
+    import runpy
+    runpy.run_path(str(ROOT / 'ui/server.py'), run_name='__main__')
+    return 0
 
 
 if __name__ == '__main__':

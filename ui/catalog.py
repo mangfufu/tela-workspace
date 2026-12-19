@@ -1,13 +1,86 @@
 """Tela model catalog. ComfyUI and Hugging Face are read-only sources."""
 from pathlib import Path
 import hashlib, re, os, json
-from functools import lru_cache
+from functools import lru_cache,wraps
+import threading, stat as filetype
 
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE = Path(os.environ.get('TELA_HOME') or ROOT).expanduser().resolve()
 MODELS = Path(os.environ.get('TELA_UI_MODELS') or os.environ.get('TELA_MODELS') or ROOT/'models').expanduser().resolve()
 
+_batch=threading.local()
+
+def indexed(fn):
+    """Reuse a consistent directory inventory across all pickers in one request."""
+    @wraps(fn)
+    def wrapper(*args,**kwargs):
+        if hasattr(_batch,'rows'):return fn(*args,**kwargs)
+        _batch.rows={}
+        _batch.stats={}
+        try:return fn(*args,**kwargs)
+        finally:del _batch.rows,_batch.stats
+    return wrapper
+
+def _once(key,read):
+    rows=getattr(_batch,'rows',None)
+    if rows is None:return tuple(read())
+    if key not in rows:rows[key]=tuple(read())
+    return rows[key]
+
+@lru_cache(maxsize=4096)
+def _listing(folder,mtime,ctime,device,inode):
+    # Index only names. Recheck subdirectory stamps and file metadata even when
+    # a parent directory did not change (e.g. an in-place weight replacement).
+    with os.scandir(folder) as entries:
+        return tuple(sorted(e.name for e in entries if e.name.lower().endswith('.safetensors') or e.is_dir(follow_symlinks=False)))
+
+def _tree(root,recursive=True):
+    todo=[root]
+    while todo:
+        folder=todo.pop()
+        try:
+            info=folder.stat() if folder==root else folder.lstat()
+            if not filetype.S_ISDIR(info.st_mode):continue
+            if folder!=root and getattr(info,'st_file_attributes',0)&filetype.FILE_ATTRIBUTE_REPARSE_POINT:continue
+            names=_listing(folder,info.st_mtime_ns,info.st_ctime_ns,info.st_dev,info.st_ino)
+        except OSError:continue
+        for name in names:
+            f=folder/name
+            if not name.lower().endswith('.safetensors'):
+                if recursive:todo.append(f)
+                continue
+            try:
+                st=f.lstat()
+                if filetype.S_ISDIR(st.st_mode):
+                    if recursive:todo.append(f)
+                    continue
+                link=filetype.S_ISLNK(st.st_mode) or bool(getattr(st,'st_file_attributes',0)&filetype.FILE_ATTRIBUTE_REPARSE_POINT)
+                if link:st=f.stat()
+                if not filetype.S_ISREG(st.st_mode) or not st.st_size:continue
+                if hasattr(_batch,'stats'):_batch.stats[f]=st
+                yield f,st,link
+            except OSError:continue
+
+def _local_files(root):
+    try:base=root.resolve(strict=True)
+    except (OSError,RuntimeError):return
+    for f,st,link in _tree(root):
+        try:
+            real=f.resolve(strict=True) if link else base/f.relative_to(root)
+            if real.is_relative_to(base):yield f,st,real,link
+        except (OSError,RuntimeError):continue
+
+def local_files(root):
+    return _once(('files',str(root)),lambda:sorted(_local_files(root),key=lambda row:row[0]))
+
+def clear_index():
+    _listing.cache_clear()
+    header_info.cache_clear()
+
 def model_roots(primary):
+    return iter(_once(('roots',str(primary)),lambda:_model_roots(primary)))
+
+def _model_roots(primary):
     yield primary
     other=os.environ.get('COMFYUI_MODELS','').strip().strip('"\'').strip()
     if other.lower() in ('off','none'):return
@@ -66,23 +139,23 @@ def hf_assets(folders):
     # or files whose tensor headers identify a supported family.
     wanted=set(folders)
     names={v['name'].casefold():ROOTS[v['kind']] for v in lib.values()}
-    for repo,snap in hf_snapshots():
+    for repo,snap in _once('snapshots',hf_snapshots):
         source='HuggingFace/'+repo.name[8:].replace('--','/')+'/'
         def entries():
             for folder in sorted(wanted):
                 root=snap/folder
-                if not root.is_dir() or root.resolve()!=root:continue
-                if folder in ('vae','controlnet') and (root/'config.json').is_file():continue
-                for f in sorted(root.rglob('*.safetensors')):yield folder,f
-            for f in sorted(snap.glob('*.safetensors')):yield '',f
+                def snapshot_files():
+                    if not root.is_dir() or root.resolve()!=root:return
+                    if folder in ('vae','controlnet') and (root/'config.json').is_file():return
+                    yield from sorted(_tree(root),key=lambda row:row[0])
+                for f,st,link in _once(('snapshot',str(root)),snapshot_files):yield folder,f,st,link
+            for f,st,link in _once(('flat',str(snap)),lambda:_tree(snap,False)):yield '',f,st,link
         try:
-            for folder,f in entries():
+            for folder,f,stat,link in entries():
                 try:
-                    real=f.resolve(strict=True)
-                    if not real.is_relative_to(snap) and not real.is_relative_to(repo/'blobs'):continue
-                    if not f.is_file():continue
-                    stat=f.stat()
-                    if not stat.st_size:continue
+                    if link:
+                        real=f.resolve(strict=True)
+                        if not real.is_relative_to(snap) and not real.is_relative_to(repo/'blobs'):continue
                     if not folder:
                         folder=names.get(f.name.casefold())
                         if not folder:
@@ -106,13 +179,8 @@ def assets(primary,folders,hf_rows=None):
     for index,base in enumerate(model_roots(primary)):
         for folder in dict.fromkeys(folders):
             root=base/folder
-            for f in sorted(root.rglob('*.safetensors')):
-                try:
-                    real=f.resolve()
-                    if real in seen or not real.is_relative_to(root.resolve()) or not f.is_file():continue
-                    stat=f.stat()
-                    if not stat.st_size:continue
-                except (OSError,RuntimeError):continue
+            for f,stat,real,_ in local_files(root):
+                if real in seen:continue
                 seen.add(real)
                 installed.add((folder,f.name.casefold()))
                 yield index,folder,f.relative_to(root).as_posix(),f,stat
@@ -170,8 +238,8 @@ def precision(name):
         if token in text:return quant
     return ''
 
-@lru_cache(maxsize=512)
-def header_info(path,mtime,size):
+@lru_cache(maxsize=8192)
+def header_info(path,mtime,size,device=None,inode=None,ctime=None):
     # Bound the read and retain only the classification. Never load tensor data.
     try:
         with path.open('rb') as f:
@@ -223,11 +291,11 @@ def header_info(path,mtime,size):
         return 'dit',tags,quant
     except (OSError,ValueError,TypeError,AttributeError,RecursionError):return '','',''
 
-def identify(path):
+def identify(path,stat=None):
     try:
         path=Path(path)
-        stat=path.stat()
-        return header_info(path,stat.st_mtime_ns,stat.st_size)
+        stat=stat or getattr(_batch,'stats',{}).get(path) or path.stat()
+        return header_info(path,stat.st_mtime_ns,stat.st_size,stat.st_dev,stat.st_ino,stat.st_ctime_ns)
     except OSError:return '','',''
 
 def family(path):
@@ -245,10 +313,10 @@ def local_model(f,folder,rel,stat):
     kind,tags,q='','',''
     if folder=='loras':
         kind='lora'
-        _,tags,q=header_info(f,stat.st_mtime_ns,stat.st_size)
+        _,tags,q=identify(f,stat)
     elif folder=='text_encoders':kind='text'
     else:
-        kind,tags,q=header_info(f,stat.st_mtime_ns,stat.st_size)
+        kind,tags,q=identify(f,stat)
         if folder=='diffusion_models':
             if kind not in ('dit','extra'):
                 kind='extra' if re.search(r'viggle|ideogram|h3[-_ ]?image',label,re.I) else 'dit'
@@ -268,6 +336,7 @@ def local_model(f,folder,rel,stat):
     suggested=bool(tags or re.search(r'h3|singularity|ref2va|fl2va',rel,re.I))
     return dict(suggested=suggested,kind=kind,title=label,code=code,mode=mode,quant=quant,steps=int(match[1]) if match else 0)
 
+@indexed
 def scan():
     data={k:{**v,'installed':False,'quant':precision(v['name'])} for k,v in lib.items()}
     names={v['name'].lower():k for k,v in lib.items()}

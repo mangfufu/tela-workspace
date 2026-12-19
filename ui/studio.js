@@ -48,8 +48,7 @@ function studioRow([key,title,type,hint],obj,prefix='op-'){
  }
  return '<div class="opRow"><label for="'+prefix+key+'">'+esc(title)+'</label>'+html+'</div>'
 }
-let lastPreview='',previewJob='',previewIndex=0
-const seenPreviews=new Set()
+let previewJob='',previewIndex=0,previewStream=null,previewRetry
 function jobPage(job){
  const params=job.params||(!job.mode&&jobs.find(entry=>entry.id===job.id)?.params)
  const tool=job.tool||params?.pro?.tool
@@ -66,7 +65,7 @@ function usesSamplingMonitor(job){
  if(!monitorOwns(job)||!srPage.hidden)return false
  return !isImagePage()||!!(job.previewEnabled||job.preview)
 }
-async function drawSampling(r){
+function drawSampling(r){
  const pic=$('#sampleFrame'),button=$('#livePreview')
  const local=usesSamplingMonitor(r)
  const status=$('#samplingStatus')
@@ -77,49 +76,72 @@ async function drawSampling(r){
  button.hidden=!enabled
  const message=enabled?(!r.preview&&/step [1-9]\d*\//.test(r.log||'')?'引擎未返回预览帧':'等待首张预览'):'当前任务未输出预览帧'
  if(status.textContent!==uiText(message))status.textContent=uiText(message)
- if(!local||!enabled||!r.preview||previewJob!==r.id){
-  pic.hidden=true
-  if(lastPreview)pic.removeAttribute('src')
-  lastPreview=''
-  previewJob=local?r.id:''
-  previewIndex=0;seenPreviews.clear()
+ const job=enabled?r.id:''
+ if(previewJob!==job){
+  previewStream?.abort();previewStream=null
+  clearTimeout(previewRetry)
+  previewJob=job;previewIndex=0
+  pic.hidden=true;pic.removeAttribute('src')
+  if(job)readPreviews(job)
  }
  status.hidden=!local||!pic.hidden
- if(!enabled||!r.preview)return
- // Read buffered frames in order when the engine delivers a burst between UI polls.
- const index=previewIndex&&r.preview>previewIndex?Math.max(previewIndex+1,r.preview-15):r.preview
- const tag=r.id+'-'+index
- if(lastPreview===tag)return
- lastPreview=tag
+}
+async function readPreviews(job){
+ if(previewJob!==job||previewStream)return
+ const ctrl=previewStream=new AbortController()
+ const pic=$('#sampleFrame')
  try{
-  const res=await fetch('/api/preview?frame='+index+'&job='+encodeURIComponent(r.id),{headers:{'X-Local-UI':key},cache:'no-store'})
-  if(lastPreview!==tag)return
-  if(res.status!==200){lastPreview='';return}
-  // The workspace allows data images, but not blob URLs.
-  const data=await res.blob()
-  const src=await new Promise((resolve,reject)=>{
-   const reader=new FileReader()
-   reader.onload=()=>resolve(reader.result)
-   reader.onerror=reject
-   reader.readAsDataURL(data)
-  })
-  if(lastPreview!==tag)return
-  previewIndex=index
-  // Old servers return the most recent image even for an indexed request.
-  if(src.length<32768){
-   if(seenPreviews.has(src))return
-   if(seenPreviews.size>=64)seenPreviews.delete(seenPreviews.keys().next().value)
-   seenPreviews.add(src)
+  const res=await fetch('/api/preview-stream?job='+encodeURIComponent(job)+'&after='+previewIndex,
+   {headers:{'X-Local-UI':key},cache:'no-store',signal:ctrl.signal})
+  if(res.status===204||res.status===403)return
+  if(!res.ok)throw Error('Preview unavailable')
+  const reader=res.body.getReader()
+  let chunk=new Uint8Array()
+  async function read(size){
+   const bytes=new Uint8Array(size)
+   let offset=0
+   while(offset<size){
+    if(!chunk.length){
+     const part=await reader.read()
+     if(part.done)throw Error('Stream closed')
+     chunk=part.value
+    }
+    const count=Math.min(chunk.length,size-offset)
+    bytes.set(chunk.subarray(0,count),offset)
+    offset+=count;chunk=chunk.subarray(count)
+   }
+   return bytes
   }
-  pic.src=src
-  await pic.decode()
-  if(lastPreview!==tag)return
-  if(pic.hidden)moving()?.pause()
-  pic.hidden=false;status.hidden=true
+  while(previewStream===ctrl){
+   const header=new DataView((await read(8)).buffer)
+   const seq=header.getUint32(0),size=header.getUint32(4)
+   if(!size||size>16*1024*1024)throw Error('Invalid preview')
+   const data=await read(size)
+   if(seq<=previewIndex)continue
+   const src=await new Promise((resolve,reject)=>{
+    const file=new FileReader()
+    file.onload=()=>resolve(file.result)
+    file.onerror=reject
+    file.readAsDataURL(new Blob([data],{type:'image/jpeg'}))
+   })
+   if(previewStream!==ctrl)return
+   pic.src=src
+   await pic.decode()
+   if(previewStream!==ctrl)return
+   previewIndex=seq
+   if(pic.hidden)moving()?.pause()
+   pic.hidden=false;$('#samplingStatus').hidden=true
+  }
  }catch{
-  if(lastPreview===tag){pic.hidden=true;lastPreview='';say('实时预览加载失败')}
+  if(previewStream===ctrl)previewRetry=setTimeout(()=>readPreviews(job),600)
+ }finally{
+  ctrl.abort()
+  if(previewStream===ctrl)previewStream=null
  }
 }
+window.addEventListener('pagehide',()=>{
+ clearTimeout(previewRetry);previewStream?.abort();previewStream=null;previewJob=''
+})
 const pageTitles={'采样与引导':'采样','参考与关键帧':'关键帧','音轨与续写':'音轨','重绘与修复':'重绘','结构与放大':'结构控制'}
 const studioNav=(groups,sel)=>groups.map(g=>'<button type="button" data-page="'+esc(g)+'" aria-pressed="'+(g===sel)+'">'+esc(pageTitles[g]||g)+'</button>').join('')
 function panel(title,groups,initial,footer=''){

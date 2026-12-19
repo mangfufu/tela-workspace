@@ -146,7 +146,48 @@ def test_0525():
             assert catalog.scan()['pikaturbo']['path']==str(preferred)
             with patch.dict(os.environ,{'HF_HUB_CACHE':'off'}):assert not list(catalog.hf_snapshots())
 
+def test_model_index():
+    import os
+    with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,COMFYUI_MODELS='off'),patch.object(catalog,'HF_ENABLED',False):
+        root=Path(tmp)
+        folder=root/'diffusion_models'/'nested'
+        folder.mkdir(parents=True)
+        path=folder/'model.safetensors'
+        def write(tag):
+            header=json.dumps({'__metadata__':{'architecture':tag}}).encode()
+            path.write_bytes(len(header).to_bytes(8,'little')+header)
+        def names():
+            return {row[3].name for row in catalog.assets(root,['diffusion_models'])}
+        write('ideogram-xxxxxxx')
+        catalog.clear_index()
+        assert names()=={path.name} and catalog.family(path)=='ideogram'
+        first=catalog._listing.cache_info().misses
+        parsed=catalog.header_info.cache_info().misses
+        assert names()=={path.name} and catalog.family(path)=='ideogram'
+        assert catalog._listing.cache_info().misses==first
+        assert catalog.header_info.cache_info().misses==parsed
+        write('minimax-h3-image')
+        newer=path.stat().st_mtime_ns+1000000000
+        os.utime(path,ns=(newer,newer))
+        assert names()=={path.name} and catalog.family(path)=='image'
+        assert catalog.header_info.cache_info().misses==parsed+1
+        nested=folder/'sub'
+        nested.mkdir()
+        other=nested/'other.safetensors'
+        other.write_bytes(b'x')
+        assert names()=={path.name,other.name}
+        other=other.rename(nested/'renamed.safetensors')
+        assert names()=={path.name,other.name}
+        other.unlink()
+        assert names()=={path.name}
+        with patch.object(catalog,'MODELS',root),patch.object(s,'MODELS',root):
+            catalog.clear_index()
+            s.state()
+            assert catalog._listing.cache_info().misses==3
+            assert catalog.header_info.cache_info().misses==1
+
 def test():
+    test_model_index()
     test_0525()
     test_workers()
     test_upscale_paths()

@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 WORKSPACE = 'mangfufu/tela-workspace'
 ENGINE = 'sfumato-ai/tela'
 # Bump with each Workspace release. Git checkouts and ZIP installs use the same version.
-WORKSPACE_VERSION = 'v0.3.2'
+WORKSPACE_VERSION = 'v0.3.3'
 GITHUB_TIMEOUT = 20
 _cache_lock = threading.Lock()
 _cache = {}

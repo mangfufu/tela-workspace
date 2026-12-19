@@ -1,5 +1,5 @@
 """Local Tela process bridge. Keep binary preview packets out of job logs."""
-import subprocess,os,re,base64,io,time,atexit,secrets,json,urllib.request,urllib.error,shutil,socket
+import threading,subprocess,os,re,base64,io,time,atexit,secrets,json,urllib.request,urllib.error,shutil,socket
 from pathlib import Path
 from collections import deque
 from hashlib import blake2s
@@ -7,6 +7,26 @@ worker=None
 signature=None
 frame=None
 recent_frames=deque(maxlen=16)
+_preview_changed=threading.Condition()
+
+def clear_preview():
+    global frame
+    with _preview_changed:
+        frame=None
+        recent_frames.clear()
+        _preview_changed.notify_all()
+
+def next_preview(job,after):
+    # A late subscriber starts at the current frame. Connected tabs consume
+    # bursts in order while they fit in the bounded JPEG buffer.
+    with _preview_changed:
+        if not frame or frame[0]!=job or frame[1]<=after:
+            _preview_changed.wait(timeout=1)
+        if not frame or frame[0]!=job or frame[1]<=after:return None
+        if after:
+            for packet in recent_frames:
+                if packet[0]==job and packet[1]>after:return packet
+        return frame
 # A synchronous image request has no progress endpoint. Never read markers
 # belonging to the previous request in the same resident process.
 image_log=None
@@ -87,16 +107,15 @@ atexit.register(stop)
 
 def release():
     # Called under the workspace lock after checking that no job is active.
-    global frame,image_log
+    global image_log
     stop()
-    frame=image_log=None
-    recent_frames.clear()
+    image_log=None
+    clear_preview()
 
 def capture(pipe,log,key):
-    global frame
     from PIL import Image
     pending=b'';chunks=[];w=h=0;seq=0
-    recent_frames.clear()
+    clear_preview()
     seen=deque(maxlen=128)
     def publish(rgb,width,height):
         nonlocal seq
@@ -108,8 +127,10 @@ def capture(pipe,log,key):
         Image.frombytes('RGB',(width,height),rgb).save(buf,'JPEG',quality=85)
         seq+=1
         packet=(key,seq,buf.getvalue())
-        if len(packet[2])<=262144:recent_frames.append(packet)
-        frame=packet
+        with _preview_changed:
+            if len(packet[2])<=262144:recent_frames.append(packet)
+            frame=packet
+            _preview_changed.notify_all()
     # Redirected Windows consoles can emit RGB half-block rows instead of Kitty packets.
     cell=re.compile(rb'\x1b\[38;2;(\d{1,3};\d{1,3};\d{1,3})m\x1b\[48;2;(\d{1,3};\d{1,3};\d{1,3})m\xe2\x96\x80')
     cursor=re.compile(rb'\x1b\[(\d+)A')

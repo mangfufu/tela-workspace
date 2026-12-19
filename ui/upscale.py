@@ -44,6 +44,7 @@ def usable(f):
     try:return f.is_file() and f.stat().st_size>0
     except OSError:return False
 
+@catalog.indexed
 def discover(root):
     found={}
     for base in catalog.model_roots(root):
@@ -84,25 +85,20 @@ def _weight_key(path,category,names):
     return key
 
 def _candidates(root,category,names):
-    for folder,dirs,files in os.walk(root/category):
-        dirs[:]=[d for d in dirs if not d.startswith('.') and not (Path(folder)/d).is_symlink()
-                 and not getattr(os.path,'isjunction',lambda p:False)(Path(folder)/d)]
-        for name in files:
-            n=name.lower()
-            if not n.endswith('.safetensors'):continue
-            path=Path(folder)/name
-            if path.is_symlink():continue
-            key=_weight_key(path,category,names)
-            if not key:continue
-            stem=re.sub('[^a-z0-9]','',n[:-12])
-            rel=(Path(folder)/name).relative_to(root)
-            try:f=checked_path(root,rel.as_posix())
-            except (ValueError,OSError,RuntimeError):continue
-            if not usable(f):continue
-            preferred=Path(WEIGHTS[key])
-            rank=('bf16' in stem,rel.parts[0].lower()!=preferred.parts[0],n!=preferred.name,
-                  rel.as_posix().lower()!=preferred.as_posix().lower(),len(rel.parts),rel.as_posix().lower(),rel.as_posix())
-            yield key,rank
+    for path,_,_,link in catalog.local_files(root/category):
+        if link or any(v.startswith('.') for v in path.relative_to(root/category).parts[:-1]):continue
+        n=path.name.lower()
+        key=_weight_key(path,category,names)
+        if not key:continue
+        stem=re.sub('[^a-z0-9]','',n[:-12])
+        rel=path.relative_to(root)
+        try:f=checked_path(root,rel.as_posix())
+        except (ValueError,OSError,RuntimeError):continue
+        if not usable(f):continue
+        preferred=Path(WEIGHTS[key])
+        rank=('bf16' in stem,rel.parts[0].lower()!=preferred.parts[0],n!=preferred.name,
+              rel.as_posix().lower()!=preferred.as_posix().lower(),len(rel.parts),rel.as_posix().lower(),rel.as_posix())
+        yield key,rank
 
 def pair(root,mode,options,found=None):
     if found is None:found=discover(root)

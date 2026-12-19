@@ -14,10 +14,21 @@ echo 请先安装 Python 3.10 或更高版本，安装时勾选 Add Python to PA
 set "rc=1"
 goto finish
 :python
-python -X utf8 -B ui\launch.py %*
-goto result
+set "runner=python"
+goto prepare
 :launcher
-py -3 -X utf8 -B ui\launch.py %*
+set "runner=py -3"
+:prepare
+%runner% -X utf8 -B ui\launch.py --prepare %*
+set "rc=%errorlevel%"
+if "%rc%"=="11" goto private
+if not "%rc%"=="10" goto finish
+goto serve
+:private
+set "runner=runtime\python\Scripts\python.exe"
+:serve
+if not defined TELA_HOME if not exist "bin\tela.exe" set "TELA_HOME=%CD%\runtime\tela"
+%runner% -X utf8 -B ui\server.py %*
 :result
 set "rc=%errorlevel%"
 :finish

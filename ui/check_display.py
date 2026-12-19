@@ -213,6 +213,13 @@ def check_monitor(browser,files):
         assert not s.desk.db['engine'].get('preview')
         check_run('加入队列')
         assert page.locator('#sampleFrame').evaluate('img=>img.naturalWidth')==1
+        # While the status endpoint cannot take the lock, real Kitty packets
+        # must still reach the monitor through the independent binary stream.
+        with s.lock:
+            page.evaluate('''()=>{window.previewLoads=0;document.querySelector('#sampleFrame').addEventListener('load',()=>window.previewLoads++)}''')
+            burst=b''.join(b'\x1b_Gf=24,s=1,v=1;'+rgb+b'\x1b\\' for rgb in (b'YWJj',b'/wAA',b'AP8A',b'AAD/'))
+            runtime.capture(io.BytesIO(burst),io.BytesIO(),job['id'])
+            page.wait_for_function('()=>previewIndex===4 && window.previewLoads===3',timeout=3000)
         title=page.title()
         page.evaluate('''()=>{
             Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>false})
