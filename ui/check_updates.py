@@ -15,7 +15,12 @@ def check():
     assert compare('v0.3.0', 'v0.3.0')['status'] == 'current'
     assert compare('0.3.0', 'v0.3.0')['status'] == 'current'
     assert compare('v0.10.0', 'v0.9.9')['status'] == 'ahead'
-    package = 'Tela-Workspace-v0.10.0-Windows-x64.zip'
+    for linux,suffix in [(False,'Windows-x64.zip'),(True,'Linux-x64.tar.gz')]:
+        package = 'Tela-Workspace-v0.10.0-'+suffix
+        with patch.object(updates.host,'LINUX',linux):
+            result=compare('v0.9.9','v0.10.0',assets=[{'name':package}])
+            assert result['download'].endswith('/'+package)
+    package = 'Tela-Workspace-v0.10.0-'+('Linux-x64.tar.gz' if updates.host.LINUX else 'Windows-x64.zip')
     info = compare('v0.9.9', 'v0.10.0', assets=[{'name': package}])
     assert info['status'] == 'update' and info['release'] == 'v0.10.0'
     assert info['download'].endswith('/releases/download/v0.10.0/' + package)

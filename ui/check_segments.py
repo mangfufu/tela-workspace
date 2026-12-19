@@ -136,7 +136,7 @@ def browser(desk):
     s.URL='http://127.0.0.1:'+str(srv.server_port)
     threading.Thread(target=srv.serve_forever,daemon=True).start()
     with sync_playwright() as pw:
-        b=pw.chromium.launch(channel='msedge',headless=True,args=['--disable-gpu'])
+        b=pw.chromium.launch(channel=None if s.host.LINUX else 'msedge',headless=True,args=['--disable-gpu'])
         errors=[]
         for lang in ('en-US','zh-CN'):
             page=b.new_page(locale=lang,viewport={'width':1440,'height':900})

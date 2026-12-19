@@ -94,7 +94,7 @@ def check():
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             with sync_playwright() as pw:
-                browser = pw.chromium.launch(channel='msedge', headless=True, args=['--disable-gpu'])
+                browser = pw.chromium.launch(channel=None if s.host.LINUX else 'msedge', headless=True, args=['--disable-gpu'])
                 p = browser.new_page(locale='zh-CN', viewport={'width': 1600, 'height': 950})
                 p.set_default_timeout(6000)
                 errors = []

@@ -1,6 +1,7 @@
 """Check the two public GitHub projects without modifying the installation."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import host
 import re
 import threading
 import time
@@ -11,7 +12,7 @@ from urllib.request import Request, urlopen
 WORKSPACE = 'mangfufu/tela-workspace'
 ENGINE = 'sfumato-ai/tela'
 # Bump with each Workspace release. Git checkouts and ZIP installs use the same version.
-WORKSPACE_VERSION = 'v0.3.3'
+WORKSPACE_VERSION = 'v0.4.0'
 GITHUB_TIMEOUT = 20
 _cache_lock = threading.Lock()
 _cache = {}
@@ -45,7 +46,8 @@ def check_release(repo, installed):
             result.update(latest=tag, release=tag, url=f'{base}/tag/{tag}')
             result['status'] = 'update' if latest > current else 'ahead' if latest < current else 'current'
             if repo == WORKSPACE:
-                package = f'Tela-Workspace-{tag}-Windows-x64.zip'
+                suffix = 'Linux-x64.tar.gz' if host.LINUX else 'Windows-x64.zip'
+                package = f'Tela-Workspace-{tag}-{suffix}'
                 if any(asset.get('name') == package for asset in release.get('assets', [])):
                     result['download'] = f'{base}/download/{tag}/{package}'
     except HTTPError as exc:

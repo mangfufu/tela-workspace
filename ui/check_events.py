@@ -45,7 +45,7 @@ def run(desk):
         assert len(payload)<1024 and b'push' in payload and delay<1500
         print('initial bytes',len(full),'update bytes',len(payload),'push ms',round(delay,1))
     with sync_playwright() as pw:
-        b=pw.chromium.launch(channel='msedge',headless=True,args=['--disable-gpu'])
+        b=pw.chromium.launch(channel=None if s.host.LINUX else 'msedge',headless=True,args=['--disable-gpu'])
         a=b.new_page(locale='zh-CN')
         peer=b.new_page(locale='zh-CN')
         errors=[];requests=[]

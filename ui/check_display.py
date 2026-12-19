@@ -378,7 +378,7 @@ def test():
     srv=s.LocalServer(('127.0.0.1',0),s.Handler);s.URL='http://127.0.0.1:'+str(srv.server_port)
     threading.Thread(target=srv.serve_forever,daemon=True).start()
     with sync_playwright() as pw:
-        b=pw.chromium.launch(channel='msedge',headless=True,args=['--disable-gpu'])
+        b=pw.chromium.launch(channel=None if s.host.LINUX else 'msedge',headless=True,args=['--disable-gpu'])
         for lang in ['en-US','zh-CN']:
             p=b.new_page(locale=lang,viewport={'width':1366,'height':768})
             p.route('**/api/updates',lambda route:route.fulfill(json={}))

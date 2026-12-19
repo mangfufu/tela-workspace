@@ -2,24 +2,30 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A local Windows interface for [Tela](https://github.com/sfumato-ai/tela). Generate images and videos, split long clips into segments, and upscale images or videos. The browser and the optional command-line client share drafts and a render queue.
+A local Windows and Linux interface for [Tela](https://github.com/sfumato-ai/tela). Generate images and videos, split long clips into segments, and upscale images or videos. The browser and the optional command-line client share drafts and a render queue.
 
 ![Workspace with project folders, a clip preview, reference images and render history](docs/images/workspace-en.png)
 
 ## Get started
 
-You'll need Windows x64, an NVIDIA GPU and driver compatible with your Tela build, Python 3.10 or newer, and a recent Edge or Chrome. Install `ffmpeg` and `ffprobe` on PATH for video segmentation, upscaling, comparison exports and audio handling.
+Use Windows x64 or Linux x86_64 with a compatible NVIDIA GPU and driver, Python 3.10+ and a recent browser. Put `ffmpeg` and `ffprobe` on PATH for video, audio and comparison exports.
 
-1. Download the Windows x64 ZIP from [Releases](https://github.com/mangfufu/tela-workspace/releases/latest) and extract it to a writable folder. For the latest source, clone the repository.
+1. Extract the [Workspace release](https://github.com/mangfufu/tela-workspace/releases/latest) for your system into a writable directory, or clone the repository.
+2. On **Windows**, double-click **start.bat**. On **Linux**, run `./start.sh` in the workspace directory. If your archive tool dropped executable permissions, use `sh start.sh`.
+3. Open [the workspace](http://127.0.0.1:17861/). Keep the terminal open and press Ctrl+C to stop the service. Running the launcher again opens the existing instance.
 
-   ```powershell
-   git clone https://github.com/mangfufu/tela-workspace.git
-   ```
+For example, on Ubuntu 24.04 you can install the dependencies and start from source.
 
-2. Double-click **start.bat** in the repository root. If no engine is installed, the launcher downloads the [newest Tela release verified for this workspace](ui/tela_versions.py) from GitHub, checks its SHA-256 and installs it under `runtime/tela/`. If needed, it installs Pillow in a private environment under `runtime/python/`. Configure models separately.
-3. The setup process exits after its checks. The server runs in the same console and opens [the workspace](http://127.0.0.1:17861/) in your browser. Keep that window open and press Ctrl+C to stop the service. Launching again opens the running instance.
+```sh
+sudo apt install git python3 python3-venv python3-tk ffmpeg xdg-utils libglib2.0-bin
+git clone https://github.com/mangfufu/tela-workspace.git
+cd tela-workspace
+./start.sh
+```
 
-**Existing installation** Set `TELA_HOME` to a folder containing `bin/tela.exe`. The launcher checks this location, the workspace root and then `runtime/tela/`, keeping existing versions. If the download fails, save the [official ZIP](https://github.com/sfumato-ai/tela/releases) matching the version and filename in the list beside the BAT without renaming it and retry.
+**Engine setup** checks `TELA_HOME`, the workspace root and `runtime/tela/` for `bin/tela.exe` or `bin/tela`. Linux also checks PATH and `~/.local`. If needed, the launcher downloads the [pinned official build](ui/tela_versions.py), verifies SHA-256 and installs it under `runtime/tela/`. For offline setup, place the matching [official archive](https://github.com/sfumato-ai/tela/releases) beside the launcher without renaming it. Missing Python dependencies are installed under `runtime/python/`. Models are separate.
+
+**Linux without a desktop** supports `./start.sh --headless`. Connect from your computer with `ssh -N -L 17861:127.0.0.1:17861 user@server`, then use the local URL above. Enter absolute paths on the server. Linux uses `gio trash` or `trash-put` for recycling. If port 17861 is busy, set `TELA_UI_PORT` and use the same port for the browser, SSH tunnel and local clients.
 
 The interface follows your browser language. Chinese locales use Simplified Chinese. Other locales use English.
 
@@ -127,15 +133,13 @@ Click **Agent** to copy the MCP address. Connect a local client to `http://127.0
 - `local-ui/` stores workspace settings, the project index, jobs and logs. Review prompts, history and media before sharing a project.
 - To follow another client in **Activity**, see the [local client guide](AGENTS.md). The server listens on loopback. Keep it private.
 
-Linux support is planned. The current launcher supports Windows only.
-
 ## License
 
 Tela Workspace is licensed under the [Apache License, Version 2.0](LICENSE).
 
 Copyright 2026 mangfufu
 
-This is an independent interface. The Tela engine and model weights are separate downloads. [Tela's license](https://github.com/sfumato-ai/tela/blob/v0.5.24/LICENSE) applies to the engine. Each model has its own terms.
+This is an independent interface. The Tela engine and model weights are separate downloads. [Tela's license](https://github.com/sfumato-ai/tela/blob/v0.5.25/LICENSE) applies to the engine. Each model has its own terms.
 
 ## Community
 

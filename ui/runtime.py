@@ -1,4 +1,5 @@
 """Local Tela process bridge. Keep binary preview packets out of job logs."""
+import host
 import threading,subprocess,os,re,base64,io,time,atexit,secrets,json,urllib.request,urllib.error,shutil,socket
 from pathlib import Path
 from collections import deque
@@ -282,7 +283,7 @@ def _write_serve_metadata(s,j,args,dst,log):
         try:
             subprocess.run(['ffmpeg','-nostdin','-v','error','-y','-i',str(dst),'-c','copy',
                             '-metadata','comment='+blob,'-movflags','+faststart',str(tmp)],
-                           check=True,stdout=log,stderr=subprocess.STDOUT,creationflags=subprocess.CREATE_NO_WINDOW)
+                           check=True,stdout=log,stderr=subprocess.STDOUT,creationflags=host.NO_WINDOW)
             tmp.replace(dst)
         except (OSError,subprocess.SubprocessError):
             if tmp.exists():tmp.unlink(missing_ok=True)
@@ -477,7 +478,7 @@ def picture_request(j,args,dst):
 def picture_serve(s,j,args,dst,log):
     import sys
     global signature,worker
-    dll=Path(s.ENGINE)/'bin'/'tela.dll'
+    dll=Path(s.ENGINE)/host.LIBRARY
     script=Path(__file__).with_name('image_worker.py')
     if not dll.is_file() or not script.is_file():return None
     req=picture_request(j,args,dst)
@@ -491,7 +492,7 @@ def picture_serve(s,j,args,dst,log):
         with (s.DATA/'ideogram.log').open('wb') as out:
             worker=subprocess.Popen([sys.executable,'-X','utf8','-B','-u',str(script.resolve()),str(dll.resolve())],
                 cwd=s.ENGINE,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=out,
-                creationflags=subprocess.CREATE_NO_WINDOW)
+                creationflags=host.NO_WINDOW)
         signature=config
     s.process=worker
     try:
@@ -536,6 +537,14 @@ def startup_error(path):
             if reason:return '模型服务启动失败\n'+reason[:500]
     return '模型服务启动失败，请查看 local-ui/resident.log'
 
+def check_serve_port(port):
+    with socket.socket() as sock:
+        # Linux keeps closed health-check connections in TIME_WAIT after a
+        # restart. Match Tela's bind semantics without sharing a live listener.
+        if host.LINUX:
+            sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        sock.bind(('127.0.0.1',port))
+
 def serve(s,j,args,dst,log):
     global worker,signature,image_log
     opts=j['params']['engine']
@@ -568,13 +577,13 @@ def serve(s,j,args,dst,log):
     if not reuse:
         stop_current()
         log.write(b'serve starting\n');log.flush()
-        with socket.socket() as sock:sock.bind(('127.0.0.1',port))
+        check_serve_port(port)
         auth=secrets.token_urlsafe(30)
         with (s.DATA/'resident.log').open('wb') as out:
             env['TELA_API_KEY']=auth
             if models:env['COMFYUI_MODELS']=str(models.root)
             worker=subprocess.Popen(launch,cwd=s.ENGINE,stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.STDOUT,
-                env=env,creationflags=subprocess.CREATE_NO_WINDOW)
+                env=env,creationflags=host.NO_WINDOW)
         worker.request_models=models
         worker.auth=auth;worker.tela_port=port;signature=config
     s.process=worker

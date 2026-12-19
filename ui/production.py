@@ -1,4 +1,5 @@
 """Structured Tela 0.5.22+ controls (including 0.5.24 features). No user-provided command strings."""
+import host
 from pathlib import Path
 import compat, upscale, catalog
 import re, json, subprocess, copy, time, secrets, shutil
@@ -226,7 +227,7 @@ def validate(o,glob=False):
         elif a=='calibration':need(Path(v).is_absolute() and Path(v).is_file(),'请选择本地校准文件')
         elif a=='blocks':need(re.fullmatch(r'\d+(?:(?:-|\.\.)\d+)?(?:,\d+(?:(?:-|\.\.)\d+)?)*',v),'请检查 INT8 层编号')
         elif a=='weight':need(Path(v).suffix.lower()=='.safetensors' and not any(ord(c)<32 for c in v),title+' 格式无效')
-        elif a=='folder':need(Path(v).is_absolute() and re.fullmatch('[A-Za-z]:',Path(v).drive) and Path(v).is_dir(),'请选择本机现有目录')
+        elif a=='folder':need(Path(v).is_absolute() and (host.LINUX or re.fullmatch('[A-Za-z]:',Path(v).drive)) and Path(v).is_dir(),'请选择本机现有目录')
         elif a in TYPES or a.startswith('@'):need(not v.startswith('-') and not v.startswith('@'),title+' 无效')
         elif a=='spectral':validate_spectral(v)
         elif a!='memo':
@@ -713,7 +714,7 @@ def ops(desk,p,who):
                 from PIL import Image
                 with Image.open(path) as img:obj=json.loads(img.info.get('tela','{}'))
             else:
-                out=subprocess.run(['ffprobe','-v','error','-protocol_whitelist','file','-show_entries','format_tags=comment','-of','json',str(path)],capture_output=True,timeout=10,creationflags=subprocess.CREATE_NO_WINDOW)
+                out=subprocess.run(['ffprobe','-v','error','-protocol_whitelist','file','-show_entries','format_tags=comment','-of','json',str(path)],capture_output=True,timeout=10,creationflags=host.NO_WINDOW)
                 obj=json.loads(json.loads(out.stdout).get('format',{}).get('tags',{}).get('comment','{}'))
             need(isinstance(obj,dict) and 'tela_version' in obj,'文件里没有 Tela 元数据，可改用配套 JSON')
             return obj

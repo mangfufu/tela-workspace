@@ -1,4 +1,4 @@
-"""Temporary projects only. The Windows recycle call is always mocked."""
+"""Temporary projects only. The system trash call is always mocked."""
 import json, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -161,7 +161,7 @@ class ProjectTests(unittest.TestCase):
         self.assertNotEqual(path,d.project_dir())
         self.assertTrue(s.resolve_input(d.project['draft']['first']).is_relative_to(d.project_dir()))
         params=self.remove()
-        with patch.object(s.os,'startfile',create=True) as start:
+        with patch.object(s.host,'show_folder',return_value=True) as start:
             s.open_folder('project','local')
             start.assert_called_once_with(path)
         self.action('purge',**params)

@@ -4,7 +4,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from pathlib import Path
 
-URL='http://127.0.0.1:17861'
+from host import LOCAL_URL as URL
 agent=os.getenv('TELA_AGENT','Agent')
 folder=''
 opener=http.build_opener(http.ProxyHandler({}))

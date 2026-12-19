@@ -8,11 +8,25 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 import zipfile
+import tarfile
+import host
 import launch
 
 
 def fixture():
     data = io.BytesIO()
+    if host.LINUX:
+        with tarfile.open(mode='w:gz',fileobj=data) as z:
+            for name in ('bin/tela','lib/libtela.so','presets/default.txt','LICENSE'):
+                entry=tarfile.TarInfo('package/'+name)
+                entry.mode=0o755 if name=='bin/tela' else 0o644
+                entry.size=4
+                z.addfile(entry,io.BytesIO(b'test'))
+            entry=tarfile.TarInfo('package/lib/libtela.so.5')
+            entry.type=tarfile.SYMTYPE
+            entry.linkname='libtela.so'
+            z.addfile(entry)
+        return data.getvalue()
     with zipfile.ZipFile(data, 'w') as z:
         for name in ('bin/tela.exe', 'bin/tela.dll', 'presets/default.txt', 'LICENSE'):
             z.writestr('package/' + name, 'test')
@@ -34,11 +48,20 @@ if __name__ == '__main__':
         assert launch.main()==0 and not engine.called
         online.return_value=False
         assert launch.main()==10
-        python.return_value=launch.ROOT/'runtime/python/Scripts/python.exe'
+        python.return_value=launch.ROOT/'runtime/python'/host.PYTHON
         assert launch.main()==11
+    with patch.dict(os.environ,TELA_UI_HEADLESS='1'):
+        assert not host.desktop() and not host.show_folder(launch.ROOT)
+    if host.LINUX:
+        with patch.object(host,'desktop',return_value=True),patch.object(host.shutil,'which',return_value='xdg-open'),patch.object(host.subprocess,'run') as run:
+            run.return_value.returncode=0
+            assert host.show_folder(launch.ROOT)
+            assert run.call_args.args[0]==['xdg-open',str(launch.ROOT)]
+        assert host.command_line(['tela','a b'])=="tela 'a b'"
+        assert host.memory_gib()>0
     versions = {v: ('demo.zip', 'stamp') for v in ('v0.5.9', 'v0.5.23', 'v0.5.8')}
     assert launch.latest_compatible(versions) == ('v0.5.23', 'demo.zip', 'stamp')
-    with TemporaryDirectory(prefix='Tela 测试 ') as tmp, patch.dict(os.environ, TELA_HOME=''), \
+    with TemporaryDirectory(prefix='Tela 测试 ') as tmp, patch.dict(os.environ, TELA_HOME='',PATH=''), patch.object(Path,'home',return_value=Path(tmp)), \
             patch.object(launch, 'SHA256', hashlib.sha256(fixture_data).hexdigest()):
         root = Path(tmp)
         with HTTPServer(('127.0.0.1', 0), Handler) as srv:
@@ -61,5 +84,8 @@ if __name__ == '__main__':
             raise AssertionError('corrupt download accepted')
         assert not (archive.parent / 'runtime/tela').exists()
         archive.write_bytes(fixture_data)
-        assert (launch.engine(archive.parent) / 'bin/tela.exe').is_file()
+        assert (launch.engine(archive.parent) / host.PROGRAM).is_file()
+        if host.LINUX:
+            assert os.access(path/host.PROGRAM,os.X_OK)
+            assert (path/'lib/libtela.so.5').samefile(path/host.LIBRARY)
         print('PASS download, nested ZIP, reuse, TELA_HOME, corruption check, offline setup')

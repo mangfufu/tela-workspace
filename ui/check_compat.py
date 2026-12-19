@@ -5,6 +5,23 @@ from unittest.mock import patch
 import catalog,compat,server as s
 from workspace import blank
 
+def test_serve_port():
+    import host,runtime,socket,errno
+    if not host.LINUX:return
+    with socket.socket() as server:
+        server.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        server.bind(('127.0.0.1',0))
+        address=server.getsockname()
+        server.listen()
+        try:runtime.check_serve_port(address[1])
+        except OSError as exc:assert exc.errno==errno.EADDRINUSE
+        else:raise AssertionError('Live listener accepted')
+        with socket.create_connection(address,timeout=3) as client:
+            conn,_=server.accept()
+            conn.close()
+            assert client.recv(1)==b''
+    runtime.check_serve_port(address[1])
+
 def test_preview():
     import io,runtime
     def draw(value):
@@ -186,7 +203,9 @@ def test_model_index():
             assert catalog._listing.cache_info().misses==3
             assert catalog.header_info.cache_info().misses==1
 
+@patch.dict('os.environ',COMFYUI_MODELS='off',HF_HUB_CACHE='off')
 def test():
+    test_serve_port()
     test_model_index()
     test_0525()
     test_workers()

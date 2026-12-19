@@ -1,7 +1,10 @@
-"""First-run setup for the Windows launcher. Uses only the standard library."""
+"""First-run setup for the Windows and Linux launchers. Uses only the standard library."""
 import hashlib
 import os
-from tela_versions import WINDOWS_X64
+import platform
+import tarfile
+import host
+from tela_versions import WINDOWS_X64, LINUX_X64
 from pathlib import Path
 import shutil
 import subprocess
@@ -18,9 +21,9 @@ def latest_compatible(releases):
     return tag, *releases[tag]
 
 
-VERSION, ARCHIVE, SHA256 = latest_compatible(WINDOWS_X64)
+VERSION, ARCHIVE, SHA256 = latest_compatible(LINUX_X64 if host.LINUX else WINDOWS_X64)
 URL = f'https://github.com/sfumato-ai/tela/releases/download/{VERSION}/{ARCHIVE}'
-LOCAL = 'http://127.0.0.1:17861/'
+LOCAL = host.LOCAL_URL + '/'
 
 
 def running():
@@ -52,6 +55,34 @@ def download(dest):
             time.sleep(2)
 
 
+def unpack_linux(archive, dest):
+    # The pinned tarball uses same-directory SONAME symlinks. Create them last
+    # so even Python 3.10 never writes through an archive-provided link.
+    links = []
+    dest.mkdir()
+    with tarfile.open(archive, 'r:gz') as bundle:
+        for entry in bundle:
+            path = dest / entry.name
+            if Path(entry.name).is_absolute() or '..' in Path(entry.name).parts:
+                raise RuntimeError('Unsafe archive path')
+            if entry.isdir():
+                path.mkdir(parents=True, exist_ok=True)
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if entry.isfile():
+                with bundle.extractfile(entry) as src, path.open('xb') as out:
+                    shutil.copyfileobj(src, out, 1024 * 1024)
+                path.chmod(0o755 if entry.mode & 0o111 else 0o644)
+            elif entry.issym() and entry.linkname not in ('', '.', '..') and '/' not in entry.linkname:
+                links.append((path, entry.linkname))
+            else:
+                raise RuntimeError('Unsupported archive entry')
+    for path, name in links:
+        if not (path.parent / name).is_file():
+            raise RuntimeError('Missing library target')
+        path.symlink_to(name)
+
+
 def install(root):
     runtime = root / 'runtime'
     target = runtime / 'tela'
@@ -72,10 +103,13 @@ def install(root):
             raise RuntimeError(f'SHA-256 mismatch / 文件校验失败，请重新下载 {VERSION} {ARCHIVE}')
         unpack = stage / 'unpack'
         print('Extracting Tela... / 正在解压引擎', flush=True)
-        with zipfile.ZipFile(archive) as package:
-            package.extractall(unpack)
-        files = list(unpack.rglob('bin/tela.exe'))
-        if len(files) != 1 or not (files[0].parent / 'tela.dll').is_file():
+        if host.LINUX:
+            unpack_linux(archive, unpack)
+        else:
+            with zipfile.ZipFile(archive) as package:
+                package.extractall(unpack)
+        files = list(unpack.rglob(str(host.PROGRAM)))
+        if len(files) != 1 or not (files[0].parents[1] / host.LIBRARY).is_file() or not os.access(files[0], os.X_OK):
             raise RuntimeError('Invalid Tela distribution / 引擎文件不完整')
         files[0].parents[1].rename(target)
     return target
@@ -85,21 +119,26 @@ def engine(root):
     custom = os.environ.get('TELA_HOME')
     if custom:
         path = Path(custom).expanduser().resolve()
-        if not (path / 'bin/tela.exe').is_file():
+        if not (path / host.PROGRAM).is_file() or not os.access(path / host.PROGRAM, os.X_OK):
             raise RuntimeError(f'Invalid TELA_HOME / 请检查或清除环境变量 TELA_HOME ({path})')
         return path
-    for path in (root, root / 'runtime/tela'):
-        if (path / 'bin/tela.exe').is_file():
+    roots = [root, root / 'runtime/tela']
+    if host.LINUX:
+        if exe := shutil.which('tela'):
+            roots.append(Path(exe).resolve().parents[1])
+        roots.append(Path.home() / '.local')
+    for path in roots:
+        if (path / host.PROGRAM).is_file() and os.access(path / host.PROGRAM, os.X_OK):
             return path
     try:
         return install(root)
-    except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
-        raise RuntimeError(f'{exc}\n{URL}\nSave the official ZIP beside the BAT and retry.\n将官方 ZIP 放在 BAT 旁边，然后重新启动。') from exc
+    except (OSError, zipfile.BadZipFile, tarfile.TarError, RuntimeError) as exc:
+        raise RuntimeError(f'{exc}\n{URL}\nSave {ARCHIVE} next to the launcher and retry.\n将 {ARCHIVE} 放在启动脚本旁边，然后重试。') from exc
 
 
 def python_env(root):
     env = root / 'runtime/python'
-    local = env / 'Scripts/python.exe'
+    local = env / host.PYTHON
     for exe in (Path(sys.executable), local):
         if exe.is_file() and subprocess.run([str(exe), '-B', '-c',
                 'import PIL.Image; assert int(PIL.__version__.split(".")[0])>=10'],
@@ -114,7 +153,11 @@ def python_env(root):
 
 
 def main():
-    quiet = '--quiet' in sys.argv
+    if platform.machine().lower() not in ('amd64', 'x86_64') or (os.name != 'nt' and not host.LINUX):
+        raise RuntimeError('Tela Workspace supports Windows x64 and Linux x86_64.')
+    if '--headless' in sys.argv:
+        os.environ['TELA_UI_HEADLESS'] = '1'
+    quiet = '--quiet' in sys.argv or not host.desktop()
     if running():
         print('Tela Workspace   ' + LOCAL)
         if not quiet:
@@ -131,7 +174,7 @@ def main():
     # Also support invoking the launcher directly without a waiting parent.
     os.chdir(ROOT)
     os.environ['TELA_HOME'] = str(path)
-    if exe != Path(sys.executable):
+    if host.LINUX or exe != Path(sys.executable):
         os.execv(str(exe), [str(exe), '-X', 'utf8', '-B', 'ui/server.py'] + (['--quiet'] if quiet else []))
     import runpy
     runpy.run_path(str(ROOT / 'ui/server.py'), run_name='__main__')

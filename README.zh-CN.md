@@ -2,24 +2,30 @@
 
 [English](README.md) | 简体中文
 
-Tela Workspace 是 [Tela](https://github.com/sfumato-ai/tela) 的非官方 Windows 本地工作台。你可以生成图片和视频，分段处理长视频，再对图片或视频进行超分。浏览器和命令行客户端共用草稿和渲染队列。
+Tela Workspace 是 [Tela](https://github.com/sfumato-ai/tela) 的非官方 Windows 和 Linux 本地工作台。你可以生成图片和视频，分段处理长视频，再对图片或视频进行超分。浏览器和命令行客户端共用草稿和渲染队列。
 
 ![工作台主界面，左侧管理素材，中间预览和编写提示词，右侧调整参数，左下回看生成记录](docs/images/workspace-zh.png)
 
 ## 安装和启动
 
-准备好 Windows x64、与 Tela 版本匹配的 NVIDIA 显卡及驱动、Python 3.10 或更高版本，以及新版 Edge 或 Chrome。使用视频分段、超分、对比导出和音轨处理时，请将 `ffmpeg` 和 `ffprobe` 加入 PATH。
+支持 Windows x64 和 Linux x86_64。需要兼容 Tela 的 NVIDIA 显卡和驱动、Python 3.10 或更高版本，以及新版浏览器。使用视频、音频处理和对比导出时，请将 `ffmpeg` 和 `ffprobe` 加入 PATH。
 
-1. 从 [Releases](https://github.com/mangfufu/tela-workspace/releases/latest) 下载 Windows x64 工作台压缩包，解压到可写目录。也可以用 Git 获取最新代码。
+1. 从 [Releases](https://github.com/mangfufu/tela-workspace/releases/latest) 下载对应系统的工作台压缩包，解压到可写目录，也可以用 Git 获取源码。
+2. **Windows** 双击 **start.bat**。**Linux** 在工作台目录运行 `./start.sh`。如果解压后缺少执行权限，可运行 `sh start.sh`。
+3. 打开[工作台](http://127.0.0.1:17861/)。使用期间保留终端窗口，按 Ctrl+C 结束服务。再次启动会打开已有实例。
 
-   ```powershell
-   git clone https://github.com/mangfufu/tela-workspace.git
-   ```
+以 Ubuntu 24.04 为例，可按以下步骤安装依赖并从源码启动。
 
-2. 双击仓库根目录的 **start.bat**。如果没找到引擎，启动器会从 GitHub 下载[当前工作台已验证的最新 Tela 版本](ui/tela_versions.py)，校验 SHA-256 后安装到 `runtime/tela/`。缺少 Pillow 时会在 `runtime/python/` 创建独立环境。模型需另行配置。
-3. 启动器完成检查后退出，工作台服务在原窗口运行并自动打开[网页](http://127.0.0.1:17861/)。使用期间请保留窗口，按 Ctrl+C 结束服务。再次双击会打开已运行的工作台。
+```sh
+sudo apt install git python3 python3-venv python3-tk ffmpeg xdg-utils libglib2.0-bin
+git clone https://github.com/mangfufu/tela-workspace.git
+cd tela-workspace
+./start.sh
+```
 
-**已有引擎** 可将 `TELA_HOME` 指向包含 `bin/tela.exe` 的目录。启动器依次检查该变量、工作台根目录、`runtime/tela/`，保留现有版本。若 GitHub 下载失败，将[官方发布页](https://github.com/sfumato-ai/tela/releases)中与清单版本、文件名一致的 ZIP 原样放在 BAT 旁边重试。
+**引擎安装** 会依次在 `TELA_HOME`、工作台根目录和 `runtime/tela/` 查找 `bin/tela.exe` 或 `bin/tela`。Linux 还会检查 PATH 和 `~/.local`。未找到引擎时，启动器会下载[清单中的官方版本](ui/tela_versions.py)，校验 SHA-256 后安装到 `runtime/tela/`。也可将对应的[官方压缩包](https://github.com/sfumato-ai/tela/releases)原样放在启动脚本旁边。缺少的 Python 依赖会安装在 `runtime/python/`，模型需另行配置。
+
+**无桌面的 Linux 服务器** 可运行 `./start.sh --headless`。在自己的电脑上运行 `ssh -N -L 17861:127.0.0.1:17861 user@server`，再打开上方的工作台网址。目录和文件请填写服务器上的绝对路径。Linux 回收文件需要 `gio trash` 或 `trash-put`。如遇端口冲突，可设置 `TELA_UI_PORT`，浏览器、SSH 转发和命令行客户端也要使用相同端口。
 
 界面跟随浏览器首选语言。中文环境显示简体中文，其他语言环境显示英文。
 
@@ -127,15 +133,13 @@ H3 和 Ideogram 可以分别保留已加载的模型。显存有限时，可在 
 - `local-ui/` 保存工作台设置、项目索引、任务和日志。分享项目前请检查草稿提示词、生成记录和素材。
 - 如果希望在 **操作记录** 里看到其他客户端的操作，请查看[本地客户端指南](AGENTS.md)。工作台仅监听本机地址，请勿直接暴露到公网。
 
-Linux 适配已列入后续开发计划，目前启动器仅支持 Windows。
-
 ## 许可
 
 Tela Workspace 工作台采用 [Apache 2.0 许可证](LICENSE)。
 
 Copyright 2026 mangfufu
 
-工作台独立发布，引擎和模型需另行下载。引擎遵循 [Tela 的许可条款](https://github.com/sfumato-ai/tela/blob/v0.5.24/LICENSE)，模型权重遵循各自的许可条款。
+工作台独立发布，引擎和模型需另行下载。引擎遵循 [Tela 的许可条款](https://github.com/sfumato-ai/tela/blob/v0.5.25/LICENSE)，模型权重遵循各自的许可条款。
 
 ## 友链
 

@@ -1,5 +1,6 @@
 """Single-user local Tela UI, Python 3.10+, no pip dependencies."""
-import struct, select, ctypes, upscale, production as pro, runtime, compat, updates
+import host
+import struct, select, upscale, production as pro, runtime, compat, updates
 import json, mimetypes, os, re, secrets, shutil, socket, subprocess
 import sys, tempfile, threading, time, traceback, urllib.parse, webbrowser
 from datetime import datetime
@@ -9,13 +10,13 @@ from catalog import indexed, ENGINE, MODELS, ROOTS, PLANS, scan, reference_plan,
 
 HERE=Path(__file__).resolve().parent
 HOME=HERE.parent
-EXE=ENGINE/'bin'/'tela.exe'
+EXE=ENGINE/host.PROGRAM
 OUT=HOME/'projects'
 DATA=HOME/'local-ui'
 IN=DATA/'inputs'
 JOBS=DATA/'jobs'
-PORT=17861
-URL=f'http://127.0.0.1:{PORT}'
+PORT=host.PORT
+URL=host.LOCAL_URL
 TOKEN=secrets.token_hex(24)
 desk=None
 VERSION=GPU=''
@@ -86,10 +87,12 @@ def clip_path(name):
 
 picker_lock=threading.Lock()
 def pick_output(title='选择视频输出目录',weight=False):
+    if not host.desktop():return dict(manual=True,path='',title=title)
     check(picker_lock.acquire(blocking=False),'文件夹选择窗口已打开')
     try:
         result=subprocess.run([sys.executable,'-I','-B',str(HERE/'pick_folder.py'),str(MODELS if weight else output_dir()),title,'weight' if weight else 'folder'],
-            capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW)
+            capture_output=True,creationflags=host.NO_WINDOW)
+        if result.returncode and host.LINUX:return dict(manual=True,path='',title=title)
         check(result.returncode==0,'无法打开选择窗口，请直接输入路径')
         return dict(path=result.stdout.decode('utf8').strip())
     finally:picker_lock.release()
@@ -143,7 +146,7 @@ def upscale_params(file,name,draft):
     try:
         data=subprocess.check_output(['ffprobe','-v','error','-protocol_whitelist','file',
             '-select_streams','v:0','-show_entries','stream=width,height,nb_frames,avg_frame_rate,duration',
-            '-of','json',source],timeout=12,creationflags=subprocess.CREATE_NO_WINDOW)
+            '-of','json',source],timeout=12,creationflags=host.NO_WINDOW)
         stream=json.loads(data)['streams'][0]
         width,height=int(stream['width']),int(stream['height'])
     except (OSError,subprocess.SubprocessError,IndexError,KeyError,TypeError,ValueError) as exc:
@@ -270,7 +273,7 @@ def relay_audio(source,dst,log,audio='copy'):
         fixed=Path(tmp)/'final.mp4'
         subprocess.run(['ffmpeg','-nostdin','-v','error','-n','-copyts','-i',str(dst),'-i',source,
                         '-map','0:v:0',*(['-map','1:a?'] if audio=='copy' else ['-an']),'-c','copy','-movflags','+faststart',str(fixed)],
-                       check=True,stdout=log,stderr=subprocess.STDOUT,creationflags=subprocess.CREATE_NO_WINDOW)
+                       check=True,stdout=log,stderr=subprocess.STDOUT,creationflags=host.NO_WINDOW)
         fixed.replace(dst)
     log.write(b'\nUpscale: source audio copied.\n' if audio=='copy' else b'\nUpscale: muted.\n')
 
@@ -294,7 +297,7 @@ def run(j,args):
                     # Resolve upscaler modifiers relative to the model library, even on a different drive.
                     workdir=MODELS if '--upscaler' in args and MODELS.is_dir() else ENGINE
                     process=subprocess.Popen(args,cwd=workdir,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE if preview else log,stderr=subprocess.STDOUT,
-                        env=runtime.env_for(sys.modules[__name__],j),creationflags=subprocess.CREATE_NO_WINDOW)
+                        env=runtime.env_for(sys.modules[__name__],j),creationflags=host.NO_WINDOW)
             if service:rc=runtime.serve(sys.modules[__name__],j,args,dst,log)
             else:
                 if preview:runtime.capture(process.stdout,log,key)
@@ -318,11 +321,11 @@ def execute(p,dry=False):
     key=datetime.now().strftime('H3_%Y%m%d_%H%M%S_')+secrets.token_hex(3)
     if p['seed']==-1:p['seed']=secrets.randbelow(2147483647)
     args=build(p,key,scan())
-    if dry:return {'cmd':subprocess.list2cmdline(args)}
+    if dry:return {'cmd':host.command_line(args)}
     with lock:
         check(not active,'已有任务在生成')
         (JOBS/(key+'.txt')).write_text(p['prompt'],encoding='utf8')
-        active=dict(id=key,params=p,start=time.time(),status='running',cmd=subprocess.list2cmdline(args))
+        active=dict(id=key,params=p,start=time.time(),status='running',cmd=host.command_line(args))
         persist(active)
         threading.Thread(target=run,args=(active,args),daemon=True).start()
         return dict(active)
@@ -342,13 +345,7 @@ def history():
 @indexed
 def state():
     files=scan()
-    try:
-        class Memory(ctypes.Structure):
-            _fields_=[('length',ctypes.c_uint32),('load',ctypes.c_uint32),('total',ctypes.c_uint64),('other',ctypes.c_uint64*6)]
-        info=Memory()
-        info.length=ctypes.sizeof(info)
-        ram=round(info.total/2**30) if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(info)) else 0
-    except (AttributeError,OSError):ram=0
+    ram=host.memory_gib()
     found=upscale.discover(MODELS)
     opts=desk.db.get('engine',{}) if desk else {}
     models={}
@@ -381,8 +378,7 @@ def open_folder(key,pid=None):
         check(f and f['installed'],'找不到本机文件')
         folder=Path(f['path']).parent
     check(folder.is_dir(),'目录不存在')
-    os.startfile(folder)
-    return {}
+    return {} if host.show_folder(folder) else dict(path=str(folder))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -484,7 +480,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/doctor':
                 cmd=[str(EXE),'doctor','--json']
                 if not compat.supports(sys.modules[__name__],'hf-cache'):cmd+=['--models',str(MODELS)]
-                result=subprocess.run(cmd,env=dict(os.environ,TELA_MODELS=str(MODELS)),capture_output=True,timeout=65,creationflags=subprocess.CREATE_NO_WINDOW)
+                result=subprocess.run(cmd,env=dict(os.environ,TELA_MODELS=str(MODELS)),capture_output=True,timeout=65,creationflags=host.NO_WINDOW)
                 info=json.loads(result.stdout)
                 if compat.supports(sys.modules[__name__],'strict-fastpath'):
                     perf=runtime.performance()
@@ -600,8 +596,9 @@ class LocalServer(ThreadingHTTPServer):
         super().server_bind()
 
 if __name__=='__main__':
+    open_browser=host.desktop() and '--quiet' not in sys.argv
     if not EXE.is_file():
-        sys.exit('Tela missing. Extract the Windows release here (bin/tela.exe) or set TELA_HOME. See README.md.')
+        sys.exit(f'Tela missing. Install {host.PROGRAM} or set TELA_HOME. See README.md.')
     for folder in [OUT,IN,JOBS]:folder.mkdir(exist_ok=True,parents=True)
     VERSION=subprocess.check_output([EXE,'--version'],cwd=ENGINE,text=True,stderr=subprocess.STDOUT).split(' (')[0].strip()
     CAPS=compat.probe(EXE)
@@ -620,12 +617,12 @@ if __name__=='__main__':
         import urllib.request
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(URL,timeout=3) as response:
             if b'tela-local-ui' not in response.read():raise RuntimeError('Local port occupied')
-        if '--quiet' not in sys.argv:webbrowser.open(URL)
+        if open_browser:webbrowser.open(URL)
         print('Tela Workspace   '+URL+'   已在运行')
         sys.exit(0)
     from workspace import Desk
     desk=Desk(sys.modules[__name__],start_general=True)
     print('Tela Workspace   '+URL+'   Ctrl+C 结束服务 / Stop server',flush=True)
-    if '--quiet' not in sys.argv:threading.Timer(.5,webbrowser.open,args=[URL]).start()
+    if open_browser:threading.Timer(.5,webbrowser.open,args=[URL]).start()
     try:server.serve_forever()
     except KeyboardInterrupt:pass

@@ -74,7 +74,7 @@ def check():
         s.URL='http://127.0.0.1:'+str(srv.server_port)
         threading.Thread(target=srv.serve_forever,daemon=True).start()
         with sync_playwright() as pw:
-            b=pw.chromium.launch(channel='msedge',headless=True,args=['--disable-gpu'])
+            b=pw.chromium.launch(channel=None if s.host.LINUX else 'msedge',headless=True,args=['--disable-gpu'])
             p=b.new_page(locale='zh-CN',viewport={'width':1920,'height':1000})
             p.set_default_timeout(8000)
             errors=[]

@@ -85,7 +85,7 @@ def test():
             assert call('read',resource='draft',path='prompt')=='demo'
             assert call('write',**ref(),operation='segments',data={'act':'probe'})['frames']==288
             with sync_playwright() as pw:
-                browser=pw.chromium.launch(channel='msedge',headless=True,args=['--disable-gpu'])
+                browser=pw.chromium.launch(channel=None if s.host.LINUX else 'msedge',headless=True,args=['--disable-gpu'])
                 page=browser.new_page(locale='zh-CN',viewport={'width':1440,'height':900})
                 page.route('**/api/updates',lambda r:r.fulfill(json={'workspace':{'status':'current'},'engine':{'status':'current'}}))
                 errors=[]

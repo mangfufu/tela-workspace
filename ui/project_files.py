@@ -221,7 +221,11 @@ class Documents:
         desk=self.desk
         s=desk.s
         require(request.get('pid')==desk.db['current'],'项目已切换')
-        chosen=request.get('path') or s.pick_output('选择包含 project.tela 的文件夹')['path']
+        chosen=request.get('path')
+        if not chosen:
+            picked=s.pick_output('选择包含 project.tela 的文件夹')
+            if picked.get('manual'):return picked
+            chosen=picked['path']
         if not chosen:return dict(cancelled=True)
         with s.lock:
             desk.ensure(request,who)
@@ -284,9 +288,16 @@ class Documents:
             try:
                 require(base and base.is_dir() and base.name and base.resolve()==base and not linked(base),'目录不存在或路径无效')
                 require(p.get('directoryKey')==directory_key(base),'项目目录已更换，请重新打开')
-                require(os.name=='nt' and re.fullmatch('[a-zA-Z]:',base.drive),'仅支持本机 Windows 回收站')
+                if os.name=='nt':require(re.fullmatch('[a-zA-Z]:',base.drive),'仅支持本机 Windows 回收站')
+                else:
+                    from recycle import trash_command
+                    require(trash_command(),'缺少 gio 或 trash-put，无法移入回收站')
                 user_dirs=[Path.home()/name for name in ('Desktop','Documents','Downloads','Pictures','Music','Videos','OneDrive','AppData')]
                 system_dirs=[Path(os.environ[key]) for key in ('SystemRoot','ProgramFiles','ProgramFiles(x86)','ProgramData') if os.environ.get(key)]
+                if os.name!='nt':
+                    system_dirs.extend(map(Path,('/bin','/boot','/dev','/etc','/lib','/lib64','/proc','/sbin','/sys','/usr')))
+                    user_dirs.extend(Path.home()/name for name in ('.local','.config','.ssh','.cache'))
+                    require(not base.is_mount() and base.parent!=Path('/'),'不能回收系统目录')
                 require(not any(base.is_relative_to(path.resolve()) for path in system_dirs),'不能回收系统目录')
                 for protected in (s.HOME,s.DATA,s.MODELS,s.OUT,s.output_dir(),Path.home(),*user_dirs):
                     require(not protected.resolve().is_relative_to(base),'不能回收工作台、用户或公共根目录')
@@ -353,7 +364,7 @@ class Documents:
             except (OSError,AttributeError):hint=''
             if hint:
                 raise ValueError('项目未回收，请关闭正在使用以下文件或目录的程序后重试。'+hint) from exc
-            raise ValueError('Windows 未完成回收，项目记录已保留。请检查目录占用和回收站设置后重试。') from exc
+            raise ValueError('系统未完成回收，项目记录已保留。请检查目录占用和回收站设置后重试。') from exc
         try:path.lstat()
         except FileNotFoundError:return
         raise ValueError('文件夹未移入回收站，项目仍在列表中')

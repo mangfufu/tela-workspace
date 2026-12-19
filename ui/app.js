@@ -45,6 +45,13 @@ const api=async(path,p,file)=>{
  if(r.status===403)throw Error('服务已重启，请刷新工作台')
  let data=await r.json()
  if(!r.ok)throw Error(data.error||'请求失败')
+ if(data.manual&&['/api/project-open','/api/browse-output','/api/browse-weight'].includes(path)){
+  const chosen=window.prompt(uiText(data.title)+'\n'+uiText('请输入服务器上的完整路径'))?.trim()
+  if(!chosen)return {cancelled:true,path:''}
+  if(path==='/api/project-open')return api(path,{...p,path:chosen})
+  return {path:chosen}
+ }
+ if(path==='/api/folder'&&data.path)window.prompt(uiText('服务器目录'),data.path)
  return data
 }
 function say(v){let t=$('#toast');t.textContent=v;t.hidden=false;clearTimeout(notification);notification=setTimeout(()=>t.hidden=true,3500)}

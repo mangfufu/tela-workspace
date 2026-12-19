@@ -1,4 +1,5 @@
 """One local, shared workstation. Only validated Tela jobs are executable."""
+import host
 import project_files, agent_bridge
 import upscale as sr, production as pro, runtime
 import copy,hashlib,json,time,os,re,shutil,subprocess,secrets,threading
@@ -113,7 +114,7 @@ class Desk:
                     s.check(re.fullmatch(r'H3_[0-9a-f_]+',j['id']),'任务编号无效')
                     j['argv']=s.build(j['params'],j['id'],s.scan(),s.job_dir(j))
                     j['argv'][-1]=str(s.job_dir(j)/pro.label_file(j))
-                    j['cmd']=subprocess.list2cmdline(j['argv'])
+                    j['cmd']=host.command_line(j['argv'])
                     self.queue.append(j)
                 except (ValueError,KeyError,TypeError,OSError):
                     j.update(status='interrupted',end=time.time());s.persist(j)
@@ -335,7 +336,7 @@ class Desk:
             active=bool(self.s.active)
             if active or time.monotonic()-self.last_poll<30:
                 try:
-                    v=subprocess.check_output(['nvidia-smi','--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu','--format=csv,noheader,nounits'],text=True,timeout=5,creationflags=subprocess.CREATE_NO_WINDOW)
+                    v=subprocess.check_output(['nvidia-smi','--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu','--format=csv,noheader,nounits'],text=True,timeout=5,creationflags=host.NO_WINDOW)
                     self.gpu=dict(zip(['load','used','total','temp'],map(lambda x:round(float(x)),v.splitlines()[0].split(','))))
                 except (OSError,ValueError,subprocess.SubprocessError):self.gpu={}
                 agent_bridge.notify(self)
@@ -562,8 +563,7 @@ class Desk:
                     continue
                 # Never take a filesystem path from a client or from a job command.
                 path=s.clip_path(name)
-                s.check(path.is_file() and not path.is_symlink() and path.resolve(strict=True)==path.absolute()
-                        and not (path.stat().st_file_attributes & 0x400),'成片路径已变化，操作已停止')
+                s.check(path.is_file() and not project_files.linked(path) and path.resolve(strict=True)==path.absolute(),'成片路径已变化，操作已停止')
                 targets[ident]=path
             if targets:
                 try:recycle_outputs(list(targets.values()))
@@ -933,7 +933,7 @@ class Desk:
             if segment:
                 filename=f"{segment['index']+1:02}-V{segment['version']:02}-{key[-6:]}.mp4"
             args[-1]=str(destination/filename)
-            cmd=subprocess.list2cmdline(args)
+            cmd=host.command_line(args)
             if dry and upscale:
                 self.record(who,'检查超分',p['label']+' '+p['size'])
                 return dict(cmd=cmd,size=p['size'],source=p['source'])
@@ -944,7 +944,7 @@ class Desk:
                 pro.supporting(s,p,'command-preview')
                 args=[a.replace(key+'.shots.json','command-preview.shots.json').replace(key+'.neg.txt','command-preview.neg.txt') for a in args]
                 self.record(who,'检查命令',p.get('label') or p.get('size',''))
-                return dict(cmd=subprocess.list2cmdline(args))
+                return dict(cmd=host.command_line(args))
             if not upscale:pro.supporting(s,p,key)
             if not upscale:(s.JOBS/(key+'.txt')).write_text(p['prompt'],encoding='utf8')
             label=str(p.get('label','')).strip()[:80] or p['prompt'].strip().splitlines()[0][:42]

@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import quote
 from concurrent.futures import ThreadPoolExecutor
 
-BASE='http://127.0.0.1:17861'
+from host import LOCAL_URL as BASE
 AGENT='MCP'
 endpoint=ContextVar('endpoint',default=None)
 GET='live state history tasks current guide updates doctor preview'.split()
