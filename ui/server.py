@@ -452,7 +452,7 @@ class Handler(BaseHTTPRequestHandler):
                                 break
                     return self.send(frame[2],'image/jpeg')
                 return self.send(b'','image/jpeg',204)
-            if path=='/api/updates':return self.send(updates.check(HOME,VERSION))
+            if path=='/api/updates':return self.send(updates.check(VERSION))
             if path=='/api/doctor':
                 result=subprocess.run([str(EXE),'doctor','--json','--models',str(MODELS)],capture_output=True,timeout=65,creationflags=subprocess.CREATE_NO_WINDOW)
                 return self.send(json.loads(result.stdout))

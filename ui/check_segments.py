@@ -145,9 +145,28 @@ def browser(desk):
             page.goto(s.URL)
             page.set_default_timeout(9000)
             page.wait_for_function("()=>!!window.segmentsUI&&!!live")
+            controls=page.locator('#monitorModes button')
+            def toolbar():
+                buttons=controls.evaluate_all("""els=>els.map(b=>{
+                    const r=b.getBoundingClientRect()
+                    return [b.id,r.left,r.top,r.width,r.height]
+                })""")
+                assert [b[0] for b in buttons]==['segmentsToggle','sgWatch','videoCompare','windowSettings']
+                assert all(b[3]>0 and b[4]>0 for b in buttons),buttons
+                return buttons
+            positions=toolbar()
+            assert controls.all_inner_texts()==(['Clips','Film','Compare','Windowing'] if lang=='en-US' else ['分段','成片','对比','分窗融合'])
+            assert page.locator('#sgWatch').is_disabled()
+            assert page.locator('#videoCompare').is_disabled()
             page.evaluate('file=>viewMedia(file)',desk.project['draft']['view'])
             page.click('#segmentsToggle')
             page.wait_for_selector('#sgNext')
+            assert toolbar()==positions
+            assert page.locator('#videoCompare').is_disabled()
+            page.click('#windowSettings')
+            page.wait_for_selector('#shot-window-frames:focus')
+            assert page.locator('#stage').is_visible() and toolbar()==positions
+            page.click('#segmentsToggle')
             assert page.locator('#sgStrip article').count()==3
             page.click('#sgNative')
             assert page.input_value('#sgTimeline')=='30' and float(page.input_value('#sgLength'))==5
@@ -225,13 +244,18 @@ def browser(desk):
                 return picked
             }''')=='3'
             page.click('#sgMerge')
-            page.wait_for_selector('#sgWatch',timeout=30000)
+            page.wait_for_selector('#sgWatch:enabled',timeout=30000)
             page.wait_for_function("()=>!segmentsUI.active()&&moving()?.readyState>=2&&showing===live.project.segments.result+'.mp4'")
+            assert toolbar()==positions
             assert not page.locator('#workspaceDialog').is_visible()
             page.click('#videoCompare')
+            assert toolbar()==positions
+            assert page.locator('#sgWatch').get_attribute('aria-pressed')=='false'
             assert page.input_value('#pairOriginal')==desk.project['segments']['source']
             assert page.input_value('#pairOutput')==desk.project['segments']['result']+'.mp4'
-            page.click('#videoCompare')
+            page.click('#sgWatch')
+            assert page.locator('#videoPair').is_hidden() and toolbar()==positions
+            assert page.locator('#sgWatch').get_attribute('aria-pressed')=='true'
             page.click('#segmentsToggle')
             assert page.locator('#sgStrip article').count()==3
             assert page.locator('#sgHint').inner_text()=='留空时沿用主提示词'
@@ -249,7 +273,7 @@ def browser(desk):
             page.reload()
             page.wait_for_function("()=>!!live")
             page.click('#segmentsToggle')
-            page.wait_for_selector('#sgWatch')
+            page.wait_for_selector('#sgWatch:enabled')
             row=desk.project['segments']['parts'][1]
             key=row['versions'][0]['id']
             page.locator(f'.take[data-id="{key}"] [data-show]').first.click()

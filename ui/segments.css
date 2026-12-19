@@ -1,5 +1,15 @@
-#segmentsToggle{font-weight:500;padding:0 9px}
-.segmentMode #segmentsToggle{background:var(--sel);color:var(--accent)}
+#monitorModes{display:flex;align-items:center;gap:3px;flex:none}
+#monitorModes button{font-weight:500}
+#monitorModes [aria-pressed=true]{background:var(--sel);color:var(--accent)}
+@container (width < 32rem){
+ #monitorModes{gap:0}
+ #monitorModes button{padding-inline:4px;font-size:min(1rem,13px)}
+ #livePreview span{display:none}
+}
+@container (width < 23rem){
+ .monitor>.bar{overflow-x:auto;scrollbar-width:none}
+ #videoPair{min-width:9rem}
+}
 .segmentMode .monitor>:is(#stage,.transport,.player),.segmentMode .monitor :is(#guide,#fit,#mediaName,#livePreview){display:none!important}
 .segmentMode .inspectorBar .tabs{grid-template-columns:repeat(5,minmax(0,1fr))}
 html:lang(en) .segmentMode .inspectorBar .tabs{grid-template-columns:1.35fr .9fr .8fr 1fr .8fr}
@@ -37,7 +47,6 @@ html:lang(en) .segmentMode .inspectorBar .tabs button{font-size:min(.98rem,3.5cq
 #segmentsPanel b{font-weight:500}
 #segmentsPanel hr{border:none;border-top:1px solid var(--edge);width:100%;margin:2px 0}
 #segmentsPanel p{overflow-wrap:anywhere;color:#efa79b}
-#sgWatch.on{background:var(--sel);color:var(--accent)}
 #segmentsPanel #sgHint{color:var(--sub);margin-top:-6px}
 #segmentsPanel label[for=sgPrompt]{margin-bottom:-8px}
 

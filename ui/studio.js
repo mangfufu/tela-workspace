@@ -798,14 +798,14 @@ async function openPanel(page){
  }
  await draw(page)
 }
-// Skip each upstream revision independently. Manual checks always show both projects.
+// Skip each project's releases independently. Manual checks always show both projects.
 const updateProjects={workspace:'Tela Workspace',engine:'Tela 引擎'}
 const engineUpdateNote='引擎与 WebUI 独立发布。新版引擎的功能可能尚未适配，更新前请查看发布说明。'
 async function checkStartupUpdates(){
  let result
  try{result=await api('/api/updates')}catch{return}
  const pending=Object.entries(result).filter(([key,info])=>
-  Object.hasOwn(updateProjects,key)&&info.release&&(info.status==='update'||info.status==='different')
+  Object.hasOwn(updateProjects,key)&&/^v?\d+\.\d+\.\d+$/.test(info.release)&&info.status==='update'
   &&localStorage.getItem('twSkipUpdate:'+key)!==info.release)
  const notice=$('#startupUpdate')
  function next(){
@@ -814,10 +814,9 @@ async function checkStartupUpdates(){
   if(!entry){notice.replaceChildren();return}
   const [key,info]=entry
   const title=uiText(updateProjects[key])+' '+info.latest
-  const message=info.status==='update'?'有新版':'与 GitHub 版本不同'
   const note=key==='engine'?engineUpdateNote:'下载新版后，用解压出的程序文件更新工作台。'
   notice.innerHTML='<strong id="startupUpdateTitle">'+esc(title)+'</strong>'+
-   '<p>'+esc(uiText(message))+'</p><p class="startupUpdateNote">'+esc(uiText(note))+'</p>'+
+   '<p>'+esc(uiText('有新版'))+'</p><p class="startupUpdateNote">'+esc(uiText(note))+'</p>'+
    '<div class="updateActions"><button type="button" data-update="skip">跳过此版本</button>'+
    '<button type="button" data-update="later">下次再说</button>'+
    '<a class="primary" data-update="now" href="'+esc(info.download||info.url)+'" target="_blank" rel="noopener noreferrer">现在更新</a></div>'
@@ -869,7 +868,7 @@ async function workspaceSettings(){
  pages['服务'].push(row('模型状态','<span id="modelState" class="fill"></span><button id="opFree" disabled>卸载模型</button>'),row('运行环境','<button id="opDoctor">环境诊断</button>'),'<pre id="diag"></pre>')
  for(const [k,[caption,def]] of Object.entries(shortcuts))pages['快捷键'].push(row(caption,'<input readonly aria-label="'+esc(caption)+'" data-hot="'+k+'" placeholder="按下快捷键" value="'+esc(localStorage['twKey:'+k]??def)+'">'))
  pages['更新'].push('<div class="updateCheck"><button id="checkUpdates">检查更新</button></div>'+
-  '<div id="updateResults" role="status"><p>分别检查 WebUI 和 Tela 引擎。</p></div>')
+  '<div id="updateResults" role="status"><p>分别检查工作台和 Tela 引擎的正式版。</p></div>')
  let page='性能'
  panel('工作台设置',Object.keys(pages),page,'<button id="opClear">重置本页</button><div class="fill"></div><span id="applied" role="status"></span><button id="opCancel">取消</button><button class="primary" id="opApply">应用</button>')
  const pane=$('#opBody'),feedback=$('#applied')
@@ -956,17 +955,17 @@ async function workspaceSettings(){
  opBind('opDoctor',async()=>{const diag=$('#diag');diag.textContent='检查中…';const info=await api('/api/doctor');diag.textContent=JSON.stringify(info,null,2)})
  opBind('checkUpdates',async()=>{
   const button=$('#checkUpdates'),results=$('#updateResults')
-  const status={current:'已是最新',update:'有新版',ahead:'本机版本较新',different:'与 GitHub 版本不同',unavailable:'暂时无法确认'}
+  const status={current:'已是最新',update:'有新版',ahead:'本机版本较新',unavailable:'暂时无法确认'}
   button.disabled=true;results.textContent='正在查询 GitHub…'
   try{
    const result=await api('/api/updates')
    results.innerHTML=Object.entries(updateProjects).map(([key,title])=>{
     const info=result[key]
-    return '<section class="updateItem"><div class="updateHeading"><strong>'+esc(title)+'</strong><span>'+esc(status[info.status])+'</span></div>'+
+    return '<section class="updateItem"><div class="updateHeading"><strong>'+esc(title)+'</strong><span>'+esc(status[info.status]||status.unavailable)+'</span></div>'+
      '<div class="updateVersions"><span>'+esc(uiText('本机版本'))+' <b>'+esc(info.installed||uiText('本地文件'))+'</b></span>'+
      (info.latest?'<span>GitHub <b>'+esc(info.latest)+'</b></span>':'')+'</div>'+
      (key==='engine'?'<p>'+esc(engineUpdateNote)+'</p>':'')+
-     '<a href="'+esc(info.url)+'" target="_blank" rel="noopener noreferrer">'+(key==='engine'?'查看引擎发布说明':'查看 GitHub 提交')+'</a></section>'
+     '<a href="'+esc(info.url)+'" target="_blank" rel="noopener noreferrer">'+(key==='engine'?'查看引擎发布说明':'查看工作台发布说明')+'</a></section>'
    }).join('')
   }catch(error){
    results.textContent=uiText('无法检查更新')

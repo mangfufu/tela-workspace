@@ -54,7 +54,7 @@ The workspace checks the engine’s supported options at startup. Restart the wo
 
 ## Updates
 
-At startup, the workspace checks GitHub for WebUI and Tela Engine updates. **Update now** opens the workspace download or the engine release page. **Remind me later** shows the notice again on the next launch. **Skip this version** hides it until a newer version appears. You can still check either project in **Settings → Updates**.
+At startup, Workspace compares the installed WebUI and Tela Engine versions with their latest stable GitHub releases. Local edits and new commits on main do not trigger update notices. **Update now** opens the workspace download or the engine release page. **Remind me later** shows the notice again on the next launch. **Skip this version** hides it until a newer version appears. You can still check either project in **Settings → Updates**.
 
 The engine and the WebUI release independently. Some new engine features may need a later WebUI release. Older engines continue to use the options they support.
 

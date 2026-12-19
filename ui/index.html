@@ -29,14 +29,20 @@
 <div id="grid" class="grid"></div>
 <button id="removed" title="回收站" aria-label="回收站" disabled><i data-i="trash"></i><span class="count">0</span></button>
 </section>
+<div id="historyGrip" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="reel" aria-label="调整生成记录高度" title="拖动调整高度，双击还原"></div>
 <section class="resultPanel">
-<div class="bar"><strong>生成记录</strong><span id="recordCount" class="count">0</span><div class="fill"></div><button id="historyFilter" title="筛选生成记录"><i data-i="sliders"></i></button><button id="clearHistory" title="清除生成记录"><i data-i="clearList"></i></button></div>
+<div class="bar"><button type="button" id="historyToggle" aria-controls="reel" aria-expanded="true"><strong>生成记录</strong><span id="recordCount" class="count">0</span><i data-i="down"></i></button><div class="fill"></div><button id="historyFilter" title="筛选生成记录"><i data-i="sliders"></i></button><button id="clearHistory" title="清除生成记录"><i data-i="clearList"></i></button></div>
 <div id="reel" role="region" aria-label="当前项目生成记录"></div>
 </section>
 </aside>
 <section class="middle">
 <div class="monitor">
-<div class="bar"><button id="segmentsToggle">分段</button><button id="videoCompare" hidden aria-pressed="false">对比</button><div id="videoPair" hidden><select id="pairOriginal" aria-label="原片"></select><span>→</span><select id="pairOutput" aria-label="对比视频"></select></div><span id="livePreview" hidden><i data-i="activity"></i><span>实时预览</span></span><div class="fill"></div><span id="mediaName"></span><div class="fill"></div><button id="guide" title="构图辅助线"><i data-i="grid"></i></button><button id="fit" title="观察模式" aria-label="观察模式" aria-pressed="false"><i data-i="fit"></i></button><button id="focus" title="专注视图"><i data-i="focus"></i></button><button id="clearPicture" title="清除预览" aria-label="清除预览" disabled><i data-i="x"></i></button></div>
+<div class="bar"><div id="monitorModes">
+<button id="segmentsToggle" disabled aria-pressed="false">分段</button>
+<button id="sgWatch" disabled aria-pressed="false">成片</button>
+<button id="videoCompare" disabled aria-pressed="false">对比</button>
+<button id="windowSettings" disabled aria-controls="shotPanel">分窗融合</button>
+</div><div id="videoPair" hidden><select id="pairOriginal" aria-label="原片"></select><span>→</span><select id="pairOutput" aria-label="对比视频"></select></div><span id="livePreview" hidden><i data-i="activity"></i><span>实时预览</span></span><div class="fill"></div><span id="mediaName"></span><div class="fill"></div><button id="guide" title="构图辅助线"><i data-i="grid"></i></button><button id="fit" title="观察模式" aria-label="观察模式" aria-pressed="false"><i data-i="fit"></i></button><button id="focus" title="专注视图"><i data-i="focus"></i></button><button id="clearPicture" title="清除预览" aria-label="清除预览" disabled><i data-i="x"></i></button></div>
 <section id="segmentsView" hidden></section>
 <div id="stage"><p id="samplingStatus" class="emptymsg" role="status" hidden></p><img id="sampleFrame" alt="正在采样" hidden><div id="media"></div><div class="lines"></div><button id="zoomReset" title="重置视图" aria-label="重置视图" hidden>100%</button></div>
 <div class="transport"><span id="pos" class="mono">00:00:00:00</span><input type="range" id="seek" min="0" max="1000" value="0" aria-label="进度"><span id="len" class="mono"></span></div>

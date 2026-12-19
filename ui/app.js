@@ -2822,9 +2822,73 @@ for(const [close,open,hiddenClass] of [
   $('#'+close).focus({preventScroll:true})
  })
 }
+const resetVideoHistory=(()=>{
+ const sidebar=$('#librarySidebar'),panel=$('.resultPanel'),grip=$('#historyGrip'),toggle=$('#historyToggle')
+ let fraction=Number(localStorage.twHistoryShare)||.5
+ let open=localStorage.twHistoryOpen!=='0'
+ function bounds(){
+  const height=sidebar.clientHeight-grip.offsetHeight
+  return {height,min:Math.min(94,height/2),max:height-Math.min(154,height/2)}
+ }
+ function fit(){
+  const {height,min,max}=bounds()
+  if(height<=0)return
+  const size=Math.max(min,Math.min(max,height*fraction))
+  panel.style.flexBasis=open?size+'px':''
+  grip.setAttribute('aria-valuemax',Math.round(max*100/height))
+  grip.setAttribute('aria-valuenow',open?Math.round(size*100/height):0)
+ }
+ function show(expanded){
+  open=expanded
+  sidebar.classList.toggle('historyClosed',!open)
+  reel.hidden=!open
+  toggle.setAttribute('aria-expanded',String(open))
+  toggle.title=uiText(open?'收起生成记录':'展开生成记录')
+  localStorage.twHistoryOpen=open?'1':'0'
+  fit()
+ }
+ function change(px){
+  const {height,min,max}=bounds()
+  if(height<=0)return
+  if(px<min/2){if(open)show(false);return}
+  fraction=Math.min(max,Math.max(min,px))/height
+  if(open)fit();else show(true)
+ }
+ function save(){localStorage.twHistoryShare=String(fraction)}
+ function reset(){fraction=.5;delete localStorage.twHistoryShare;show(true)}
+ toggle.onclick=()=>show(!open)
+ grip.ondblclick=reset
+ grip.onpointerdown=e=>{
+  if(e.button!==0||!e.isPrimary)return
+  const start=panel.getBoundingClientRect().height
+  e.preventDefault()
+  grip.setPointerCapture(e.pointerId)
+  grip.classList.add('dragging')
+  grip.onpointermove=ev=>change(start+e.clientY-ev.clientY)
+  grip.onlostpointercapture=()=>{
+   grip.onpointermove=null
+   grip.classList.remove('dragging')
+   save()
+  }
+ }
+ grip.onkeydown=e=>{
+  if(!['ArrowUp','ArrowDown','Home','End','Enter'].includes(e.key))return
+  e.preventDefault()
+  if(e.key==='Enter')return show(!open)
+  if(e.key==='Home')return show(false)
+  if(e.key==='ArrowUp'&&!open)return show(true)
+  const h=panel.offsetHeight
+  if(e.key==='ArrowDown'&&h<=bounds().min)return show(false)
+  change(e.key==='End'?bounds().max:h+(e.key==='ArrowUp'?24:-24))
+  save()
+ }
+ show(open)
+ new ResizeObserver(fit).observe(sidebar)
+ return reset
+})()
 function sizing(){
  const b=document.body
- function reset(){delete localStorage.twDockHeight;openTab('queue');expandPrompt(false);b.classList.remove('noRight','noLeft','focus');$('#focus').classList.remove('on');for(const k of ['left','right','bottom']){b.style.removeProperty('--'+k);localStorage.removeItem('tw-'+k)}}
+ function reset(){resetVideoHistory();delete localStorage.twDockHeight;openTab('queue');expandPrompt(false);b.classList.remove('noRight','noLeft','focus');$('#focus').classList.remove('on');for(const k of ['left','right','bottom']){b.style.removeProperty('--'+k);localStorage.removeItem('tw-'+k)}}
  function fit(){
   for(let k of ['left','right','bottom']){
    let val=Number(localStorage.getItem('tw-'+k))

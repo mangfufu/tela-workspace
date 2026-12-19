@@ -1,8 +1,7 @@
 // The segment monitor is independent of the normal viewer and draft.
 window.segmentsUI=(()=>{
  const view=$('#segmentsView'),panel=$('#segmentsPanel'),toggle=$('#segmentsToggle')
- const film=document.createElement('button')
- film.id='sgWatch';film.hidden=true;toggle.after(film)
+ const film=$('#sgWatch'),windows=$('#windowSettings')
  const T=(zh,en)=>englishUI?en:zh
  const hz=()=>Number(model?.options?.timelineFps)||24
  const sec=n=>+(n/hz()).toFixed(4)
@@ -21,6 +20,15 @@ window.segmentsUI=(()=>{
  const playSrc=(src,lo,hi)=>'<video playsinline preload="auto" controls data-lo="'+lo+'" data-hi="'+hi+'" src="'+esc(src)+'#t='+sec(lo)+','+sec(hi)+'"></video>'
  film.textContent=T('成片','Film')
  film.onclick=()=>watch(false)
+ windows.textContent=T('分窗融合','Windowing')
+ windows.onclick=()=>{
+  window.closePair?.()
+  if(active())browse()
+  if(body.classList.contains('noRight')||body.classList.contains('focus'))$('#openRightPanel').click()
+  showInspector('shotTab')
+  $('#shotPanel').scrollTop=0
+  $('#shot-window-frames')?.focus({preventScroll:true})
+ }
  let loopController,watchingFilm=false,returnToSequence=false
  const levels=new Map()
  function source(){
@@ -48,11 +56,13 @@ window.segmentsUI=(()=>{
   setMode(false)
   returnToSequence=true
  }
- function filmState(){
-  const result=group()?.result
-  film.hidden=!result||!item(result+'.mp4')
-  film.classList.toggle('on',!active()&&showing===result+'.mp4')
-  film.setAttribute('aria-pressed',String(film.classList.contains('on')))
+ function syncButtons(){
+  const g=group(),result=g?.result&&g.result+'.mp4'
+  const sampling=usesSamplingMonitor(live.running)
+  toggle.disabled=!(active()||monitorVideo()||g||(owner===live.pid&&model))
+  film.disabled=sampling||!result||!item(result)
+  film.setAttribute('aria-pressed',String(!active()&&!film.disabled&&$('#videoPair').hidden&&showing===result))
+  windows.disabled=!cfg.studio.groups['长视频']?.length
  }
  function setMode(on){
   if(on)window.closePair?.()
@@ -60,7 +70,7 @@ window.segmentsUI=(()=>{
   view.hidden=!on
   if(on)returnToSequence=false
   refs()
-  filmState()
+  window.syncPair?.()
   toggle.classList.toggle('on',on)
   toggle.setAttribute('aria-pressed',String(on))
   $('#segmentsTab').hidden=!on
@@ -128,7 +138,7 @@ window.segmentsUI=(()=>{
  }
  function sync(){
   if(isImagePage()){if(active())setMode(false);return}
-  filmState()
+  syncButtons()
   const g=group()
   if(owner!==live.pid){
    if(active())setMode(false)
@@ -148,7 +158,7 @@ window.segmentsUI=(()=>{
    if(!manual&&prev!==g.index){
     focus=g.index;offset=pos(focus-2)
    }
-   if(finished&&!film.hidden)return watch(false)
+   if(finished&&!film.disabled)return watch(false)
    paint()
   }
   const label=$('#sgProgress')
@@ -326,10 +336,11 @@ window.segmentsUI=(()=>{
  function watch(seam){
   const g=group()
   if(!g?.result||!item(g.result+'.mp4'))return
+  window.closePair?.()
   setMode(false)
   preview(g.result+'.mp4')
   watchingFilm=true
-  filmState()
+  syncButtons()
   const v=moving()
   if(!v)return
   if(!seam){v.currentTime=0;return}
@@ -456,5 +467,5 @@ window.segmentsUI=(()=>{
   }else return false
   return true
  }
- return {leave(){if(active())setMode(false)},sync,active,submit,open,shortcut,source,browse,monitorChanged(file){watchingFilm=!!group()?.result&&file===group().result+'.mp4'}}
+ return {leave(){if(active())setMode(false)},sync,syncButtons,active,submit,open,shortcut,source,browse,monitorChanged(file){watchingFilm=!!group()?.result&&file===group().result+'.mp4'}}
 })()

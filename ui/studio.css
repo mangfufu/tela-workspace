@@ -78,9 +78,7 @@ html:lang(en) .inspectorBar .tabs button{font-size:min(1rem,4cqw)}
 #wipe,#wipeView,#wipeTools{position:absolute;inset:0;overflow:hidden}
 #videoPair{display:flex;align-items:center;gap:6px;min-width:0;flex:1}
 #videoPair select{min-width:0;flex:1;height:28px}
-.monitor.pairing>.transport,.monitor.pairing>.player,.monitor.pairing>#stage,.monitor.pairing>.bar>:not(#videoPair,#videoCompare){display:none}
-.monitor.sampling #videoCompare,.segmentMode #videoCompare{display:none}
-#videoCompare[aria-pressed=true]{color:var(--accent)}
+.monitor.pairing>.transport,.monitor.pairing>.player,.monitor.pairing>#stage,.monitor.pairing>.bar>:not(#videoPair,#monitorModes){display:none}
 #pairLayout{height:28px;width:auto;max-width:118px;padding:0 5px}
 #wipeTools #pairExport{padding:0 7px;width:auto;white-space:nowrap}
 #srStage{container-type:inline-size}

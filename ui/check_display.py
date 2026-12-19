@@ -36,7 +36,32 @@ def check_monitor(browser,files):
             handle.focus()
             page.keyboard.press('Enter')
             assert page.locator(side).is_visible()
-        assert page.locator('.assetPanel').bounding_box()['height']==page.locator('.resultPanel').bounding_box()['height']
+        def history_height():return page.locator('.resultPanel').bounding_box()['height']
+        grip=page.locator('#historyGrip')
+        toggle=page.locator('#historyToggle')
+        initial=history_height()
+        assert abs(page.locator('.assetPanel').bounding_box()['height']-initial)<1
+        box=grip.bounding_box()
+        x,y=box['x']+box['width']/2,box['y']+box['height']/2
+        page.mouse.move(x,y)
+        page.mouse.down()
+        page.mouse.move(x,y-70,steps=8)
+        page.mouse.up()
+        assert abs(history_height()-initial-70)<1
+        toggle.click()
+        assert page.locator('#reel').is_hidden() and history_height()==toggle.locator('..').bounding_box()['height']
+        assert toggle.get_attribute('aria-expanded')=='false'
+        page.reload()
+        page.wait_for_selector('#media #browse')
+        assert page.locator('#reel').is_hidden()
+        toggle.click()
+        assert page.locator('#reel').is_visible() and abs(history_height()-initial-70)<1
+        grip.press('ArrowDown')
+        assert abs(history_height()-initial-46)<1
+        grip.dblclick()
+        assert abs(history_height()-initial)<1
+        page.evaluate('file=>viewMedia(file)',files[0])
+        page.wait_for_function("()=>moving()?.readyState>=2")
         assert page.locator('.assetView + .mediaActions .add').first.is_visible()
         sound=page.locator('#soundRow input')
         original=page.locator('#forcedRow input')
@@ -71,12 +96,14 @@ def check_monitor(browser,files):
         assert page.input_value('#previewVolume')=='37'
         page.click('[data-page="更新"]')
         update_result={
-            'workspace':{'installed':'abc123','latest':'main','status':'current','url':'https://github.com/mangfufu/tela-workspace/commits/main/'},
+            'workspace':{'installed':'v0.3.0','latest':'v0.3.0','status':'current','url':'https://github.com/mangfufu/tela-workspace/releases/tag/v0.3.0'},
             'engine':{'installed':'0.5.22','latest':'v0.5.23','status':'update','url':'https://github.com/sfumato-ai/tela/releases/tag/v0.5.23'},
         }
         page.click('#checkUpdates')
         page.wait_for_selector('#updateResults a')
         assert page.locator('#updateResults .updateItem').count()==2
+        assert page.locator('#updateResults .updateItem').first.inner_text().count('v0.3.0')==2
+        assert page.locator('#updateResults a').first.get_attribute('href').endswith('/releases/tag/v0.3.0')
         assert '新版引擎的功能可能尚未适配' in page.inner_text('#updateResults')
         update_result=no_updates
         page.click('#close')
@@ -170,6 +197,8 @@ def check_monitor(browser,files):
             runtime.capture(io.BytesIO(b'\x1b_Gf=24,s=1,v=1;YWJj\x1b\\'),io.BytesIO(),job['id'])
         page.wait_for_function('()=>live.running?.preview===1 && live.running.previewEnabled')
         page.wait_for_selector('#sampleFrame')
+        assert page.locator('#monitorModes button:visible').count()==4
+        assert page.is_disabled('#videoCompare') and page.is_disabled('#sgWatch')
         assert page.is_disabled('#freeMemory')
         page.locator('.assetView').first.click()
         page.wait_for_selector('#mediaViewer video[controls]')
@@ -287,13 +316,16 @@ def check_monitor(browser,files):
 def check_startup_updates(browser):
     with browser.new_page(locale='en-US',viewport={'width':1366,'height':768}) as page:
         upstream={
-            'workspace':dict(status='update',release='11111111',latest='11111111',url='https://github.com/mangfufu/tela-workspace'),
+            'workspace':dict(status='update',installed='v0.3.0',release='v0.4.0',latest='v0.4.0',
+                             url='https://github.com/mangfufu/tela-workspace/releases/tag/v0.4.0',
+                             download='https://github.com/mangfufu/tela-workspace/releases/download/v0.4.0/Tela-Workspace-v0.4.0-Windows-x64.zip'),
             'engine':dict(status='update',release='v0.5.23',latest='v0.5.23',url='https://github.com/sfumato-ai/tela/releases/tag/v0.5.23'),
         }
         page.route('**/api/updates',lambda route:route.fulfill(json=upstream))
         page.goto(s.URL)
         notice=page.locator('#startupUpdate')
-        notice.get_by_text('Tela Workspace 11111111').wait_for()
+        notice.get_by_text('Tela Workspace v0.4.0').wait_for()
+        assert page.locator('[data-update=now]').get_attribute('href')==upstream['workspace']['download']
         page.click('[data-update=skip]')
         notice.get_by_text('Tela Engine v0.5.23').wait_for()
         assert 'may still need WebUI support' in notice.inner_text()
@@ -302,9 +334,11 @@ def check_startup_updates(browser):
         notice.wait_for(state='hidden')
         page.reload()
         notice.get_by_text('Tela Engine v0.5.23').wait_for()
-        assert '11111111' not in notice.inner_text()
+        assert 'v0.4.0' not in notice.inner_text()
         page.click('[data-update=skip]')
         notice.wait_for(state='hidden')
+        # A modified source tree does not establish that GitHub is newer.
+        upstream['workspace'].update(status='different',release='22222222',latest='22222222')
         upstream['engine'].update(release='v0.5.24',latest='v0.5.24',
                                   url='https://github.com/sfumato-ai/tela/releases/tag/v0.5.24')
         page.reload()
@@ -449,6 +483,7 @@ def test():
             assert p.eval_on_selector('#dockGrip',"el=>getComputedStyle(el,'::before').backgroundColor")=='rgba(0, 0, 0, 0)'
             assert not p.locator('#duration').is_visible()
             assert not p.locator('#shotTab').is_visible()
+            assert p.locator('#monitorModes').is_hidden()
             p.select_option('#pictureFamily','ideogram')
             p.click('[data-still=mask]')
             p.wait_for_selector('#pictureMask')
@@ -535,7 +570,10 @@ def test():
             p.select_option('#sizePreset','1024x576')
             p.wait_for_function("()=>live.project.draft.size==='1024x576' && !writing && !Object.keys(pending).length")
             run_y=p.locator('#run').bounding_box()['y']
-            p.click('#shotTab')
+            p.click('#rightPanel')
+            p.click('#windowSettings')
+            p.wait_for_selector('#shot-window-frames:focus')
+            assert not p.input_value('#shot-window-frames')
             assert p.locator('#shotPanel').is_visible() and p.locator('#genPanel').is_hidden()
             assert p.locator('#run').bounding_box()['y']==run_y
             p.fill('#shot-longFrames','45.5')

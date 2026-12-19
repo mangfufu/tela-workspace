@@ -48,7 +48,18 @@ aside,.monitor,.compose,.dock{display:flex;flex-direction:column;background:var(
 #total,.count,.binrow small{font-size:max(12px,.87rem);font-variant-numeric:tabular-nums;color:#acb0b6}
 #total{margin-left:6px}
 .bin,.inspector,.compose,.monitor{container-type:inline-size}
-.bin{background:var(--base);gap:3px}
+.bin{background:var(--base);gap:0}
+#historyGrip{position:relative;flex:0 0 4px;cursor:row-resize;touch-action:none;z-index:3}
+#historyGrip::before{content:"";position:absolute;inset:-3px 0}
+#historyGrip:is(:hover,:focus-visible,.dragging){background:var(--accent);opacity:.6}
+#historyToggle{width:auto;min-width:0;flex:0 1 auto;gap:6px;padding:0;color:var(--sub)}
+#historyToggle strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#historyToggle svg{width:16px;height:16px}
+#historyToggle[aria-expanded=false] svg{transform:rotate(180deg)}
+.bin:not(.historyClosed) .resultPanel{flex-grow:0;flex-shrink:0}
+.bin.historyClosed .resultPanel{flex:0 0 var(--bh);overflow:hidden}
+.bin.historyClosed :is(#historyFilter,#clearHistory){display:none}
+@container (width < 245px){#recordCount{display:none}}
 .assetPanel,.resultPanel{display:flex;flex-direction:column;flex:1 1 0;min-height:0;min-width:0;background:var(--bank);overflow:auto;overscroll-behavior:contain;position:relative}
 .projectStrip{display:flex;align-items:center;gap:6px;padding:4px 8px;flex:none;background:#242425;border-bottom:1px solid var(--line)}
 .projectStrip .searchrow{margin:0;flex:1;min-width:0}
@@ -121,13 +132,13 @@ aside,.monitor,.compose,.dock{display:flex;flex-direction:column;background:var(
 /* Viewer */
 .monitor{background:#242425;overflow:hidden}
 .monitor .bar{background:#282829;position:relative}
-#mediaName{position:absolute;left:50%;transform:translateX(-50%);max-width:calc(100% - 25rem - 96px);font-size:.96rem;color:#d8d9dd}
+#mediaName{position:absolute;left:50%;transform:translateX(-50%);max-width:calc(100% - 40rem);font-size:.96rem;color:#d8d9dd}
 #dims{font-size:.91rem;margin-right:6px}
 #livePreview{display:inline-flex;align-items:center;gap:6px;color:var(--sub);white-space:nowrap}
 #livePreview[hidden]{display:none}
 #livePreview i{color:var(--accent)}
 .monitor.sampling :is(.transport,.controls,.leftsound,.actions > :not(#fullscreen),#mediaName,#media){visibility:hidden}
-@container (width < 39rem){#mediaName{max-width:calc(100% - 16rem)}}
+@container (width < 42rem){#mediaName{display:none}}
 @container (width < 350px){.monitor .bar{padding-inline:3px;gap:0}.monitor .bar .sep{display:none}.monitor .bar button{padding-inline:4px}}
 #stage{flex:1;min-height:0;background:#101011;position:relative;overflow:hidden}
 #media{height:100%;width:100%;display:grid;place-items:center}
@@ -476,7 +487,6 @@ body:not(.more) :is(#logChoice,#logCopy){display:none}
 @media(max-width:380px){#logCopy,#follow{display:none}}
 
 /* Project results stay visible independently of the bottom dock. */
-#recordCount{margin-left:6px}
 #clearHistory:hover:enabled{color:#ffb6ac}
 #reel{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
 #reel .emptymsg{color:var(--dim);font-size:.94rem}
@@ -634,7 +644,7 @@ body:not(.superPage):is(.noLeft,.focus) #openLeftPanel,body:not(.superPage):is(.
 #pageSwitch{display:flex;align-items:center;gap:2px;margin-inline:6px}
 #pageSwitch button{padding-inline:13px;height:28px;color:var(--sub)}
 #pageSwitch [aria-pressed=true]{color:var(--ink);background:var(--sel);box-shadow:inset 0 -2px var(--accent)}
-.imagePage :is(#segmentsToggle,#sgWatch,#videoCompare,#videoPair,#duration,#soundRow,#forcedRow,.model-group label:has(#plan)),
+.imagePage :is(#monitorModes,#videoPair,#duration,#soundRow,#forcedRow,.model-group label:has(#plan)),
 .imagePage #advanced label:has([data-key=shift],[data-key=schedule],[data-key=spark],[data-key=spectral],[data-key=audio],[data-key=video],[data-key=text]),
 .dedicatedImage :is(.model-group,#loraGroup){display:none}
 #pictureModels select,#pictureOptions select,#pictureMask select{width:100%;min-width:0;text-overflow:ellipsis}

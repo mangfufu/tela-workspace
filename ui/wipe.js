@@ -247,7 +247,8 @@ function pairClips(){
 function syncPair(){
  if(!live)return
  const disabled=item(showing)?.type!=='video'||usesSamplingMonitor(live.running)||pairClips().length<2
- $('#videoCompare').hidden=disabled
+ $('#videoCompare').disabled=disabled||!!window.segmentsUI?.active()
+ window.segmentsUI?.syncButtons()
  if(pairActive&&(disabled||live.pid!==pairProject||!item(wipeFile)||!item($('#pairOriginal').value)))closePair()
 }
 function closePair(){
@@ -260,6 +261,7 @@ function closePair(){
  mainMonitor.classList.remove('pairing')
  $('#videoPair').hidden=true
  $('#videoCompare').setAttribute('aria-pressed','false')
+ window.segmentsUI?.syncButtons()
 }
 function setPair(original,output){
  const choices=pairClips().map(m=>[m.file,m.name])
@@ -288,6 +290,7 @@ $('#videoCompare').onclick=()=>{
  mainMonitor.classList.add('pairing')
  $('#videoPair').hidden=false
  $('#videoCompare').setAttribute('aria-pressed','true')
+ window.segmentsUI?.syncButtons()
  mainMonitor.append(wipeStage)
  setPair(original,original===showing?output||clips.find(other):showing)
 }
