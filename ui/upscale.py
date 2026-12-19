@@ -30,6 +30,8 @@ def checked_path(root,value):
         for base in catalog.model_roots(root):
             if path.is_relative_to(base):
                 return checked_path(base,path.relative_to(base).as_posix())
+        for _,_,_,f,_ in catalog.hf_assets(('diffusion_models','upscale_models','vae')):
+            if path==f:return f
     if (path.drive or path.root or '..' in path.parts or re.search(r'[:\x00-\x1f]',value)
             or path.suffix.lower()!='.safetensors'):
         raise ValueError('请选择模型根目录内的 safetensors 文件')
@@ -47,6 +49,10 @@ def discover(root):
     for base in catalog.model_roots(root):
         for key,name in _discover(base).items():
             found.setdefault(key,name if base==root else (base/name).as_posix())
+    names={Path(v).name:k for k,v in WEIGHTS.items()}
+    for _,category,_,f,_ in catalog.hf_assets(('diffusion_models','upscale_models','vae')):
+        key=_weight_key(f,category,names)
+        if key:found.setdefault(key,f.as_posix())
     return found
 
 def model_arg(root,file):
@@ -61,6 +67,22 @@ def _discover(root):
             if key not in best or rank<best[key]:best[key]=rank
     return {k:v[-1] for k,v in best.items()}
 
+def _weight_key(path,category,names):
+    n=path.name.lower()
+    detected,_,_=catalog.identify(path)
+    if detected and not detected.startswith('sr-'):return None
+    key=detected or names.get(n)
+    stem=re.sub('[^a-z0-9]','',n[:-12])
+    if not key:
+        if re.fullmatch(r'seedvr2[37]b(sharp)?(?:int8|bf16)(convrot)?',stem):key='sr-seed'+stem[7]
+        elif re.fullmatch(r'(seedvr2)?emavaefp16',stem):key='sr-seed-vae'
+        elif re.fullmatch(r'relayvsrx[24](lightx2v)?(int8|bf16|fp16)?(convrot)?',stem):key='sr-relay4' if 'x4' in stem else 'sr-relay'
+        elif stem=='relayvsrflashvaex4fp32':key='sr-relay4-vae'
+        elif stem=='relayvsrflashvaex2fp32':key='sr-relay-vae'
+        else:return None
+    if key.endswith('-vae') != (category=='vae'):return None
+    return key
+
 def _candidates(root,category,names):
     for folder,dirs,files in os.walk(root/category):
         dirs[:]=[d for d in dirs if not d.startswith('.') and not (Path(folder)/d).is_symlink()
@@ -70,18 +92,9 @@ def _candidates(root,category,names):
             if not n.endswith('.safetensors'):continue
             path=Path(folder)/name
             if path.is_symlink():continue
-            detected,_,_=catalog.identify(path)
-            if detected and not detected.startswith('sr-'):continue
-            key=detected or names.get(n)
+            key=_weight_key(path,category,names)
+            if not key:continue
             stem=re.sub('[^a-z0-9]','',n[:-12])
-            if not key:
-                if re.fullmatch(r'seedvr2[37]b(sharp)?(?:int8|bf16)(convrot)?',stem):key='sr-seed'+stem[7]
-                elif re.fullmatch(r'(seedvr2)?emavaefp16',stem):key='sr-seed-vae'
-                elif re.fullmatch(r'relayvsrx[24](lightx2v)?(int8|bf16|fp16)?(convrot)?',stem):key='sr-relay4' if 'x4' in stem else 'sr-relay'
-                elif stem=='relayvsrflashvaex4fp32':key='sr-relay4-vae'
-                elif stem=='relayvsrflashvaex2fp32':key='sr-relay-vae'
-                else:continue
-            if key.endswith('-vae') != (category=='vae'):continue
             rel=(Path(folder)/name).relative_to(root)
             try:f=checked_path(root,rel.as_posix())
             except (ValueError,OSError,RuntimeError):continue

@@ -4,12 +4,15 @@ import json
 import re
 import threading
 import time
+from http.client import HTTPException
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 WORKSPACE = 'mangfufu/tela-workspace'
 ENGINE = 'sfumato-ai/tela'
 # Bump with each Workspace release. Git checkouts and ZIP installs use the same version.
 WORKSPACE_VERSION = 'v0.3.1'
+GITHUB_TIMEOUT = 20
 _cache_lock = threading.Lock()
 _cache = {}
 VERSION = re.compile(r'(?<![\w.])v?(\d+)\.(\d+)\.(\d+)(?![\w.\-+])')
@@ -20,7 +23,7 @@ def github(repo, endpoint):
         f'https://api.github.com/repos/{repo}/{endpoint}',
         headers={'User-Agent': 'Tela-Workspace', 'Accept': 'application/vnd.github+json'},
     )
-    with urlopen(request, timeout=7) as response:
+    with urlopen(request, timeout=GITHUB_TIMEOUT) as response:
         return json.loads(response.read(2 * 1024 * 1024))
 
 
@@ -45,20 +48,33 @@ def check_release(repo, installed):
                 package = f'Tela-Workspace-{tag}-Windows-x64.zip'
                 if any(asset.get('name') == package for asset in release.get('assets', [])):
                     result['download'] = f'{base}/download/{tag}/{package}'
-    except (OSError, ValueError, KeyError, TypeError):
+    except HTTPError as exc:
+        result['reason'] = 'http'
+        result['code'] = exc.code
+    except (OSError, HTTPException) as exc:
+        result['reason'] = 'timeout' if isinstance(getattr(exc, 'reason', exc), TimeoutError) else 'network'
+    except (ValueError, KeyError, TypeError):
         pass
     return result
 
 
-def check(engine_version):
-    key = (WORKSPACE_VERSION, engine_version)
+def cached_release(repo, installed, refresh):
+    key = (repo, installed)
+    started = time.monotonic()
     with _cache_lock:
         checked, cached = _cache.get(key, (0, None))
-        if cached and time.monotonic() - checked < 90:
+        if not refresh and cached and started - checked < 90:
             return cached
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            workspace = pool.submit(check_release, WORKSPACE, WORKSPACE_VERSION)
-            engine = pool.submit(check_release, ENGINE, engine_version)
-            result = {'workspace': workspace.result(), 'engine': engine.result()}
-        _cache[key] = (time.monotonic(), result)
-        return result
+    result = check_release(repo, installed)
+    with _cache_lock:
+        # Don't let a slow startup request overwrite a newer manual check.
+        if result['status'] != 'unavailable' and _cache.get(key, (0,))[0] <= started:
+            _cache[key] = (started, result)
+    return result
+
+
+def check(engine_version, refresh=False):
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        workspace = pool.submit(cached_release, WORKSPACE, WORKSPACE_VERSION, refresh)
+        engine = pool.submit(cached_release, ENGINE, engine_version, refresh)
+        return {'workspace': workspace.result(), 'engine': engine.result()}

@@ -37,6 +37,22 @@ def loaded():
     active=worker
     return bool(active and active.poll() is None) or any(p.poll() is None for p,_ in _parked.copy().values())
 
+def performance():
+    """Query only our existing H3 service. Do not load models or follow redirects."""
+    import http.client
+    proc=worker if _slot=='h3' else _parked.get('h3',(None,None))[0]
+    port=getattr(proc,'tela_port',None)
+    if not port or proc.poll() is not None:return None
+    conn=http.client.HTTPConnection('127.0.0.1',port,timeout=2)
+    try:
+        conn.request('GET','/health',headers={'Authorization':'Bearer '+proc.auth})
+        response=conn.getresponse()
+        if response.status==200:
+            data=json.loads(response.read(1024*1024))
+            if isinstance(data,dict) and isinstance(data.get('perf'),dict):return data['perf']
+    except (OSError,http.client.HTTPException,ValueError):pass
+    finally:conn.close()
+
 def select_slot(kind):
     global _slot,worker,signature
     if kind==_slot:return
@@ -180,6 +196,9 @@ def env_for(s,j):
     env=dict(os.environ,TELA_MODELS=str(s.MODELS),TELA_OVERWRITE='0',TELA_PREVIEW_PROTO='kitty')
     if opt.get('cache'):env['TELA_CACHE']=opt['cache']
     if opt.get('offline'):env['TELA_OFFLINE']='1' if opt['offline']=='on' else '0'
+    import compat
+    if compat.supports(s,'strict-fastpath') and opt.get('strict-fastpath') in ('on','off'):
+        env['TELA_STRICT_FASTPATH']='1' if opt['strict-fastpath']=='on' else '0'
     env.pop('NO_COLOR',None)
     return env
 
@@ -293,10 +312,11 @@ class RequestModels:
         return (stat.st_ino,stat.st_size,stat.st_mtime_ns)
 
     def asset(self,folder,path):
+        suffix=Path(path).suffix  # HF snapshot links point to extensionless blobs.
         path=Path(path).resolve(strict=True)
         stat=path.stat()
         token=blake2s(str((str(path),stat.st_mtime_ns,stat.st_size,stat.st_ino)).encode(),digest_size=16).hexdigest()
-        name='tw_'+token+path.suffix
+        name='tw_'+token+suffix
         if (self.primary/folder/name).exists():raise FileExistsError(name)
         dest=self.root/folder/name
         dest.parent.mkdir(exist_ok=True)
@@ -443,7 +463,7 @@ def picture_serve(s,j,args,dst,log):
     if not req:return None
     select_slot('ideogram')
     env=env_for(s,j)
-    config=('image-abi5',str(dll),dll.stat().st_mtime_ns,env.get('TELA_MODELS'),env.get('TELA_CACHE'),env.get('TELA_OFFLINE'))
+    config=('image-abi5',str(dll),dll.stat().st_mtime_ns,env.get('TELA_MODELS'),env.get('TELA_CACHE'),env.get('TELA_OFFLINE'),env.get('TELA_STRICT_FASTPATH'))
     reuse=signature==config and worker and worker.poll() is None
     if not reuse:
         stop_current()
@@ -509,7 +529,8 @@ def serve(s,j,args,dst,log):
         models=getattr(worker,'request_models',None)
         if models is None or models.primary!=s.MODELS:models=RequestModels(s)
     port,launch,body=serve_plan(s,j,args,models)
-    config=(launch,opts.get('cache'),opts.get('offline'),str(s.MODELS))
+    env=env_for(s,j)
+    config=(launch,opts.get('cache'),opts.get('offline'),str(s.MODELS),env.get('TELA_STRICT_FASTPATH'))
     url=f'http://127.0.0.1:{port}'
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
     def request(path,payload=None,method='GET',file=None):
@@ -529,12 +550,12 @@ def serve(s,j,args,dst,log):
         with socket.socket() as sock:sock.bind(('127.0.0.1',port))
         auth=secrets.token_urlsafe(30)
         with (s.DATA/'resident.log').open('wb') as out:
-            env=dict(env_for(s,j),TELA_API_KEY=auth)
+            env['TELA_API_KEY']=auth
             if models:env['COMFYUI_MODELS']=str(models.root)
             worker=subprocess.Popen(launch,cwd=s.ENGINE,stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.STDOUT,
                 env=env,creationflags=subprocess.CREATE_NO_WINDOW)
         worker.request_models=models
-        worker.auth=auth;signature=config
+        worker.auth=auth;worker.tela_port=port;signature=config
     s.process=worker
     try:
         for _ in range(900):

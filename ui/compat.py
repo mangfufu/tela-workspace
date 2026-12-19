@@ -19,6 +19,7 @@ def parse_help(text):
     quant={k:v.split('|') for k,v in re.findall(
         r'(?:^|\s)(dit|text|attn(?:-dense|-sparse)?|vae-video-(?:enc|dec))=([a-z0-9:]+(?:\|[a-z0-9:]+)*)',text)}
     features=set()
+    if 'HF_HUB_CACHE' in text:features.add('hf-cache')
     if re.search(r'TaoMate|latent-upscaler[^\n]*denoise=',text,re.I):features.update(('taoSteps','taoDenoise'))
     if re.search(r'--spectral[^\n]*\bspeed\b',text,re.I):features.add('spectral-speed')
     if re.search(r'--step-cache[^\n]*liteca',text,re.I):features.add('liteca')
@@ -38,6 +39,10 @@ def supports(s,key):
     if caps and key in caps.get('features',()):return True
     if key in ('image-vae','plato-key','dwd-adapter','preset','capture-hessians'):
         return key in caps['flags'] if caps else version_at_least(s,(0,5,24))
+    if key=='strict-fastpath':
+        return key in caps['flags'] if caps else version_at_least(s,(0,5,25))
+    if key=='hf-cache':
+        return 'hf-cache' in caps.get('features',()) if caps else version_at_least(s,(0,5,25))
     if key=='preview-image':return supports(s,'preview')
     if key in ('taoSteps','taoDenoise','spectral-speed','liteca'):
         return version_at_least(s,(0,5,24))

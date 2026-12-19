@@ -1,5 +1,7 @@
 """Offline release comparison checks for the WebUI and engine."""
 from unittest.mock import patch
+from urllib.error import URLError
+from io import BytesIO
 import updates
 
 
@@ -34,6 +36,19 @@ def check():
         assert result['workspace']['status'] == 'unavailable'
         assert result['workspace']['installed'] == updates.WORKSPACE_VERSION
         assert result['engine']['status'] == 'update'
+        assert result['workspace']['reason'] == 'timeout'
+        with patch.object(updates, 'github', return_value={'tag_name':updates.WORKSPACE_VERSION}) as retry:
+            assert updates.check('Tela 0.5.24')['workspace']['status']=='current'
+            retry.assert_called_once_with(updates.WORKSPACE, 'releases/latest')
+            assert updates.check('Tela 0.5.24')['engine']['status']=='update'
+            assert retry.call_count == 1
+            updates.check('Tela 0.5.24', refresh=True)
+            assert retry.call_count == 3
+    with patch.object(updates, 'urlopen',return_value=BytesIO(b'{"tag_name":"v0.5.25"}')) as get:
+        assert updates.check_release(updates.ENGINE, '0.5.24')['status']=='update'
+        assert get.call_args.kwargs['timeout'] == 20
+    with patch.object(updates, 'urlopen',side_effect=URLError(TimeoutError())):
+        assert updates.check_release(updates.ENGINE, '0.5.24')['reason']=='timeout'
     print('PASS stable versions, numeric order, packages, independent checks and offline fallback')
 
 

@@ -19,7 +19,8 @@ def check_monitor(browser,files):
         page.set_default_timeout(6000)
         no_updates={'workspace':{'status':'current'},'engine':{'status':'current'}}
         update_result=no_updates
-        page.route('**/api/updates',lambda route:route.fulfill(json=update_result))
+        page.route('**/api/updates',lambda route:route.fulfill(json=no_updates))
+        page.route('**/api/updates?refresh=1',lambda route:route.fulfill(json=update_result))
         page.goto(s.URL)
         page.wait_for_selector('#media #browse')
         assert not page.evaluate('()=>showing')
@@ -105,6 +106,9 @@ def check_monitor(browser,files):
         assert page.locator('#updateResults .updateItem').first.inner_text().count('v0.3.0')==2
         assert page.locator('#updateResults a').first.get_attribute('href').endswith('/releases/tag/v0.3.0')
         assert '新版引擎的功能可能尚未适配' in page.inner_text('#updateResults')
+        update_result['engine'].update(status='unavailable',latest='',reason='timeout')
+        page.click('#checkUpdates')
+        page.locator('#updateResults').get_by_text('GitHub 查询超时').wait_for()
         update_result=no_updates
         page.click('#close')
         page.click('#editor')
@@ -355,7 +359,7 @@ def test():
  with tempfile.TemporaryDirectory() as root,patch.object(Desk,'monitor',lambda self:None):
     s.DATA=Path(root);s.IN=s.DATA/'inputs';s.JOBS=s.DATA/'jobs';s.OUT=s.DATA/'output'
     for path in (s.IN,s.JOBS,s.OUT):path.mkdir()
-    s.VERSION='0.5.24';s.GPU='Test'
+    s.VERSION='0.5.25';s.GPU='Test'
     s.desk=Desk(s)
     assert s.pro.clean_name('Test \u00b7 clip')=='Test clip'
     assert s.pro.output_name({'label':'a\u00b7b'},'test','A\u2022B')=='A B-a b-001.mp4'
@@ -432,6 +436,9 @@ def test():
             apply_settings()
             assert p.locator('#opBody').evaluate('el=>el.scrollTop')==scroll
             assert 'cuda-graph' not in s.desk.db.get('engine',{})
+            strict=p.locator('#op-strict-fastpath')
+            assert strict.is_visible() and strict.input_value()==''
+            strict.select_option('on')
             graph.select_option('off')
             p.click('[data-page="输出"]')
             p.select_option('#op-video-codec','h264_nvenc')
@@ -439,6 +446,7 @@ def test():
             p.fill('#op-crf','15')
             apply_settings()
             assert p.locator('#op-crf').is_visible()
+            assert s.desk.db['engine']['strict-fastpath']=='on'
             assert s.desk.db['engine']['cuda-graph']=='off' and s.desk.db['engine']['crf']=='15'
             p.fill('#op-crf','16')
             apply_settings()

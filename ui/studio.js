@@ -845,6 +845,7 @@ async function workspaceSettings(){
    if(inParams(key))continue
    const category=field[2]==='weight'?'超分模型':i===0?'性能':i===1?(key.startsWith('preview')?'预览':'精度'):i===2?(field[2]==='folder'?'路径':'输出'):'服务'
    if(!general||key!=='name')pages[category].push(studioRow(field,base))
+   if(key==='strict-fastpath')pages[category].push('<p class="opNote">开启后，部分性能警告会中止生成。仅建议排查性能问题时使用。</p>')
   }
  }
  const row=(name,inner)=>'<div class="opRow"><span>'+name+'</span><div class="prefControls">'+inner+'</div></div>'
@@ -958,10 +959,11 @@ async function workspaceSettings(){
   const status={current:'已是最新',update:'有新版',ahead:'本机版本较新',unavailable:'暂时无法确认'}
   button.disabled=true;results.textContent='正在查询 GitHub…'
   try{
-   const result=await api('/api/updates')
+   const result=await api('/api/updates?refresh=1')
    results.innerHTML=Object.entries(updateProjects).map(([key,title])=>{
     const info=result[key]
-    return '<section class="updateItem"><div class="updateHeading"><strong>'+esc(title)+'</strong><span>'+esc(status[info.status]||status.unavailable)+'</span></div>'+
+    const reason={timeout:'GitHub 查询超时',network:'无法连接 GitHub',http:'GitHub HTTP '+info.code}[info.reason]
+    return '<section class="updateItem"><div class="updateHeading"><strong>'+esc(title)+'</strong><span>'+esc(uiText(reason||status[info.status]||status.unavailable))+'</span></div>'+
      '<div class="updateVersions"><span>'+esc(uiText('本机版本'))+' <b>'+esc(info.installed||uiText('本地文件'))+'</b></span>'+
      (info.latest?'<span>GitHub <b>'+esc(info.latest)+'</b></span>':'')+'</div>'+
      (key==='engine'?'<p>'+esc(engineUpdateNote)+'</p>':'')+

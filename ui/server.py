@@ -452,10 +452,18 @@ class Handler(BaseHTTPRequestHandler):
                                 break
                     return self.send(frame[2],'image/jpeg')
                 return self.send(b'','image/jpeg',204)
-            if path=='/api/updates':return self.send(updates.check(VERSION))
+            if path=='/api/updates':
+                query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                return self.send(updates.check(VERSION,refresh=query.get('refresh')==['1']))
             if path=='/api/doctor':
-                result=subprocess.run([str(EXE),'doctor','--json','--models',str(MODELS)],capture_output=True,timeout=65,creationflags=subprocess.CREATE_NO_WINDOW)
-                return self.send(json.loads(result.stdout))
+                cmd=[str(EXE),'doctor','--json']
+                if not compat.supports(sys.modules[__name__],'hf-cache'):cmd+=['--models',str(MODELS)]
+                result=subprocess.run(cmd,env=dict(os.environ,TELA_MODELS=str(MODELS)),capture_output=True,timeout=65,creationflags=subprocess.CREATE_NO_WINDOW)
+                info=json.loads(result.stdout)
+                if compat.supports(sys.modules[__name__],'strict-fastpath'):
+                    perf=runtime.performance()
+                    if perf is not None:info={'perf':perf,**info}
+                return self.send(info)
             if desk and path=='/api/agent-status':
                 with lock:
                     group=desk.project.get('segments') or {}
@@ -565,6 +573,8 @@ if __name__=='__main__':
     for folder in [OUT,IN,JOBS]:folder.mkdir(exist_ok=True,parents=True)
     VERSION=subprocess.check_output([EXE,'--version'],cwd=ENGINE,text=True,stderr=subprocess.STDOUT).split(' (')[0].strip()
     CAPS=compat.probe(EXE)
+    import catalog
+    catalog.HF_ENABLED=compat.supports(sys.modules[__name__],'hf-cache')
     try:
         line=subprocess.check_output(['nvidia-smi','--query-gpu=name,compute_cap','--format=csv,noheader'],text=True,timeout=6).splitlines()[0]
         parts=[p.strip() for p in line.split(',',1)]

@@ -92,7 +92,62 @@ def test_workers():
         runtime.release()
         assert a.terminate.called and b.terminate.called and not runtime.loaded()
 
+def test_0525():
+    import os,runtime,upscale
+    from unittest.mock import Mock
+    cli='usage: tela render --frames --cuda-graph'
+    current=compat.parse_help(cli+' --strict-fastpath [on|off] HF_HUB_CACHE')
+    job={'params':{'engine':{'strict-fastpath':'on'}}}
+    with patch.dict(os.environ,{'TELA_STRICT_FASTPATH':'0'}):
+        for caps,enabled in ((None,False),(compat.parse_help(cli),False),(current,True)):
+            with patch.object(s,'CAPS',caps):
+                groups=compat.settings_groups(s,s.pro.GROUPS)
+                assert any(f[0]=='strict-fastpath' for group in groups.values() for f in group)==enabled
+                assert runtime.env_for(s,job)['TELA_STRICT_FASTPATH']==str(int(enabled))
+                assert compat.supports(s,'hf-cache')==enabled
+                assert runtime.env_for(s,{'params':{}})['TELA_STRICT_FASTPATH']=='0'
+    with patch('http.client.HTTPConnection') as http,patch.object(runtime,'_slot','ideogram'),patch.object(runtime,'_parked',{}):
+        assert runtime.performance() is None and not http.called
+        proc=Mock(tela_port=1234,auth='test')
+        proc.poll.return_value=None
+        runtime._parked['h3']=(proc,None)
+        res=http.return_value.getresponse.return_value
+        res.status=200
+        res.read.return_value=b'{"perf":{"count":4},"other":"ignore"}'
+        assert runtime.performance()=={'count':4}
+        http.return_value.request.assert_called_with('GET','/health',headers={'Authorization':'Bearer test'})
+        http.return_value.getresponse.side_effect=TimeoutError()
+        assert runtime.performance() is None
+    with tempfile.TemporaryDirectory() as tmp,patch.object(catalog,'HF_ENABLED',True),patch.dict(os.environ,{'HF_HUB_CACHE':tmp,'COMFYUI_MODELS':'off'}):
+        hub=Path(tmp).resolve()
+        primary=hub/'primary'
+        repo=hub/'models--org--example'
+        snap=repo/'snapshots'/'abc'
+        def put(path,data=b'x'):
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_bytes(data)
+            return path
+        put(repo/'refs'/'main',b'abc\n')
+        put(repo/'snapshots'/'other'/'loras'/'old.safetensors')
+        put(snap/'model.safetensors')
+        put(snap/'vae'/'config.json')
+        put(snap/'vae'/'ignore.safetensors')
+        pika=put(snap/catalog.lib['pikaturbo']['name'])
+        custom=put(snap/'diffusion_models'/'custom.safetensors')
+        relay=put(snap/'upscale_models'/Path(upscale.WEIGHTS['sr-relay']).name)
+        put(hub/'models--org--diffusers'/'snapshots'/'main'/'model_index.json')
+        put(hub/'models--org--diffusers'/'snapshots'/'main'/'loras'/'skip.safetensors')
+        with patch.object(catalog,'MODELS',primary),patch.object(s,'MODELS',primary):
+            assert {v[3] for v in catalog.assets(primary,catalog.ROOTS.values())}=={custom,pika}
+            assert catalog.scan()['pikaturbo']['path']==str(pika)
+            assert s.pro.inventory(s)['extra']=={custom.name:str(custom)}
+            assert upscale.checked_path(primary,upscale.discover(primary)['sr-relay'])==relay
+            preferred=put(primary/'loras'/pika.name)
+            assert catalog.scan()['pikaturbo']['path']==str(preferred)
+            with patch.dict(os.environ,{'HF_HUB_CACHE':'off'}):assert not list(catalog.hf_snapshots())
+
 def test():
+    test_0525()
     test_workers()
     test_upscale_paths()
     test_preview()
@@ -477,6 +532,6 @@ def test():
         assert s.pro.valid_output_filename(n1,'.mp4') and not s.pro.valid_output_filename('../evil.mp4','.mp4')
         draft.update(mode='ref',dit='flnv',pro={'shots':[dict(frames=120,prompt='Studio')]})
         assert files['flnv']['path'] in build()
-    print('PASS: local discovery, NVFP4, custom weights, Tela 0.5.24, 0.5.23, legacy CLI and preview modes')
+    print('PASS: local discovery, NVFP4, custom weights, Tela 0.5.25, 0.5.24, 0.5.23, legacy CLI and preview modes')
 
 if __name__=='__main__':test()

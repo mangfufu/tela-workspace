@@ -10,6 +10,7 @@ GROUPS={
  ('vram','显存预算','budget','留空沿用参数，默认自动'),
  ('ram-budget','内存预算','budget','auto / 32gb'),('gpu-limit','GPU 上限 %','gpu','auto / off / 10–100'),
  ('device','GPU 编号','0:31:1','0'),('cuda-graph','CUDA Graph','auto|on|off','auto'),
+ ('strict-fastpath','严格性能检查','on|off','引擎默认'),
  ('swiglu-quant','SwiGLU 量化','on|off','引擎默认'),('spark-reblock-reuse','Spark 块复用','on|off','引擎默认'),
  ('step-cache','采样缓存','off|reuse|tea|taylor|reuse+tea|reuse+taylor|liteca','off'),('step-cache-thresh','缓存阈值','0:10:0.01','0.30'),
  ('ref-cache','参考缓存','off|auto|dna','off'),('dnaSteps','DNA 步数','1:100000:1','自动'),('qkv-chunk','QKV 分块','chunk','auto / off / 正整数'),
@@ -257,15 +258,16 @@ def inventory(s):
         'pictureVae':['vae'],'pictureText':['text_encoders'],'pictureLora':['loras'],
         'extra':['diffusion_models'],'refmod':['refmods'],'plato':['plato_keys'],'adapter':['loras','diffusion_models'],'requests':['requests'],'latentFiles':['latents']}
     found={k:{} for k in categories}
+    snapshots=list(catalog.hf_assets(set().union(*categories.values())))
     for group,folders in categories.items():
         from collections import Counter
-        rows=list(catalog.assets(s.MODELS,folders))
+        rows=list(catalog.assets(s.MODELS,folders,snapshots))
         def short(rel):return rel if group.startswith('picture') else Path(rel).name
         counts=Counter(short(rel).casefold() for _,_,rel,_,_ in rows)
         for index,folder,rel,f,_ in rows:
             key=short(rel)
             if counts[key.casefold()]>1 or key in found[group]:
-                key=('ComfyUI/' if index else '')+folder+'/'+rel
+                key=catalog.source_prefix(index)+folder+'/'+rel
                 while key in found[group]:key='./'+key
             found[group][key]=str(f)
     found['preset']={}

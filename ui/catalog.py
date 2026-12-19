@@ -1,4 +1,4 @@
-"""Curated for Tela 0.5.22. Keep paths in the ComfyUI library read-only."""
+"""Tela model catalog. ComfyUI and Hugging Face are read-only sources."""
 from pathlib import Path
 import hashlib, re, os, json
 from functools import lru_cache
@@ -24,8 +24,85 @@ def model_roots(primary):
             seen.add(p.resolve())
             yield p.resolve()
 
-def assets(primary,folders):
+# Enabled after probing the local engine. Do not add snapshots to model_roots:
+# those directories also feed the temporary ComfyUI tree for resident workers.
+HF_ENABLED=False
+
+def hf_hub():
+    for key,sub in [('HF_HUB_CACHE',''),('HF_HOME','hub'),('XDG_CACHE_HOME','huggingface/hub')]:
+        value=os.environ.get(key,'').strip().strip('"\'').strip()
+        if not value:continue
+        if key!='XDG_CACHE_HOME' and value.lower() in ('off','none'):return None
+        return Path(value).expanduser()/sub
+    return Path.home()/'.cache/huggingface/hub'
+
+def hf_snapshots():
+    if not HF_ENABLED:return
+    try:
+        hub=hf_hub()
+        if not hub or not hub.is_dir():return
+        hub=hub.resolve()
+        repos=sorted(hub.glob('models--*'))
+    except (OSError,RuntimeError):return
+    for repo in repos:
+        try:
+            if repo.resolve()!=repo:continue
+            snaps=repo/'snapshots'
+            if not snaps.is_dir() or snaps.resolve()!=snaps:continue
+            snap=snaps/'main'
+            ref=repo/'refs'/'main'
+            if not snap.is_dir() and ref.is_file() and ref.resolve().is_relative_to(repo):
+                with ref.open('rb') as f:rev=f.readline(256).decode('ascii').strip()
+                if re.fullmatch(r'[A-Za-z0-9_-]+',rev):snap=snaps/rev
+            if not snap.is_dir():
+                snap=max((v for v in snaps.iterdir() if v.is_dir()),default=None,
+                         key=lambda v:(v.stat().st_mtime_ns,v.name))
+            if not snap or snap.resolve()!=snap or (snap/'model_index.json').is_file():continue
+            yield repo,snap
+        except (OSError,RuntimeError,UnicodeError):continue
+
+def hf_assets(folders):
+    # Flat Hub snapshots are not arbitrary checkpoints. Only use known weights
+    # or files whose tensor headers identify a supported family.
+    wanted=set(folders)
+    names={v['name'].casefold():ROOTS[v['kind']] for v in lib.values()}
+    for repo,snap in hf_snapshots():
+        source='HuggingFace/'+repo.name[8:].replace('--','/')+'/'
+        def entries():
+            for folder in sorted(wanted):
+                root=snap/folder
+                if not root.is_dir() or root.resolve()!=root:continue
+                if folder in ('vae','controlnet') and (root/'config.json').is_file():continue
+                for f in sorted(root.rglob('*.safetensors')):yield folder,f
+            for f in sorted(snap.glob('*.safetensors')):yield '',f
+        try:
+            for folder,f in entries():
+                try:
+                    real=f.resolve(strict=True)
+                    if not real.is_relative_to(snap) and not real.is_relative_to(repo/'blobs'):continue
+                    if not f.is_file():continue
+                    stat=f.stat()
+                    if not stat.st_size:continue
+                    if not folder:
+                        folder=names.get(f.name.casefold())
+                        if not folder:
+                            kind=identify(f)[0]
+                            folder=ROOTS.get(kind)
+                            if kind.startswith('sr-'):folder='vae' if kind.endswith('-vae') else 'diffusion_models'
+                            if kind=='taomate':folder='latent_upscale_models'
+                        if folder not in wanted:continue
+                        rel=f.name
+                    else:rel=f.relative_to(snap/folder).as_posix()
+                    yield source,folder,rel,f,stat
+                except (OSError,RuntimeError):continue
+        except (OSError,RuntimeError):continue
+
+def source_prefix(index):
+    return index if isinstance(index,str) else 'ComfyUI/' if index else ''
+
+def assets(primary,folders,hf_rows=None):
     seen=set()
+    installed=set()
     for index,base in enumerate(model_roots(primary)):
         for folder in dict.fromkeys(folders):
             root=base/folder
@@ -37,7 +114,11 @@ def assets(primary,folders):
                     if not stat.st_size:continue
                 except (OSError,RuntimeError):continue
                 seen.add(real)
+                installed.add((folder,f.name.casefold()))
                 yield index,folder,f.relative_to(root).as_posix(),f,stat
+    for entry in hf_assets(folders) if hf_rows is None else hf_rows:
+        _,folder,_,f,_=entry
+        if folder in folders and (folder,f.name.casefold()) not in installed:yield entry
 ROOTS = dict(dit='diffusion_models',extra='diffusion_models',text='text_encoders',video='vae',audio='vae',lora='loras')
 COMFY='Comfy-Org/MiniMax-H3'
 INT4='sfumato-ai/MiniMax-H3-INT4'
@@ -200,7 +281,7 @@ def scan():
         if not key or ROOTS[lib[key]['kind']]!=folder or data[key]['installed']:
             info=local_model(f,folder,rel,stat)
             identity=rel if folder=='loras' else folder+'/'+rel
-            if index:identity='comfy/'+folder+'/'+rel
+            if index:identity=(index if isinstance(index,str) else 'comfy/')+folder+'/'+rel
             key='user'+hashlib.sha256(identity.encode()).hexdigest()[:16]
             data[key]=dict(id=key,name=f.name,**info)
         if folder=='diffusion_models':
@@ -208,7 +289,7 @@ def scan():
             data[key]['family']=family(f)
             if detected in ('extra','dit'):data[key]['kind']=detected
             if q:data[key]['quant']=q
-        data[key].update(installed=True,path=str(f),relative=('ComfyUI/' if index else '')+folder+'/'+rel,gb=round(stat.st_size/1e9,2))
+        data[key].update(installed=True,path=str(f),relative=source_prefix(index)+folder+'/'+rel,gb=round(stat.st_size/1e9,2))
     # Distinguish duplicate filenames in the model picker as well as the library.
     seen={}
     for item in data.values():
