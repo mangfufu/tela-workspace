@@ -6,7 +6,7 @@ English | [简体中文](README.zh-CN.md)
 
 Use [Tela](https://github.com/sfumato-ai/tela) in your browser to generate images and videos, repair transitions and compare upscaled results. Reuse your existing ComfyUI models without running ComfyUI.
 
-[Download](https://github.com/mangfufu/tela-workspace/releases/latest) | [Quick start](#quick-start) | [Watch the demo](#flower-demo) | [User guide](docs/guide.md)
+[Download](https://github.com/mangfufu/tela-workspace/releases/latest) | [Quick start](#quick-start) | [Watch the demo](#flower-demo) | [User guide](#user-guide)
 
 ![Workspace with project folders, a clip preview, reference images and render history](docs/images/workspace-en.png)
 
@@ -94,9 +94,128 @@ Click **Agent** to copy the MCP address. Connect a local client using Streamable
 http://127.0.0.1:17861/mcp
 ```
 
-## Documentation
+## User guide
 
-[Setup and updates](docs/guide.md#setup) | [Models](docs/guide.md#models) | [Images](docs/guide.md#images) | [Video](docs/guide.md#video) | [Projects](docs/guide.md#projects) | [Clips and repairs](docs/guide.md#clips) | [Upscaling](docs/guide.md#compare) | [MCP](docs/guide.md#agent)
+### Choose an H3 checkpoint
+
+Check **Models → Local models** and click **Rescan** after adding files. **Recommended** provides download links. A video job needs a checkpoint, text encoder, video VAE and audio VAE. Some presets also need a LoRA.
+
+| Task | Suggested checkpoint |
+| --- | --- |
+| Text to video, first and last frames | Ref2VA or FL2VA |
+| References, dubbing | Ref2VA |
+| Video extension | FL2VA |
+
+Choose a LoRA under **Parameters**. Use the next row to add another and adjust each strength independently. Choose **Branch** for INT4 or NVFP4 H3 checkpoints. Tela servers that support per-request LoRAs can also switch adapters stored in subfolders. Changing the checkpoint or startup options may still reload the model.
+
+### Generate your first video
+
+1. Start in General mode or choose a project next to Agent. Drop in your media. Click a thumbnail to preview it and use **+** to add a reference.
+2. Choose a mode below the monitor and enter a prompt. Select the checkpoint and sampling options on the right. Enter the duration in seconds to see its frame count.
+3. Check the command with the terminal icon. Click **Generate** or press **Ctrl+Enter**. While a render is running, the button reads **Add to queue**.
+4. Click media or a history entry to view it in the monitor. During generation, selections open in an overlay. Click outside or press Esc to close it.
+
+### Recreate the flower video in clips
+
+Try the scene from the [demo](#flower-demo). Describe the setting and camera in the main prompt, then repeat those details in any clip-specific prompt that overrides it.
+
+> A fixed close shot in natural daylight by a window. Seated at a wooden table, she sorts white daisies, places one in a blue vase and gently turns the vase. Relaxed movements in one continuous take.
+
+**Start from images.** Add images in video reference mode and open **Clips**. If you already have a sequence, select **New from images**. Set the total duration and timeline FPS. Enter a clip duration and choose **Split by seconds**. For example, split 15 seconds into four 3.75-second clips.
+
+**Start from video.** Open a video from the library or history and click **Clips** in the monitor. Pick a timeline frame rate or choose **Source** to match the original. Split by seconds and drag cuts to fine-tune timing. The monitor shows up to three clips. Use the arrows to move one clip at a time.
+
+Each clip receives its own range of the original video and keeps auxiliary references. Leave a clip prompt blank to inherit the main prompt. **Overlap** gives adjacent clips a shared span for a smart cut or dissolve. Faces and motion can still change across a cut.
+
+For the demo, select **Multi-frame**, set the timeline to 24 fps and enable **Overlap** at 1.625 seconds (39 frames). Each subsequent clip uses the previous clip’s final frames. The merged video counts the overlap once.
+
+Click **Render all** to process clips in order. Retry individual clips, select the takes you want and set the output frame rate, encoder and quality. Click **Merge**, then switch between **Film** and **Clips** to review the result.
+
+**Check the cuts.** Merge with smart cuts first. If the hand jumps, select the clip after the cut, choose **Repair join**, preview it and enable **Apply on merge**. If only the petals or tabletop change brightness, keep the clips and merge again with **Motion-guided color**.
+
+### Generate and edit images
+
+Open **Images** and choose Ideogram 4.6, H3 Image, or **H3 still**. If you already have H3 video weights, use H3 still to try a composition. Add references in **Image edit** or paint a mask in **Inpaint**. Press **Ctrl+Enter** to generate. Available options depend on the model and engine version.
+
+Text to image, reference editing, inpainting and each video mode save their own prompts. Switching modes restores the corresponding text. Clearing a prompt affects only the current mode.
+
+Monitors start blank when you open or reload the workspace. History thumbnails remain visible. Select a thumbnail to review an image, then click the image to open a lightbox. Click the backdrop or press Esc to close it. In the monitor, scroll to zoom, drag while zoomed in and double-click to reset.
+
+### Upscale media and export comparisons
+
+**Upscale** accepts images and videos. RelayVSR 2× and 4× each require matching weights and a VAE. The selected model determines the scale. SeedVR2 offers adjustable scaling. Click **Compare** to inspect details. Scroll to zoom, drag while zoomed in and double-click to reset.
+
+Open a replacement result in the monitor and choose **Compare**. The workspace looks for the original video. You can also select both videos manually. When comparing an individual segment, playback starts at the matching point in the original.
+
+Videos support **Wipe**, **Side by side** and **Stacked** layouts. Click **Export** to select the frame rate, encoder, CRF and pixel format for the MP4. Wipe exports keep the current divider position. The export ends with the shorter clip and uses audio from the original when available, otherwise from the result.
+
+### Find your files
+
+You can generate without creating a project. General mode saves files under `output/category/date/` by default, with a model name, date and sequence number in the filename. Change these patterns in **Settings → Output**. Use a project to keep drafts, media and renders together.
+
+New projects default to `projects/`. Each contains `project.tela`, `素材/` (media) and `成片/` (renders). Choose a project root in **Settings → Output**.
+
+Click a project name to switch projects or its folder icon to browse files. To continue on another computer, wait for jobs to finish and copy the entire project folder. Choose **Open project** and select the folder containing `project.tela`. This file tracks the draft, media references and render history. Configure models on the new computer and transfer any legacy files stored outside the project separately.
+
+### More settings
+
+<details>
+<summary>Preview and GPU memory</summary>
+
+Video, Images and Upscale each show their own progress and results. Enable H3 live previews at the bottom of **Parameters**. Previewing can load a separate model and use more VRAM. Ideogram shows sampling progress. Once jobs finish, click **Free VRAM** in the status bar to unload models while keeping the workspace open.
+
+H3 and Ideogram can each keep a model loaded. If VRAM is tight, choose to unload the model after generation in **Settings → Service**.
+
+</details>
+
+<details>
+<summary>Motion-guided color dependencies and upscale model paths</summary>
+
+Enable **Motion-guided color** when merging segments to reduce local brightness and color jumps near cuts. This runs on the CPU and needs no extra model or rerender. If NumPy or OpenCV is missing, run `start.bat --install-flow` on Windows or `./start.sh --install-flow` on Linux from the workspace directory, then restart the workspace.
+
+Upscaling searches `diffusion_models/` and `upscale_models/` for weights and `vae/` for decoders, including subfolders. For renamed files or multiple copies, select each file under **Settings → Upscale models** within the model folder. Clear a field to restore detection.
+
+</details>
+
+<details>
+<summary>Ubuntu setup and remote access</summary>
+
+For example, on Ubuntu 24.04 you can install the dependencies and start from source.
+
+```sh
+sudo apt install git python3 python3-venv python3-tk ffmpeg xdg-utils libglib2.0-bin
+git clone https://github.com/mangfufu/tela-workspace.git
+cd tela-workspace
+./start.sh
+```
+
+**Linux without a desktop** supports `./start.sh --headless`. Connect from your computer with `ssh -N -L 17861:127.0.0.1:17861 user@server`, then use the local URL above. Enter absolute paths on the server. Linux uses `gio trash` or `trash-put` for recycling. If port 17861 is busy, set `TELA_UI_PORT` and use the same port for the browser, SSH tunnel and local clients.
+
+</details>
+
+<details>
+<summary>Offline setup and download mirrors</summary>
+
+**Engine setup** checks `TELA_HOME`, the workspace root and `runtime/tela/` for `bin/tela.exe` or `bin/tela`. Linux also checks PATH and `~/.local`. If needed, the launcher downloads the [pinned official build](ui/tela_versions.py), verifies SHA-256 and installs it under `runtime/tela/`. For offline setup, place the matching [official archive](https://github.com/sfumato-ai/tela/releases) beside the launcher without renaming it. Missing Python dependencies are installed under `runtime/python/`. Models are separate.
+
+**Optional mirrors** Set `TELA_GITHUB_MIRROR` or put a trusted HTTPS prefix in `github-mirror.txt` beside the launcher. The launcher appends the full GitHub URL and falls back to GitHub on connection or checksum failure. Model mirror links open the third-party site hf-mirror.com. Use the official site for gated weights.
+
+</details>
+
+<details>
+<summary>Cache location and updates</summary>
+
+To change where Tela writes caches, create a folder such as `local-ui/cache/` and select it in **Settings → Paths → Cache folder**. Leave the field blank for the engine default. New jobs use the new location. Existing caches stay where they are.
+
+The workspace checks the engine’s supported options at startup. Restart the workspace after changing Tela versions.
+
+At startup, Workspace compares the installed WebUI and Tela Engine versions with their latest stable GitHub releases. Local edits and new commits on main do not trigger update notices. **Update now** opens the workspace download or the engine release page. **Remind me later** shows the notice again on the next launch. **Skip this version** hides it until a newer version appears. You can still check either project in **Settings → Updates**.
+
+The engine and the WebUI release independently. Some new engine features may need a later WebUI release. Older engines continue to use the options they support.
+
+</details>
+
+[Full user guide](docs/guide.md) | [MCP setup](docs/guide.md#agent) | [Local client guide](AGENTS.md)
 
 ## Acknowledgements
 
