@@ -4,6 +4,8 @@ English | [简体中文](README.zh-CN.md)
 
 A local Windows and Linux interface for [Tela](https://github.com/sfumato-ai/tela). Generate images and videos, split long clips into segments, and upscale images or videos. The browser and the optional command-line client share drafts and a render queue.
 
+[Watch the clip rendering and color correction demo](#flower-demo)
+
 ![Workspace with project folders, a clip preview, reference images and render history](docs/images/workspace-en.png)
 
 ## Get started
@@ -117,7 +119,15 @@ Enable **Motion-guided color** when merging segments to reduce local brightness 
 
 ![Three clip monitors with prompt and overlap controls for the selected clip](docs/images/segments-en.png)
 
+<a id="flower-demo"></a>
+
 ### Demo — Make a 15-second flower arrangement video from one image
+
+**[Download the 15-second comparison at normal speed (MP4, 11.4 MB)](https://github.com/mangfufu/tela-workspace/releases/download/v0.5.0/Tela-Workspace-Flower-Demo.mp4)**
+
+All three versions use the same clips. The orange line marks joins at 3.00, 7.29 and 11.04 seconds. The GIF shows the second join. Use the MP4 to compare subtle color changes in the petals and tabletop.
+
+[![Second join in the flower video, from left to right: uncorrected, basic and motion-guided color](docs/images/segments-flower.gif)](https://github.com/mangfufu/tela-workspace/releases/download/v0.5.0/Tela-Workspace-Flower-Demo.mp4)
 
 1. In the video workspace, add a portrait as an image reference. Try this prompt “Daylight, locked close shot. A woman at a wooden table sorts white daisies, puts one in a blue vase and gently turns the vase. Soft window light, relaxed movements, one continuous take.”
 2. Click **Clips** in the monitor. If a sequence is already open, click **New from images**. Set **Total seconds** to `15` and **Timeline FPS** to `24`. Enter `3.75` and click **Split by seconds** for four clips.
