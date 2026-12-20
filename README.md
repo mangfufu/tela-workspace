@@ -125,39 +125,7 @@ Enable **Motion-guided color** when merging segments to reduce local brightness 
 
 https://github.com/user-attachments/assets/b59c2752-3c58-4422-a274-188b7c0c904a
 
-Left to right: uncorrected, basic and motion-guided color. All three use the same clips. The orange line marks joins at 3.00, 7.29 and 11.04 seconds. Watch the petals, skin tones and tabletop.
-
-1. In the video workspace, add a portrait as an image reference. Try this prompt “Daylight, locked close shot. A woman at a wooden table sorts white daisies, puts one in a blue vase and gently turns the vase. Soft window light, relaxed movements, one continuous take.”
-2. Click **Clips** in the monitor. If a sequence is already open, click **New from images**. Set **Total seconds** to `15` and **Timeline FPS** to `24`. Enter `3.75` and click **Split by seconds** for four clips.
-3. Choose **Multi-frame**, enable **Overlap** and set it to `1.625` seconds (39 frames). Turn off **Auto merge** and click **Render all**. Every clip keeps the portrait. Later clips also use the previous ending. Overlap counts only once in the final video.
-4. Choose **Smart cut**. Keep the same takes and cuts and click **Merge** once per row below. Watch the petals, skin and tabletop around 3.75, 7.5 and 11.25 seconds. Smart cuts can land earlier within the overlaps.
-
-| Version | Color match | Seam correction | Motion-guided color |
-| --- | ---: | ---: | :---: |
-| Uncorrected | 0% | 0% | Off |
-| Basic | 100% | 100% | Off |
-| Motion-guided | 100% | 100% | On |
-
-If the hand jumps, select the clip **after** the join and click **Repair join**. Try 12 frames (0.5 seconds), preview the transition and check **Apply on merge** to keep it. Repair generates new motion. Color correction changes brightness and color only. Motion-guided correction skips applied repairs, dissolves and detected scene changes.
-
-<details>
-<summary>Run this example through MCP</summary>
-
-Prepare the same reference and prompt. Before each `tela_write`, get the current `pid` and `rev` from `tela_status`. Set `operation="segments"` and send the following `data` objects separately. The first starts rendering.
-
-```json
-{"act":"start","imageOnly":true,"lengths":[90,90,90,90],"options":{"timelineFps":"24","carry":"multi","anchor":true,"overlap":39,"auto":false}}
-```
-
-Pass the returned `segments.id` as `group` to `tela_wait`. After all four clips succeed, check `resource="state", path="flowColor"` via `tela_read`. If available, merge with the following data and wait for the same group again.
-
-```json
-{"act":"merge","join":"smart","options":{"match":100,"seamMatch":100,"flowColor":true}}
-```
-
-For more options, use `tela_read` with `resource="guide"` and path `en.segments` or `en.merge`.
-
-</details>
+The same clips appear uncorrected on the left, with basic correction in the middle and motion-guided correction on the right. The orange line marks each cut. Watch the white petals and tabletop.
 
 ## Upscale and compare
 
