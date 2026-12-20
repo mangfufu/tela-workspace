@@ -123,11 +123,9 @@ Enable **Motion-guided color** when merging segments to reduce local brightness 
 
 ### Demo — Make a 15-second flower arrangement video from one image
 
-**[Download the 15-second comparison at normal speed (MP4, 11.4 MB)](https://github.com/mangfufu/tela-workspace/releases/download/v0.5.0/Tela-Workspace-Flower-Demo.mp4)**
+https://github.com/user-attachments/assets/b59c2752-3c58-4422-a274-188b7c0c904a
 
-All three versions use the same clips. The orange line marks joins at 3.00, 7.29 and 11.04 seconds. The GIF shows the second join. Use the MP4 to compare subtle color changes in the petals and tabletop.
-
-[![Second join in the flower video, from left to right: uncorrected, basic and motion-guided color](docs/images/segments-flower.gif)](https://github.com/mangfufu/tela-workspace/releases/download/v0.5.0/Tela-Workspace-Flower-Demo.mp4)
+Left to right: uncorrected, basic and motion-guided color. All three use the same clips. The orange line marks joins at 3.00, 7.29 and 11.04 seconds. Watch the petals, skin tones and tabletop.
 
 1. In the video workspace, add a portrait as an image reference. Try this prompt “Daylight, locked close shot. A woman at a wooden table sorts white daisies, puts one in a blue vase and gently turns the vase. Soft window light, relaxed movements, one continuous take.”
 2. Click **Clips** in the monitor. If a sequence is already open, click **New from images**. Set **Total seconds** to `15` and **Timeline FPS** to `24`. Enter `3.75` and click **Split by seconds** for four clips.

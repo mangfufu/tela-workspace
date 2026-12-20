@@ -123,11 +123,9 @@ H3 和 Ideogram 可以分别保留已加载的模型。显存有限时，可在 
 
 ### 演示：用一张参考图生成 15 秒插花视频
 
-**[下载 15 秒原速对比视频（MP4，11.4 MB）](https://github.com/mangfufu/tela-workspace/releases/download/v0.5.0/Tela-Workspace-Flower-Demo.mp4)**
+https://github.com/user-attachments/assets/b59c2752-3c58-4422-a274-188b7c0c904a
 
-三版使用同一组片段。橙线标出 3.00、7.29 和 11.04 秒附近的接缝。下方动图截取第二处，建议下载原片对比白花和桌面的细微色差。
-
-[![插花视频第二处接缝，从左到右为未校色、基础校色、光流局部校色](docs/images/segments-flower.gif)](https://github.com/mangfufu/tela-workspace/releases/download/v0.5.0/Tela-Workspace-Flower-Demo.mp4)
+从左到右依次为未校色、基础校色和光流局部校色。三版使用同一组片段，橙线标出 3.00、7.29 和 11.04 秒附近的接缝。注意白花、肤色和桌面的变化。
 
 1. 在**视频**页选择**全能参考**，加入一张人物图。主提示词填「白天，固定近景。她坐在木桌前整理白色雏菊，挑出一枝插进蓝色花瓶，轻轻转动瓶身。窗边自然光，动作放松，一镜到底。」
 2. 点击监视器的**分段**。若已有方案，点**用参考图新建分段**。总时长填 `15` 秒，分段帧率填 `24`，输入 `3.75` 后点**按秒均分**，得到四段。
