@@ -17,6 +17,8 @@
 !/ui/index.html
 !/ui/mcp-guide.json
 /docs/*
+!/docs/guide.md
+!/docs/guide.zh-CN.md
 !/docs/images/
 /docs/images/*
 !/docs/images/workspace-*.png
