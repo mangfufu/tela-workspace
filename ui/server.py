@@ -183,6 +183,9 @@ def build(p,job,files,destination=None):
         check(obj and obj['installed'] and obj['kind'] in accepted.get(kind,(kind,)),'请检查已选文件 '+field)
         return obj
     mode=option(p.get('mode'),['text','frames','ref','dub','extend'],'生成模式')
+    if mode=='ref' and tool in ('still','image','ideogram'):
+        pro_args=p.get('pro',{})
+        check(p.get('refs') or any(pro_args.get(k) for k in ('canvas','refmod','modules','control','latentCanvas')),'请先添加参考图')
     if tool=='ideogram':
         check(mode in ('ref','text'),'请选择图片生成模式')
         check(isinstance(p.get('prompt'),str) and p['prompt'].strip() and '\0' not in p['prompt'],'请输入提示词')
@@ -228,7 +231,7 @@ def build(p,job,files,destination=None):
             if p.get(k): args+=['--'+k+'-frame',media(p[k],'image')]
     if mode=='ref':
         refs=p.get('refs',[])
-        check(isinstance(refs,list) and (len(refs)>=1 or (not refs and (tool in ('image','ideogram','still') or any(p.get('pro',{}).get(k) for k in ('refmod','modules','first','last','canvas','latentCanvas','control','shots'))))),'请添加参考素材')
+        check(isinstance(refs,list) and (len(refs)>=1 or (not refs and (tool in ('image','ideogram','still') or any(p.get('pro',{}).get(k) for k in ('refmod','modules','first','last','canvas','latentCanvas','control','shots','extendSources'))))),'请添加参考素材')
         if p.get('forceAudio'):
             check(sum(x['type'] in ('video','audio') for x in refs)==1,'沿用原声需要一条带声音的视频或音频参考')
         for ref in refs:
@@ -277,6 +280,19 @@ def relay_audio(source,dst,log,audio='copy'):
         fixed.replace(dst)
     log.write(b'\nUpscale: source audio copied.\n' if audio=='copy' else b'\nUpscale: muted.\n')
 
+def failure_reason(path,rc):
+    if not rc:return '引擎已退出，但没有生成有效文件'
+    try:
+        with path.open('rb') as f:
+            f.seek(max(0,path.stat().st_size-16384))
+            lines=f.read().decode('utf8','replace').splitlines()
+        for line in reversed(lines):
+            if any(x in line.lower() for x in ('error','failed','exception','out of memory','fatal','invalid','unsupported','失败','错误')):
+                return line.strip()[:350]
+    except OSError:pass
+    return f'Tela exit code {rc}'
+
+
 def run(j,args):
     global process,active
     key=j['id']
@@ -305,6 +321,9 @@ def run(j,args):
             if rc==0 and not j.get('cancel') and j.get('params',{}).get('mode') in UPSCALERS and dst.suffix.lower()=='.mp4':
                 relay_audio(media(j['params']['source'],'video'),dst,log,j['params'].get('audio','copy'))
             j['status']='done' if rc==0 and dst.exists() and dst.stat().st_size else 'error'
+            if j['status']=='error' and not j.get('cancel'):
+                log.flush()
+                j['error']=failure_reason(JOBS/(key+'.log'),rc)
     except Exception as ex:
         j.update(status='error',error=str(ex))
         with (JOBS/(key+'.log')).open('a',encoding='utf8') as log:log.write(str(ex)+'\n')
@@ -344,6 +363,7 @@ def history():
     return res
 @indexed
 def state():
+    import flow_color
     files=scan()
     ram=host.memory_gib()
     found=upscale.discover(MODELS)
@@ -355,7 +375,7 @@ def state():
         models[mode]=dict(name=title,family=upscale.family(mode),installed=installed,factor=4 if mode==upscale.RELAY4 else 2)
     # Preserve details for historical probes without exposing unsupported weights.
     models['seedvr2-7b-tiny']=dict(name='SeedVR2 7B INT8 TinyVAE 测试',family=upscale.SEED,installed=False)
-    return dict(studio=pro.settings(sys.modules[__name__]),h3Modes=compat.H3_MODES,upscalers=models,upscalePaths=found,upscaleFields=upscale.FIELDS,ramGiB=ram,files=files,installedDefaults=installed_defaults(files,is_blackwell(GPU,GPU_CC)),defaultRef=reference_plan(files),plans=PLANS,sizes=SIZES,sizeStep=SIZE_STEP,samplers=SAMPLERS,version=VERSION,gpu=GPU,
+    return dict(flowColor=flow_color.available(),studio=pro.settings(sys.modules[__name__]),h3Modes=compat.H3_MODES,upscalers=models,upscalePaths=found,upscaleFields=upscale.FIELDS,ramGiB=ram,files=files,installedDefaults=installed_defaults(files,is_blackwell(GPU,GPU_CC)),defaultRef=reference_plan(files),plans=PLANS,sizes=SIZES,sizeStep=SIZE_STEP,samplers=SAMPLERS,version=VERSION,gpu=GPU,
                 folders={k:str(MODELS/v) for k,v in ROOTS.items()},outputs=str(output_dir()),defaultOutputs=str(OUT))
 def open_folder(key,pid=None):
     if key=='outputs':folder=desk.outputs_dir() if desk else output_dir()

@@ -553,6 +553,7 @@ class Desk:
                 for group in [project.get('segments'),*project.get('segmentArchive',[])]:
                     if not group:continue
                     used.add(group.get('source'))
+                    used.update(r['bridge']['id']+'.mp4' for r in group.get('parts',[]) if r.get('bridge'))
                     used.update(v['id']+'.mp4' for r in group.get('parts',[]) for v in r.get('versions',[]) if v.get('id'))
             names={j['id']:pro.target(j['params'],j['id']) for j in s.history() if j['id'] in requested}
             targets={}

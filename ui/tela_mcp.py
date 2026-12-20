@@ -51,7 +51,7 @@ read live (path project, engine, events, projectDir, gpu, deletedProjects), stat
 write operation data:
 project {act:new|switch|rename|delete|restore|purge,name,target}; project-info {target}; purge requires confirm:true plus original token,deletedAt,recycleFolder in data. project-open {path} absolute project directory, omit for native folder picker.
 library {act:remove|restore,file}; bins {folder,file?,displayName?}; edit {changes:{refs:[{type,file}],view,prompt,pro,...}}.
-segments {act:probe|start|pause|resume|cancel|retry|select|merge|open,group?,source,lengths:[frames],options:{overlap:12,anchor:true,scenes:true,follow:true,auto:false,join:smart|direct|fade},prompts:[...],index,version,prompt,cuts,id}. 24fps. Retry a rear shot with explicit rear orientation.
+segments {act:probe|start|pause|resume|cancel|retry|select|repair|restore|merge|open,group?,source?,imageOnly?,lengths?,options?,prompts?,index?,version?,prompt?,gap?,cuts?,bridges?,id?}. Read guide en.segments or zh.segments for timing and carry, en.merge or zh.merge for repair and flowColor.
 studio {act:undo|redo|inspect|packages|export|import|engine|order|batch|retry|duplicate|archive|folder|move|hide|release}. For engine send {act:engine,base:currentEngine,options:updatedEngine}. For batch send variants; retry uses id. Use read state path studio.groups to enumerate controls.
 upscale-check/upscale {source} after editing upscaleSource and upscaleModel; pause {value:boolean}; cancel {id}; clear-history {ids,recycleIds}; note {text}; folder {id}; output-folder {base,path}; browse-output {}; manual {}.
 ui steps: list optional target (container), selector, search, offset, limit. read target returns options, text, bounds. click/double/context/hover/focus/blur; set target,value (select option value, checkbox boolean, input or slider), optional blur:false. key key/code/ctrl/alt/shift; drag dx/dy pixels; drop to selector; scroll or wheel dx/dy; point x,y fractions. media target play/volume/muted/loop/currentTime/playbackRate. wait ms; action delay in ms. list defaults to current dialog. Read back effects, not just clicks. Browser file choosers, clipboard, autoplay or fullscreen may require a user gesture. Use import for uploads.
@@ -106,7 +106,7 @@ def call(name,a,stop):
         key=a['resource']
         if key=='guide':
             section=a.get('path','')
-            if not section:return {'path':'zh.start or en.start','topics':'start assets edit render wait segments ui projects'}
+            if not section:return {'path':'zh.start or en.start','topics':'start assets edit render wait segments merge ui projects'}
             lang,_,topic=section.partition('.')
             if lang not in ('zh','en') or not topic:raise ValueError('Expected zh.topic or en.topic')
             return json.loads(Path(__file__).with_name('mcp-guide.json').read_text('utf8'))[lang][topic]
@@ -125,7 +125,7 @@ def call(name,a,stop):
             start=max(0,a.get('offset',0))
             data=data[start:start+max(1,min(100,a.get('limit',12)))]
             if key in ('history','tasks'):
-                data=[{k:v for k,v in j.items() if k in ('id','pid','label','status','outputName','outputDir','end','start','assembly','segment')} for j in data]
+                data=[{k:v for k,v in j.items() if k in ('id','pid','label','status','outputName','outputDir','end','start','assembly','segment','error')} for j in data]
         return data
     s=c.api('live')
     if name=='tela_status':return summary(s)

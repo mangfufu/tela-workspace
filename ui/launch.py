@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from urllib.parse import urlsplit
 import webbrowser
 import zipfile
 
@@ -35,17 +36,36 @@ def running():
         return False
 
 
-def download(dest):
-    print(f'Downloading Tela {VERSION} from GitHub... / 正在下载引擎', flush=True)
+def release_sources(root):
+    setting=root/'github-mirror.txt'
+    prefix=os.environ.get('TELA_GITHUB_MIRROR','').strip()
+    if not prefix and setting.is_file():
+        prefix=setting.read_text(encoding='utf-8-sig').strip()
+    if not prefix:return [URL]
+    parsed=urlsplit(prefix)
+    if (parsed.scheme!='https' or not parsed.hostname or parsed.username is not None
+            or parsed.query or parsed.fragment or any(c.isspace() for c in prefix)):
+        raise RuntimeError('Invalid GitHub mirror / 请填写 HTTPS 镜像前缀')
+    return [prefix.rstrip('/')+'/'+URL,URL]
+
+
+def download(dest,root=ROOT):
+    sources=release_sources(root)
     for attempt in range(3):
+        url=sources[min(attempt,len(sources)-1)]
+        print(f'Downloading Tela {VERSION} from {urlsplit(url).hostname}... / 正在下载引擎', flush=True)
         try:
-            with urllib.request.urlopen(URL, timeout=45) as response, dest.open('wb') as out:
+            digest=hashlib.sha256()
+            with urllib.request.urlopen(url, timeout=45) as response, dest.open('wb') as out:
                 size = int(response.headers.get('Content-Length', 0))
                 while block := response.read(1024 * 1024):
+                    digest.update(block)
                     out.write(block)
                     print(f'\r{out.tell() // 1048576} / {size // 1048576 or "?"} MiB', end='', flush=True)
                 if size and out.tell() != size:
                     raise OSError('Incomplete download')
+            if digest.hexdigest()!=SHA256:
+                raise OSError('SHA-256 mismatch / 下载文件校验失败')
             print()
             return
         except OSError as exc:
@@ -94,7 +114,7 @@ def install(root):
         archive = root / ARCHIVE
         if not archive.is_file():
             archive = stage / ARCHIVE
-            download(archive)
+            download(archive,root)
         digest = hashlib.sha256()
         with archive.open('rb') as stream:
             while block := stream.read(1024 * 1024):
@@ -153,6 +173,13 @@ def python_env(root):
 
 
 def main():
+    if '--install-flow' in sys.argv:
+        import flow_color
+        exe=python_env(ROOT)
+        subprocess.run([str(exe),'-m','pip','install','--only-binary=:all:','--upgrade',
+                        '--target',str(flow_color.PACKAGES),'numpy>=1.23','opencv-python-headless>=4.8'],check=True)
+        print('Restart Tela Workspace / 请重启工作台')
+        return 0
     if platform.machine().lower() not in ('amd64', 'x86_64') or (os.name != 'nt' and not host.LINUX):
         raise RuntimeError('Tela Workspace supports Windows x64 and Linux x86_64.')
     if '--headless' in sys.argv:

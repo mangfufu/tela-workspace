@@ -204,7 +204,18 @@ def test_model_index():
             assert catalog.header_info.cache_info().misses==1
 
 @patch.dict('os.environ',COMFYUI_MODELS='off',HF_HUB_CACHE='off')
+def test_missing_output():
+    import sys
+    with tempfile.TemporaryDirectory() as tmp, patch.object(s,'JOBS',Path(tmp)), patch.object(s,'ENGINE',Path(tmp)), patch.object(s,'desk',None), patch.object(s.runtime,'use_service',return_value=False), patch.object(s.runtime,'env_for',return_value=None):
+        for rc,reason in [(0,'没有生成有效文件'),(2,'error: bad reference')]:
+            key=f'H3_abc_{rc}'
+            job=dict(id=key,status='running',params={'mode':'ref','pro':{'tool':'still'}},outputName=key+'.png',outputDir=tmp)
+            s.run(job,[sys.executable,'-c',f'print("error: bad reference" if {rc} else "done");exit({rc})',str(Path(tmp)/job['outputName'])])
+            assert job['status']=='error' and reason in job['error'],job
+            assert any(row['id']==key and row['error']==job['error'] for row in s.history())
+
 def test():
+    test_missing_output()
     test_serve_port()
     test_model_index()
     test_0525()
@@ -329,6 +340,9 @@ def test():
         a=s.build(p,'image',only_image)
         assert a.count('--checkpoint')==1 and a[a.index('--checkpoint')+1]==files['imagenv']['path']
         draft.update(pro={'tool':'still'})
+        with patch.object(s,'media',side_effect=lambda file,kind:file):
+            cmd=s.build(dict(draft,mode='ref',refs=rows[:1]),'refstill',files)
+            assert cmd[cmd.index('--frames')+1]=='1' and cmd[cmd.index('--ref')+1]=='image.png'
         for image_setting,expected in [('on','linear'),('off','off')]:
             a=build(resident='serve',**{'preview-image':image_setting})
             assert a[a.index('--preview')+1]==expected and a[a.index('--frames')+1]=='1'

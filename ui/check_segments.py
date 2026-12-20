@@ -9,7 +9,10 @@ import segments as seg
 
 def simulate(j,args):
     path=Path(args[-1])
-    shutil.copyfile(args[args.index('--ref')+1],path)
+    if '--ref' in args and str(args[args.index('--ref')+1]).endswith('.mp4'):
+        shutil.copyfile(args[args.index('--ref')+1],path)
+    else:
+        seg.ff('-f','lavfi','-i','testsrc2=size=320x180:rate=24','-frames:v',j['params']['frames'],'-c:v','libx264',path)
     with s.lock:
         j.update(status='done',end=time.time())
         s.active=None
@@ -98,6 +101,14 @@ def check():
                 output=s.DATA/(sound+'.mp4')
                 seg.assemble(paths,g['parts'],None,sound,'fade',output)
                 assert seg.probe(output)[:2]==(480,sound=='generated')
+            assert not seg.flow_color.windows([0,24,48],[{},dict(scene=True)],[0,0],{},24)
+            assert not seg.flow_color.windows([0,24,48],[{},{}],[0,3],{},24)
+            assert not seg.flow_color.windows([0,24,48],[{},{}],[0,0],{1:(None,{})},24)
+            if seg.flow_color.available():
+                for sound in ('generated','source','none'):
+                    output=s.DATA/('flow-'+sound+'.mp4')
+                    seg.assemble(paths,g['parts'],s.IN/file,sound,'direct',output,dict(flowColor=True,fps='30'))
+                    assert seg.probe(output,30)[:2]==(600,sound!='none')
             transitions=s.DATA/'cuts.mp4'
             seg.ff('-f','lavfi','-i','color=black:s=160x96:d=1:r=24','-f','lavfi','-i',
                    'color=white:s=160x96:d=1:r=24','-filter_complex','[0:v][1:v]concat=n=2:v=1:a=0',transitions)
@@ -126,6 +137,66 @@ def check():
                 auto=True,timelineFps='30',fps='source',overlap=128,scenes=False,join='fade'))
             assert [part['start'] for part in native['parts']]==[0,52,181]
             assert seg.probe(s.clip_path(native['result']+'.mp4'),30)[:2]==(600,True)
+            send('repair',index=1,gap=12)
+            b=native['parts'][1]['bridge']
+            assert not b['enabled'] and b['count']==39
+            assert next(j for j in s.history() if j['id']==b['id'])['argv'].count('--extend')==2
+            send('merge',bridges=[b['id']])
+            assert seg.probe(s.clip_path(native['result']+'.mp4'),30)[:2]==(600,True)
+            seg.validate_document(desk.project)
+            send('restore',index=1)
+            assert not native['parts'][1].get('bridge')
+            still='b'*32+'.png'
+            seg.ff('-i',s.IN/file,'-frames:v','1',s.IN/still)
+            desk.uploaded('local','Test',dict(file=still,type='image',name='Still.png'))
+            desk.project['draft'].update(refs=[dict(type='image',file=still)],sound=False)
+            images=send('start',imageOnly=True,lengths=[96,96],options=dict(carry='multi',overlap=39,auto=True,match=70))
+            assert seg.probe(s.clip_path(images['result']+'.mp4'))[:2]==(192,False)
+            job=next(j for j in s.history() if j['id']==seg.current(images['parts'][1])['id'])
+            assert '--extend' in job['argv'] and '--first-frame' not in job['argv']
+            seg.validate_document(desk.project)
+            send('repair',index=1,gap=29)
+            send('retry',index=0)
+            assert 'bridge' not in images['parts'][1]
+            # Synthetic cast, same stable background. Never correct a missing overlap.
+            pair=[s.DATA/(c+'.mp4') for c in ('808080','8c8583')]
+            for path in pair:
+                seg.ff('-f','lavfi','-i','color=c=0x'+path.stem+':size=160x96:d=3:r=24',path)
+            target=s.DATA/'matched.mp4'
+            assert not seg.correction(*pair,24,0,24,100)
+            seg.assemble(pair,seg.plan(file,72,[36,36],{},[])['parts'],None,'none','direct',target,dict(match=100))
+            before=seg.samples(pair[0],0,1)[0]
+            assert seg.diff(before,seg.samples(target,50,1)[0])<seg.diff(before,seg.samples(pair[1],0,1)[0])
+            # The insert is generated separately. Match it even with zero overlap.
+            spec=seg.bridge_spec(*seg.plan(file,72,[36,36],{},[])['parts'],24,12)
+            for strength in (0,100):
+                merged=s.DATA/f'bridge-{strength}.mp4'
+                rows=seg.plan(file,72,[36,36],dict(overlap=0),[])['parts']
+                seg.assemble([pair[0]]*2,rows,None,'none','direct',merged,dict(match=strength),{1:(pair[1],spec)})
+                assert seg.probe(merged)[0]==72
+                frames=seg.samples(merged,29,14)
+                jump=max(seg.diff(frames[i-1],frames[i]) for i in (1,13))
+                assert jump<3 if strength else jump>4
+            # A neutral clip in the overlap does not reveal the tint in new frames.
+            third=s.DATA/'third.mp4'
+            seg.ff('-i',pair[1],'-f','lavfi','-i','color=c=0x90919e:size=160x96:d=2:r=24',
+                   '-filter_complex','[0:v]trim=end_frame=12[x];[x][1:v]concat=n=2:v=1:a=0',third)
+            parts=seg.plan(file,144,[36]*4,{},[])['parts']
+            parts[3].update(scene=True,start=108)
+            chain=s.DATA/'chain.mp4'
+            seg.assemble([*pair,third,pair[1]],parts,None,'none','direct',chain,dict(match=100))
+            assert seg.diff(before,seg.samples(chain,90,1)[0])<3
+            assert seg.diff(before,seg.samples(chain,126,1)[0])>4
+            # Check the residual step independently from whole-clip matching.
+            jumps=[]
+            for strength in (0,100):
+                fixed=s.DATA/f'seam-{strength}.mp4'
+                rows=seg.plan(file,72,[36,36],dict(overlap=0),[])['parts']
+                seg.assemble(pair,rows,None,'none','direct',fixed,dict(seamMatch=strength))
+                frames=seg.samples(fixed,0,72)
+                assert len(frames)==72 and seg.diff(frames[0],before)<2
+                jumps.append(seg.diff(frames[35],frames[36]))
+            assert jumps[1]<jumps[0]*.5,jumps
             check_export(desk)
             print('PASS serial, carry, smart, retry, versions, direct, fade, source audio')
 
@@ -243,6 +314,15 @@ def browser(desk):
                 segmentsUI.sync()
                 return picked
             }''')=='3'
+            page.locator('[data-join]').last.click()
+            page.select_option('#sgGap','29')
+            page.click('#sgRepair')
+            page.wait_for_selector('#sgBridge',timeout=30000)
+            assert not page.is_checked('#sgUse')
+            page.check('#sgUse')
+            assert page.input_value('#sgSeamMatch')=='100'
+            page.fill('#sgSeamMatch','65')
+            if seg.flow_color.available():page.check('[data-opt="flowColor"]')
             page.click('#sgMerge')
             page.wait_for_selector('#sgWatch:enabled',timeout=30000)
             page.wait_for_function("()=>!segmentsUI.active()&&moving()?.readyState>=2&&showing===live.project.segments.result+'.mp4'")
@@ -251,6 +331,8 @@ def browser(desk):
             page.click('#videoCompare')
             assert toolbar()==positions
             assert page.locator('#sgWatch').get_attribute('aria-pressed')=='false'
+            assert desk.project['segments']['options']['flowColor']==seg.flow_color.available()
+            assert desk.project['segments']['options']['seamMatch']==65
             assert page.input_value('#pairOriginal')==desk.project['segments']['source']
             assert page.input_value('#pairOutput')==desk.project['segments']['result']+'.mp4'
             page.click('#sgWatch')
@@ -284,6 +366,45 @@ def browser(desk):
             clip=desk.project['segments']['parts'][0]['versions'][0]['id']
             page.locator(f'.take[data-id="{clip}"] [data-sequence]').click()
             page.wait_for_selector('#sgStrip article.picked[data-index="0"]')
+            # Ordinary renders after a merge must not inherit the saved sequence.
+            old=desk.project['segments']['result']
+            job=next(j for j in s.history() if j['id']==old)
+            for k in ('assembly','segment','outputDir'):job.pop(k,None)
+            key='H3_99999999_000000_abcdef'
+            file=key+'.mp4'
+            job.update(id=key,outputName=file,label='New video',start=time.time(),end=time.time()+1,
+                       params=dict(desk.project['draft'],refs=[],mode='text',source=''))
+            shutil.copyfile(s.clip_path(old+'.mp4'),s.OUT/file)
+            s.persist(job)
+            page.evaluate('async()=>{await flush();await sync(true)}')
+            page.wait_for_function('file=>!segmentsUI.active()&&showing===file',arg=file)
+            page.locator(f'.take[data-id="{clip}"] [data-sequence]').click()
+            page.wait_for_selector('#sgStrip article')
+            page.locator(f'.take[data-id="{key}"] [data-show]').first.click()
+            page.click('#sgWatch')
+            assert page.evaluate('showing')==file
+            page.click('#videoCompare')
+            page.select_option('#compareWith',old+'.mp4')
+            assert page.input_value('#pairOutput')==file
+            page.click('#sgWatch')
+            page.click('#segmentsToggle')
+            page.wait_for_function('file=>segmentsUI.source()===file',arg=file)
+            page.click('#sgWatch')
+            assert page.evaluate('showing')==file
+            page.reload()
+            page.wait_for_function("()=>!!live && !showing")
+            page.click('#sgWatch')
+            assert page.evaluate('showing')==file
+            assert desk.project['segments']['result']==old
+            page.evaluate("()=>set({mode:'ref',refs:[{type:'image',file:'"+'b'*32+".png'}]},true)")
+            page.evaluate('flush()')
+            page.click('#segmentsToggle')
+            page.click('#sgImages')
+            page.fill('#sgTotal','10')
+            page.press('#sgTotal','Tab')
+            assert page.locator('#sgStrip article').count()==2
+            assert page.input_value('#sgCarry')=='multi'
+            assert not page.locator('#sgAddRef').is_visible()
             page.close()
         b.close()
         assert not errors,errors

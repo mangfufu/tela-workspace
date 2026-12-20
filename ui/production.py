@@ -591,6 +591,7 @@ def decorate(s,p,key,files,args,dst):
         args[args.index('--extend')+1]+=':at='+x.get('at','0') if x.get('at') else ''
         if x.get('soft')=='on':args[args.index('--extend')+1]+=':soft'
         if x.get('anchor2'):args+=['--extend',m('anchor2')+(':'+x['anchorFrames'] if x.get('anchorFrames') else '')+':at='+x.get('at2','0')+(':soft' if x.get('anchorSoft')=='on' else '')+(':no-audio' if x.get('anchorSilent')=='on' else '')]
+    if mode in ('extend','ref'):
         for row in x.get('extendSources',[]):
             need(row['file'],'请选择续写视频')
             suffix=(':'+str(row['frames']) if row.get('frames') else '')+':at='+str(row.get('at',0))

@@ -64,6 +64,19 @@ if __name__ == '__main__':
     with TemporaryDirectory(prefix='Tela 测试 ') as tmp, patch.dict(os.environ, TELA_HOME='',PATH=''), patch.object(Path,'home',return_value=Path(tmp)), \
             patch.object(launch, 'SHA256', hashlib.sha256(fixture_data).hexdigest()):
         root = Path(tmp)
+        with patch.dict(os.environ,TELA_GITHUB_MIRROR='https://mirror.example/'):
+            assert launch.release_sources(root)==['https://mirror.example/'+launch.URL,launch.URL]
+        with patch.dict(os.environ,TELA_GITHUB_MIRROR=''):
+            mirror=root/'github-mirror.txt'
+            mirror.write_text('https://mirror.example/proxy/',encoding='utf-8-sig')
+            with patch.object(launch.urllib.request,'urlopen') as fetch, patch.object(launch.time,'sleep'):
+                bad,good=io.BytesIO(b'bad'),io.BytesIO(fixture_data)
+                bad.headers=good.headers={}
+                fetch.side_effect=[bad,good]
+                launch.download(root/'probe',root)
+                assert [c.args[0] for c in fetch.call_args_list]==launch.release_sources(root)
+                assert (root/'probe').read_bytes()==fixture_data
+            mirror.unlink()
         with HTTPServer(('127.0.0.1', 0), Handler) as srv:
             threading.Thread(target=srv.serve_forever, daemon=True).start()
             with patch.object(launch, 'URL', f'http://127.0.0.1:{srv.server_port}/release.zip'):

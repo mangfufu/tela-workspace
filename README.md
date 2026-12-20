@@ -25,6 +25,8 @@ cd tela-workspace
 
 **Engine setup** checks `TELA_HOME`, the workspace root and `runtime/tela/` for `bin/tela.exe` or `bin/tela`. Linux also checks PATH and `~/.local`. If needed, the launcher downloads the [pinned official build](ui/tela_versions.py), verifies SHA-256 and installs it under `runtime/tela/`. For offline setup, place the matching [official archive](https://github.com/sfumato-ai/tela/releases) beside the launcher without renaming it. Missing Python dependencies are installed under `runtime/python/`. Models are separate.
 
+**Optional mirrors** Set `TELA_GITHUB_MIRROR` or put a trusted HTTPS prefix in `github-mirror.txt` beside the launcher. The launcher appends the full GitHub URL and falls back to GitHub on connection or checksum failure. Model mirror links open the third-party site hf-mirror.com. Use the official site for gated weights.
+
 **Linux without a desktop** supports `./start.sh --headless`. Connect from your computer with `ssh -N -L 17861:127.0.0.1:17861 user@server`, then use the local URL above. Enter absolute paths on the server. Linux uses `gio trash` or `trash-put` for recycling. If port 17861 is busy, set `TELA_UI_PORT` and use the same port for the browser, SSH tunnel and local clients.
 
 The interface follows your browser language. Chinese locales use Simplified Chinese. Other locales use English.
@@ -111,7 +113,43 @@ Each clip receives its own range of the original video and keeps auxiliary refer
 
 Click **Render all** to process clips in order. Retry individual clips, select the takes you want and set the output frame rate, encoder and quality. Click **Merge**, then switch between **Film** and **Clips** to review the result.
 
+Enable **Motion-guided color** when merging segments to reduce local brightness and color jumps near cuts. This runs on the CPU and needs no extra model or rerender. If NumPy or OpenCV is missing, run `start.bat --install-flow` on Windows or `./start.sh --install-flow` on Linux from the workspace directory, then restart the workspace.
+
 ![Three clip monitors with prompt and overlap controls for the selected clip](docs/images/segments-en.png)
+
+### Demo — Make a 15-second flower arrangement video from one image
+
+1. In the video workspace, add a portrait as an image reference. Try this prompt “Daylight, locked close shot. A woman at a wooden table sorts white daisies, puts one in a blue vase and gently turns the vase. Soft window light, relaxed movements, one continuous take.”
+2. Click **Clips** in the monitor. If a sequence is already open, click **New from images**. Set **Total seconds** to `15` and **Timeline FPS** to `24`. Enter `3.75` and click **Split by seconds** for four clips.
+3. Choose **Multi-frame**, enable **Overlap** and set it to `1.625` seconds (39 frames). Turn off **Auto merge** and click **Render all**. Every clip keeps the portrait. Later clips also use the previous ending. Overlap counts only once in the final video.
+4. Choose **Smart cut**. Keep the same takes and cuts and click **Merge** once per row below. Watch the petals, skin and tabletop around 3.75, 7.5 and 11.25 seconds. Smart cuts can land earlier within the overlaps.
+
+| Version | Color match | Seam correction | Motion-guided color |
+| --- | ---: | ---: | :---: |
+| Uncorrected | 0% | 0% | Off |
+| Basic | 100% | 100% | Off |
+| Motion-guided | 100% | 100% | On |
+
+If the hand jumps, select the clip **after** the join and click **Repair join**. Try 12 frames (0.5 seconds), preview the transition and check **Apply on merge** to keep it. Repair generates new motion. Color correction changes brightness and color only. Motion-guided correction skips applied repairs, dissolves and detected scene changes.
+
+<details>
+<summary>Run this example through MCP</summary>
+
+Prepare the same reference and prompt. Before each `tela_write`, get the current `pid` and `rev` from `tela_status`. Set `operation="segments"` and send the following `data` objects separately. The first starts rendering.
+
+```json
+{"act":"start","imageOnly":true,"lengths":[90,90,90,90],"options":{"timelineFps":"24","carry":"multi","anchor":true,"overlap":39,"auto":false}}
+```
+
+Pass the returned `segments.id` as `group` to `tela_wait`. After all four clips succeed, check `resource="state", path="flowColor"` via `tela_read`. If available, merge with the following data and wait for the same group again.
+
+```json
+{"act":"merge","join":"smart","options":{"match":100,"seamMatch":100,"flowColor":true}}
+```
+
+For more options, use `tela_read` with `resource="guide"` and path `en.segments` or `en.merge`.
+
+</details>
 
 ## Upscale and compare
 

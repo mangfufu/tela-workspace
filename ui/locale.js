@@ -2,6 +2,7 @@
 const englishUI=!/^zh(?:-|$)/i.test(navigator.language||'en')
 document.documentElement.lang=englishUI?'en':'zh-CN'
 const englishLabels={
+ '镜像下载':'Mirror','请先添加参考图':'Add a reference image first','请查看运行日志':'See the task log','引擎已退出，但没有生成有效文件':'The engine exited without producing a valid file',
  "显存预算格式无效":"Use a VRAM budget such as 12gb or 11520mb",
  "更多向量":"Additional dials","向量正交":"Hold dial","目标像素 (MP)":"Area (MP)","沿用宽高":"Use width and height",
  "选择或拖入文件（图片、视频）":"Choose or drop an image or video","选择或拖入文件":"Choose or drop a file","超分精度":"Upscaler precision",

@@ -237,8 +237,8 @@ function pairMatch(file){
  const id=task?.assembly||task?.segment?.group
  const group=id&&[live.project.segments,...(live.project.segmentArchive||[])].find(g=>g?.id===id)
  const params=task?.params
- const original=group?.source||params?.refs?.find(r=>r.type==='video')?.file||params?.source
- return {original,start:(group?.parts?.[task?.segment?.index]?.start||0)/24}
+ const original=group?.source||(['dub','extend'].includes(params?.mode)?params.source:params?.refs?.find(r=>r.type==='video')?.file)
+ return {task,original,start:(group?.parts?.[task?.segment?.index]?.start||0)/(timelineRate(group?.options?.timelineFps))}
 }
 function pairClips(){
  return [...mediaIndex.values()].filter(m=>m.type==='video')
@@ -282,9 +282,21 @@ $('#videoCompare').onclick=()=>{
  const other=f=>clips.includes(f)&&f!==showing
  if(!clips.includes(showing)||clips.length<2)return
  const match=pairMatch(showing)
- const output=clips.find(f=>other(f)&&pairMatch(f).original===showing)
- const ref=d.refs.find(r=>r.type==='video'&&other(r.file))?.file
- const original=other(match.original)?match.original:output?showing:ref||showing
+ if(other(match.original))return openPair(match.original,showing)
+ if(match.task){
+  const file=showing,pid=live.pid
+  modal(englishUI?'Choose a video to compare':'选择对比视频','<select id="compareWith" style="width:100%"></select>',true)
+  opts('#compareWith',[['',englishUI?'Select a video':'请选择视频',true],...clips.filter(other).map(f=>[f,item(f).name])],'')
+  $('#compareWith').onchange=e=>{
+   closeDlg()
+   if(pid===live.pid&&file===showing&&item(e.target.value)&&!$('#videoCompare').disabled)openPair(e.target.value,file)
+  }
+  return
+ }
+ const output=clips.find(f=>other(f)&&!pairMatch(f).task?.segment&&pairMatch(f).original===showing)
+ openPair(showing,output||clips.find(other))
+}
+function openPair(original,output){
  moving()?.pause()
  pairActive=true;pairProject=live.pid
  mainMonitor.classList.add('pairing')
@@ -292,7 +304,7 @@ $('#videoCompare').onclick=()=>{
  $('#videoCompare').setAttribute('aria-pressed','true')
  window.segmentsUI?.syncButtons()
  mainMonitor.append(wipeStage)
- setPair(original,original===showing?output||clips.find(other):showing)
+ setPair(original,output)
 }
 $('#pairOriginal').onchange=e=>{
  const f=e.target.value

@@ -77,6 +77,11 @@ def test():
             for lang in ('zh','en'):
                 for topic in topics:
                     assert isinstance(call('read',resource='guide',path=lang+'.'+topic),str)
+            assert 'repair' in call('help') and 'merge' in topics
+            for lang in ('zh','en'):
+                assert 'imageOnly' in call('read',resource='guide',path=lang+'.segments')
+                assert 'flowColor' in call('read',resource='guide',path=lang+'.merge')
+            assert call('read',resource='state',path='flowColor')==segments.flow_color.available()
             assert 'topics' not in call('status')
             media=s.DATA/'demo.mp4'
             segments.ff('-f','lavfi','-i','testsrc2=duration=12:size=240x128:rate=24','-c:v','libx264',media)
@@ -84,6 +89,9 @@ def test():
             call('write',**ref(),operation='edit',data=dict(changes=dict(prompt='demo',view=item['file'],refs=[])))
             assert call('read',resource='draft',path='prompt')=='demo'
             assert call('write',**ref(),operation='segments',data={'act':'probe'})['frames']==288
+            for rate,count in [('30',360),('30000/1001',360),('25',300)]:
+                probe=call('write',**ref(),operation='segments',data=dict(act='probe',options=dict(timelineFps=rate)))
+                assert probe['frames']==count
             with sync_playwright() as pw:
                 browser=pw.chromium.launch(channel=None if s.host.LINUX else 'msedge',headless=True,args=['--disable-gpu'])
                 page=browser.new_page(locale='zh-CN',viewport={'width':1440,'height':900})
@@ -108,6 +116,7 @@ def test():
                 assert not page.evaluate('()=>showing')
                 ui(dict(op='set',target='#search',value='demo'),click('#grid [data-file="'+item['file']+'"] .assetView'))
                 page.wait_for_function('file=>showing===file',arg=item['file'])
+                assert abs(page.evaluate("timelineRate('30000/1001')")-30000/1001)<1e-8
                 ui(click('#segmentsToggle'),dict(op='wait',ms=700),dict(op='drag',target='[data-cut="1"]',dx=40))
                 assert float(page.locator('#sgLength').input_value())>5
                 ui(dict(op='media',target='#sgStrip article:first-of-type video',currentTime=1.5,muted=True))

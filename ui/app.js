@@ -147,6 +147,10 @@ async function act(path,values={}){
  return a
 }
 // Count each new result once, even when a background poll spans several jobs.
+function showFailure(j){
+ const reason=j.error||uiText('请查看运行日志')
+ say(uiText('渲染失败')+'  '+reason.slice(0,160))
+}
 const notifyFinished=(()=>{
  const title=document.title,seen=new Set()
  let since=null,unread=0
@@ -161,9 +165,10 @@ const notifyFinished=(()=>{
   if(initial)since=now
   const before=unread
   for(const job of tasks){
-   if(job.status!=='done'||!(job.end>=since)||seen.has(job.id))continue
+   if(!['done','error'].includes(job.status)||!(job.end>=since)||seen.has(job.id))continue
+   if(job.status==='error'&&!initial&&!job.cleared&&(job.pid||'local')===live?.pid)showFailure(job)
    seen.add(job.id)
-   if(!initial&&!job.cleared&&!focused())unread++
+   if(job.status==='done'&&!initial&&!job.cleared&&!focused())unread++
   }
   if(unread!==before)document.title=(englishUI?'('+unread+') ':'（'+unread+'）')+title
  }
@@ -208,7 +213,7 @@ async function apply(a,force){
    say('渲染完成')
   }
  }
- window.segmentsUI?.sync()
+ window.segmentsUI?.sync(completed)
  window.syncPair?.()
  syncBar()
  if(!srPage.hidden&&live.pid===srProject&&changed&&srSource!==d.upscaleSource)openSuper(d.upscaleSource)
@@ -497,10 +502,13 @@ function drawQueue(feed,a,active){
  const [current,completed,empty]=feed.children
  function taskRow(j,i,done){
   const id=esc(j.id),pid=j.pid||'local'
+  const failed=j.status==='error'
+  const reason=failed?j.error||uiText('请查看运行日志'):''
+  const detail=failed?'<button data-failure="'+id+'" title="'+esc(reason)+'">'+uiText('运行日志')+'</button>':''
   const order=!done&&!j.start&&pid===a.pid?'<button data-up="'+id+'" title="上移">↑</button><button data-down="'+id+'" title="下移">↓</button>':''
   const cancel=done?'':j.cancelling?'<button disabled title="'+(englishUI?'Waiting for the engine to finish. The result will be discarded.':'等待引擎结束当前任务，结果将丢弃。')+'">'+(englishUI?'Cancelling':'取消中')+'</button>':'<button class="danger" data-cancel="'+id+'">取消</button>'
   const duration=done?renderTime(j):j.start?elapsed(a.clock-j.start):''
-  return '<div class="qitem"><span class="mono">'+(done?icon('check'):pad(i+1))+'</span><span>'+esc(j.who||'')+'</span><span>'+esc(a.projects[pid]||'')+'</span><span class="cut">'+esc(j.label||j.outputName||j.id)+'</span><span>'+esc(done?uiText(stat.done):j.stage||'等待')+'</span><time>'+duration+'</time>'+order+'<button data-inspect="'+id+'" title="查看任务参数">'+icon('sliders')+'</button>'+cancel+'</div>'
+  return '<div class="qitem"><span class="mono">'+(failed?'!':done?icon('check'):pad(i+1))+'</span><span>'+esc(j.who||'')+'</span><span>'+esc(a.projects[pid]||'')+'</span><span class="cut">'+esc(reason||j.label||j.outputName||j.id)+'</span><span>'+esc(done?uiText(stat[j.status]):j.stage||'等待')+'</span><time>'+duration+'</time>'+detail+order+'<button data-inspect="'+id+'" title="查看任务参数">'+icon('sliders')+'</button>'+cancel+'</div>'
  }
  const html=active.map((j,i)=>taskRow(j,i,false)).join('')
  if(current.rendered!==html){current.rendered=html;current.innerHTML=html}
@@ -509,7 +517,7 @@ function drawQueue(feed,a,active){
  const key=JSON.stringify([started,a.pid,a.projects[a.pid],active.map(j=>j.id)])
  if(completed.jobs!==jobs||completed.key!==key){
   const ids=new Set(active.map(j=>j.id))
-  completed.innerHTML=historyJobs().filter(j=>j.status==='done'&&j.end>=started&&!ids.has(j.id))
+  completed.innerHTML=historyJobs().filter(j=>['done','error'].includes(j.status)&&j.end>=started&&!ids.has(j.id))
     .sort((x,y)=>y.end-x.end).map((j,i)=>taskRow(j,i,true)).join('')
   completed.jobs=jobs
   completed.key=key
@@ -1805,9 +1813,11 @@ function library(scope='plans'){
   const renderRow=f=>{
     const ok=p?isReady(f):f.installed
     const name=p?f.title:f.title+'  '+f.code
+    const mirror=!local&&!p&&f.download?.startsWith('https://huggingface.co/')?
+     '<a rel="noreferrer" href="'+esc(f.download.replace('https://huggingface.co/','https://hf-mirror.com/'))+'" target="_blank" title="hf-mirror.com">'+uiText('镜像下载')+' ↗</a>':''
     const detail=p?f.desc+'  '+f.steps+' 步':(local?f.relative||f.name:f.name)+' ('+f.gb+' GB)'
     return '<div class="row"><div class="grow"><b>'+esc(name)+'</b><div class="note">'+esc(detail)+'</div></div>'+
-    (p?'<button data-plan="'+f.id+'">'+(ok?'使用':'查看缺项')+'</button>':(ok?'<button data-folder="'+f.id+'">所在目录</button>':'<span class="note">未安装</span>')+(!local&&f.url?'<a rel="noreferrer" href="'+esc(f.download||f.url)+'" target="_blank">下载 ↗</a>':''))+'</div>'
+    (p?'<button data-plan="'+f.id+'">'+(ok?'使用':'查看缺项')+'</button>':(ok?'<button data-folder="'+f.id+'">所在目录</button>':'<span class="note">未安装</span>')+(!local&&f.url?'<a rel="noreferrer" href="'+esc(f.download||f.url)+'" target="_blank">下载 ↗</a>'+mirror:''))+'</div>'
   }
   if(local){
    const byPath=(a,b)=>(a.relative||a.name).localeCompare(b.relative||b.name)
@@ -2148,6 +2158,8 @@ bind('docksize',()=>setDock(!body.classList.contains('more')))
 $('#logChoice').onchange=()=>drawFeed()
 bind('logCopy',async()=>{if(logText){await navigator.clipboard.writeText(logText);say('已复制完整日志')}})
 $('#feed').onclick=safe(async e=>{
+ const failure=e.target.closest('[data-failure]')?.dataset.failure
+ if(failure){openTab('log');$('#logChoice').value=failure;drawFeed();return}
  const move=e.target.closest('[data-up],[data-down]')?.dataset
  if(move)return studioAction('order',{id:move.up||move.down,delta:move.up?-1:1})
  const cancel=e.target.closest('[data-cancel]')?.dataset.cancel
@@ -2862,6 +2874,7 @@ bind('srStart',async()=>{
 async function submit(dry){
  if(isImagePage()){
   if(d.pro.tool!=='still'&&!$('#pictureCheckpoint').value)return say('请选择模型')
+  if(imageMode()==='ref'&&!d.refs.some(r=>r.type==='image')&&!['refmod','modules','control','latentCanvas'].some(k=>d.pro[k]))return say(uiText('请先添加参考图'))
   if(imageMode()==='mask'&&(!$('#pictureCanvas').value||!$('#pictureMatte').value))return say('请选择原图和遮罩')
  }else if(window.segmentsUI?.active())return window.segmentsUI.submit(dry)
  for(const el of $$('label:not([hidden]) input[data-seconds]'))if(!el.checkValidity()){showInspector('genTab');el.reportValidity();return}
@@ -2883,7 +2896,10 @@ async function submit(dry){
   }
   const j=await api(dry?'/api/check':'/api/render',{pid:live.pid,rev:live.project.rev,seedStep:seedStep(seedMode())})
   if(dry){modal('命令预览','<pre>'+esc(j.cmd)+'</pre><button class="linebtn" id="copy">复制命令</button>');bind('copy',()=>navigator.clipboard.writeText(j.cmd));return}
-  openTab('queue');await sync(true);say('任务已提交')
+  openTab('queue');await sync(true)
+  const task=jobs.find(v=>v.id===j.id)
+  if(task?.status==='error')showFailure(task)
+  else if(task?.status!=='done')say(uiText(live.paused?'队列已暂停':'任务已提交'))
  }finally{$('#run').disabled=false}
 }
 bind('cmd',()=>submit(true));bind('run',()=>submit(false))
@@ -3070,3 +3086,8 @@ async function boot(){
  watch()
 }
 document.addEventListener('DOMContentLoaded',safe(boot),{once:true})
+
+function timelineRate(value){
+ const [n,d=1]=String(value??24).split('/').map(Number)
+ return n/d||24
+}

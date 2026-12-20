@@ -25,6 +25,8 @@ cd tela-workspace
 
 **引擎安装** 会依次在 `TELA_HOME`、工作台根目录和 `runtime/tela/` 查找 `bin/tela.exe` 或 `bin/tela`。Linux 还会检查 PATH 和 `~/.local`。未找到引擎时，启动器会下载[清单中的官方版本](ui/tela_versions.py)，校验 SHA-256 后安装到 `runtime/tela/`。也可将对应的[官方压缩包](https://github.com/sfumato-ai/tela/releases)原样放在启动脚本旁边。缺少的 Python 依赖会安装在 `runtime/python/`，模型需另行配置。
 
+**可选镜像** 如果无法直连 GitHub，可在启动脚本旁新建 `github-mirror.txt`，填入可信的 HTTPS 镜像前缀，或设置 `TELA_GITHUB_MIRROR`。启动器在前缀后拼接完整的 GitHub 下载链接，校验失败或连接失败时回退到官方地址。模型库的「镜像下载」会打开第三方 hf-mirror.com，受限模型请走官方授权下载。
+
 **无桌面的 Linux 服务器** 可运行 `./start.sh --headless`。在自己的电脑上运行 `ssh -N -L 17861:127.0.0.1:17861 user@server`，再打开上方的工作台网址。目录和文件请填写服务器上的绝对路径。Linux 回收文件需要 `gio trash` 或 `trash-put`。如遇端口冲突，可设置 `TELA_UI_PORT`，浏览器、SSH 转发和命令行客户端也要使用相同端口。
 
 界面跟随浏览器首选语言。中文环境显示简体中文，其他语言环境显示英文。
@@ -111,7 +113,43 @@ H3 和 Ideogram 可以分别保留已加载的模型。显存有限时，可在 
 
 点击 **生成全部** 依次渲染。可以单独重试某一段，选好各段版本后，调整成片帧率、编码器和画质，点击 **合成**。用 **成片** 和 **分段** 切换查看。
 
+**光流局部校色** 可在分段合成时开启，用于减轻切点附近局部明暗和颜色跳变。无需重新生成片段。使用 CPU，不需要额外模型。若缺少 NumPy 或 OpenCV，在工作台目录运行 Windows 命令 `start.bat --install-flow` 或 Linux 命令 `./start.sh --install-flow`，安装后重启工作台。
+
 ![分段监视器显示三段视频，右侧编辑当前片段的提示词和重叠时长](docs/images/segments-zh.png)
+
+### 演示：用一张参考图生成 15 秒插花视频
+
+1. 在**视频**页选择**全能参考**，加入一张人物图。主提示词填「白天，固定近景。她坐在木桌前整理白色雏菊，挑出一枝插进蓝色花瓶，轻轻转动瓶身。窗边自然光，动作放松，一镜到底。」
+2. 点击监视器的**分段**。若已有方案，点**用参考图新建分段**。总时长填 `15` 秒，分段帧率填 `24`，输入 `3.75` 后点**按秒均分**，得到四段。
+3. 选择**多帧续写**，开启**重叠生成**，重叠设为 `1.625` 秒（39 帧）。关闭自动合成，点**生成全部**。每段沿用人物图，后续片段还会接收上段结尾。重叠部分只计一次。
+4. 选**智能切点**。保留同一组片段和切点，按下表分别点**合成**。在 3.75、7.5、11.25 秒附近看白花、肤色和桌面，实际切点可能提前到重叠区内。
+
+| 对比版本 | 颜色匹配 | 接缝校色 | 光流局部校色 |
+| --- | ---: | ---: | :---: |
+| 未校色 | 0% | 0% | 关 |
+| 基础校色 | 100% | 100% | 关 |
+| 光流局部校色 | 100% | 100% | 开 |
+
+如果插花的手突然换了位置，选中接缝**后一段**，点**双向修复**。先试 12 帧（0.5 秒），预览满意再勾选**合成时使用修复**。修复要重新生成过渡，校色只调整明暗和颜色。光流会跳过已修复的接缝、叠化和已识别的转场。
+
+<details>
+<summary>用 MCP 复现这次分段</summary>
+
+先准备同样的参考图和提示词。每次调用 `tela_write` 前用 `tela_status` 获取最新 `pid`、`rev`，指定 `operation="segments"`。下面两段是单独提交的 `data`。第一步会开始渲染。
+
+```json
+{"act":"start","imageOnly":true,"lengths":[90,90,90,90],"options":{"timelineFps":"24","carry":"multi","anchor":true,"overlap":39,"auto":false}}
+```
+
+用 `tela_wait` 等待返回的 `segments.id`（传给 `group`）。确认四段成功后，用 `tela_read` 查询 `resource="state", path="flowColor"`。可用时提交下方合成参数，再等同一组完成。
+
+```json
+{"act":"merge","join":"smart","options":{"match":100,"seamMatch":100,"flowColor":true}}
+```
+
+更多参数可用 `tela_read` 按需读取 `resource="guide"`，路径为 `zh.segments` 或 `zh.merge`。
+
+</details>
 
 ## 超分和对比
 

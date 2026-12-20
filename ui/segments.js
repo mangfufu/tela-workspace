@@ -3,7 +3,7 @@ window.segmentsUI=(()=>{
  const view=$('#segmentsView'),panel=$('#segmentsPanel'),toggle=$('#segmentsToggle')
  const film=$('#sgWatch'),windows=$('#windowSettings')
  const T=(zh,en)=>englishUI?en:zh
- const hz=()=>Number(model?.options?.timelineFps)||24
+ const hz=()=>timelineRate(model?.options?.timelineFps)
  const sec=n=>+(n/hz()).toFixed(4)
  const active=()=>!view.hidden
  const group=()=>live.project.segments
@@ -12,9 +12,10 @@ window.segmentsUI=(()=>{
  const disabled=b=>b?' disabled':''
  const checked=b=>b?' checked':''
  const button=(id,text,off=false)=>'<button id="sg'+id+'"'+disabled(off)+'>'+text+'</button>'
- const defaults=()=>({timelineFps:'24',anchor:true,overlap:12,join:'smart',fps:'24',codec:'libx264',crf:16,preset:'fast',pixel:'yuv420p',auto:false,scenes:true,follow:true})
+ const defaults=()=>({timelineFps:'24',carry:'multi',match:70,seamMatch:100,flowColor:false,anchor:true,overlap:39,join:'smart',fps:'24',codec:'libx264',crf:16,preset:'fast',pixel:'yuv420p',auto:false,scenes:true,follow:true})
  let model,owner,stamp='',offset=0,focus=0,manual=false,editing=false,submitting=false,step=120,drag,request=0
  const total=()=>model.parts.at(-1).end
+ const still=()=>d.refs.find(r=>r.type==='image')?.file||(item(showing)?.type==='image'?showing:'')
  const monitorVideo=()=>item(showing)?.type==='video'?showing:''
  const pos=i=>Math.max(0,Math.min(i,model.parts.length-3))
  const playSrc=(src,lo,hi)=>'<video playsinline preload="auto" controls data-lo="'+lo+'" data-hi="'+hi+'" src="'+esc(src)+'#t='+sec(lo)+','+sec(hi)+'"></video>'
@@ -29,7 +30,7 @@ window.segmentsUI=(()=>{
   $('#shotPanel').scrollTop=0
   $('#shot-window-frames')?.focus({preventScroll:true})
  }
- let loopController,watchingFilm=false,returnToSequence=false
+ let loopController,watchingFilm=false
  const levels=new Map()
  function source(){
   return active()&&owner===live.pid?model?.source:''
@@ -48,18 +49,32 @@ window.segmentsUI=(()=>{
  function syncSource(){
   const b=$('#sgAddRef')
   if(!b)return
+  b.hidden=!source()
   const videos=d.refs.filter(r=>r.type==='video')
   b.disabled=d.mode==='ref'&&videos.some(r=>r.file===source())
   b.textContent=b.disabled?T('已加入参考','In references'):T('加入参考','Add to references')
  }
  function browse(){
   setMode(false)
-  returnToSequence=true
+ }
+ // A saved sequence can outlive the video currently in the monitor.
+ const latestVideo=()=>item(newestResult)?.type==='video'?newestResult:''
+ function filmTarget(){
+  const g=group(),file=monitorVideo()
+  if(active())return editing?model.source:g?.result&&g.result+'.mp4'
+  if(!file)return latestVideo()||g?.result&&g.result+'.mp4'
+  const task=historyJobs().find(j=>resultFile(j)===file)
+  if(task?.segment){
+   const seq=[g,...(live.project.segmentArchive||[])].find(q=>q?.id===task.segment.group)
+   return seq?.result&&seq.result+'.mp4'
+  }
+  if(task)return file
+  return file===g?.source&&g.result?g.result+'.mp4':''
  }
  function syncButtons(){
-  const g=group(),result=g?.result&&g.result+'.mp4'
+  const g=group(),result=filmTarget()
   const sampling=usesSamplingMonitor(live.running)
-  toggle.disabled=!(active()||monitorVideo()||g||(owner===live.pid&&model))
+  toggle.disabled=!(still()||active()||monitorVideo()||latestVideo()||g||(owner===live.pid&&model))
   film.disabled=sampling||!result||!item(result)
   film.setAttribute('aria-pressed',String(!active()&&!film.disabled&&$('#videoPair').hidden&&showing===result))
   windows.disabled=!cfg.studio.groups['长视频']?.length
@@ -68,7 +83,6 @@ window.segmentsUI=(()=>{
   if(on)window.closePair?.()
   loopController?.abort()
   view.hidden=!on
-  if(on)returnToSequence=false
   refs()
   window.syncPair?.()
   toggle.classList.toggle('on',on)
@@ -86,6 +100,7 @@ window.segmentsUI=(()=>{
  }
  async function fresh(fallback=''){
   const source=monitorVideo()||fallback,pid=live.pid,id=++request
+  if(!source&&still())return freshImages()
   if(!source)return say(T('请先在监视器打开视频','Open a video in the monitor first'))
   const stale=()=>id!==request||pid!==live.pid||source!==(monitorVideo()||fallback)
   await flush()
@@ -97,6 +112,15 @@ window.segmentsUI=(()=>{
   const [num,den=1]=String(a.sourceRate||'0').split('/').map(Number)
   step=120
   model={source:a.file,seconds:a.seconds??a.frames/24,sourceRate:num/den,options:defaults(),parts:[{at:0,end:a.frames}]}
+  editing=true;manual=false;focus=offset=0
+  setMode(true);divide()
+ }
+ function freshImages(){
+  if(!still())return say(T('请先选择参考图','Select a reference image'))
+  if(!d.refs.some(r=>r.type==='image'))set({refs:[...d.refs,{file:still(),type:'image'}],mode:'ref'},true)
+  owner=live.pid;step=120
+  const frames=Math.max(5,Number(d.frames)||240)
+  model={source:'',seconds:frames/24,options:defaults(),parts:[{at:0,end:frames}]}
   editing=true;manual=false;focus=offset=0
   setMode(true);divide()
  }
@@ -117,7 +141,11 @@ window.segmentsUI=(()=>{
  }
  toggle.onclick=safe(async()=>{
   if(active())return setMode(false)
-  if(owner===live.pid&&model&&!busy(group())&&(returnToSequence||!monitorVideo())){
+  if(!monitorVideo()&&still()&&!busy(group())&&!(owner===live.pid&&model)&&!group())return freshImages()
+  if(!monitorVideo()&&!busy(group())&&latestVideo()&&latestVideo()!==group()?.result+'.mp4'&&!(editing&&owner===live.pid)){
+   return fresh(latestVideo())
+  }
+  if(owner===live.pid&&model&&!busy(group())&&!monitorVideo()){
    setMode(true);paint();sync();return
   }
   if(watchingFilm&&group()?.result&&showing===group().result+'.mp4'&&model?.id===group().id&&!editing&&stamp===JSON.stringify(group())){
@@ -136,13 +164,17 @@ window.segmentsUI=(()=>{
   await apply(a,false)
   sync()
  }
- function sync(){
+ function sync(completed=false){
   if(isImagePage()){if(active())setMode(false);return}
-  syncButtons()
   const g=group()
+  // An ordinary render may finish while an older sequence is still visible.
+  if(completed&&active()&&!editing&&!busy(g)&&lastFinish&&lastFinish===monitorVideo()&&lastFinish!==g?.result+'.mp4'&&lastFinish!==model?.source){
+   setMode(false)
+  }
+  syncButtons()
   if(owner!==live.pid){
    if(active())setMode(false)
-   owner=live.pid;model=null;editing=false;stamp='';returnToSequence=false;levels.clear()
+   owner=live.pid;model=null;editing=false;stamp='';levels.clear()
    if(busy(g))load(g)
   }
   if(active())syncSource()
@@ -153,12 +185,12 @@ window.segmentsUI=(()=>{
   if(g.id!==model?.id){load(g);return}
   const next=JSON.stringify(g)
   if(stamp!==next){
-   const prev=model.index,finished=g.result&&g.result!==model.result
+   const prev=model.index,finished=g.result&&(g.result!==model.result||model.status==='merging'&&!busy(g))
    stamp=next;model=structuredClone(g)
    if(!manual&&prev!==g.index){
     focus=g.index;offset=pos(focus-2)
    }
-   if(finished&&!film.disabled)return watch(false)
+   if(finished&&!film.disabled&&!busy(g))return watch(false)
    paint()
   }
   const label=$('#sgProgress')
@@ -179,10 +211,12 @@ window.segmentsUI=(()=>{
  }
  function card(r,i){
   const v=selected(r),key=v?.id,isRunning=busy(model)&&model.status!=='merging'&&i===model.index
-  const from=key?r.at-r.start:r.at,src=key?'/clip/'+key+'.mp4':url({file:model.source})
+  const from=key?r.at-r.start:r.at,src=key?'/clip/'+key+'.mp4':model.source?url({file:model.source}):''
+  const empty=!key&&!model.source
   const old=v?.parent&&selected(model.parts[i-1])?.id!==v.parent
-  const status=isRunning?'<span id="sgProgress">'+T('生成中','Rendering')+'</span>':old?T('上段已变更','Previous take changed'):r.scene?T('转场','Scene cut'):key?'V'+(r.selected+1):T('原片','Source')
-  return '<article data-index="'+i+'" class="'+(i===focus?'picked ':'')+(isRunning?'rendering':'')+'"><header><b>'+String(i+1).padStart(2,'0')+'</b><span>'+Number(sec(r.end-r.at).toFixed(2))+' s</span><span class="fill"></span>'+status+'</header><div>'+playSrc(src,from,from+r.end-r.at)+(isRunning?'<img id="sgPreview" hidden alt="">':'')+'</div></article>'
+  const fix=i&&key&&selected(model.parts[i-1])&&!busy(model)?'<button data-join="'+i+'">'+(r.bridge?T('预览修复','Preview fix'):T('接缝','Join'))+'</button>':''
+  const status=isRunning?'<span id="sgProgress">'+T('生成中','Rendering')+'</span>':old?T('上段已变更','Previous take changed'):r.scene?T('转场','Scene cut'):key?'V'+(r.selected+1):empty?T('待生成','Pending'):T('原片','Source')
+  return '<article data-index="'+i+'" class="'+(i===focus?'picked ':'')+(isRunning?'rendering':'')+'"><header><b>'+String(i+1).padStart(2,'0')+'</b>'+fix+'<span>'+Number(sec(r.end-r.at).toFixed(2))+' s</span><span class="fill"></span>'+status+'</header><div>'+(empty?(still()?'<img alt="" src="'+esc(url({file:still()}))+'">':''):playSrc(src,from,from+r.end-r.at))+(isRunning?'<img id="sgPreview" hidden alt="">':'')+'</div></article>'
  }
  function ruler(){
   const visible=model.parts.slice(offset,offset+3)
@@ -298,12 +332,19 @@ window.segmentsUI=(()=>{
   alignCuts()
   for(const a of view.querySelectorAll('article'))a.onpointerdown=()=>pick(+a.dataset.index)
   const on=(id,fn)=>{const b=$('#sg'+id);if(b)b.onclick=safe(fn)}
+  for(const b of view.querySelectorAll('[data-join]'))b.onclick=()=>{
+   pick(+b.dataset.join)
+   showInspector('segmentsTab')
+   const target=$('#sgBridge')||$('#sgRepair')
+   target?.scrollIntoView({block:'center'})
+   target?.focus()
+  }
   on('Prev',()=>navigate(-1));on('Next',()=>navigate(1))
   on('Locate',()=>{manual=false;focus=model.index;offset=pos(focus-1);paint()})
   on('AddRef',bindSource);syncSource()
   on('Pause',()=>action(model.pause?'resume':'pause'));on('Cancel',()=>action('cancel'))
   on('Start',()=>submit(false));on('Resume',()=>action('resume'))
-  on('Merge',()=>action('merge',{join:model.options.join,options:model.options,cuts:rows.map(r=>r.manual??null)}))
+  on('Merge',()=>action('merge',{join:model.options.join,options:model.options,bridges:rows.filter(r=>r.bridge?.enabled).map(r=>r.bridge.id),cuts:rows.map(r=>r.manual??null)}))
   const line=$('#sgRuler')
   line.onclick=e=>{if(e.target.dataset.pick)pick(+e.target.dataset.pick)}
   line.onpointerdown=e=>{
@@ -334,12 +375,12 @@ window.segmentsUI=(()=>{
   wheelAt=Date.now();navigate(Math.sign(e.deltaY||e.deltaX))
  },{passive:false})
  function watch(seam){
-  const g=group()
-  if(!g?.result||!item(g.result+'.mp4'))return
+  const g=group(),file=seam?g?.result&&g.result+'.mp4':filmTarget()
+  if(!file||!item(file))return
   window.closePair?.()
-  setMode(false)
-  preview(g.result+'.mp4')
-  watchingFilm=true
+  if(active())setMode(false)
+  preview(file,true)
+  watchingFilm=!!g?.result&&file===g.result+'.mp4'
   syncButtons()
   const v=moving()
   if(!v)return
@@ -360,24 +401,35 @@ window.segmentsUI=(()=>{
   const row=(text,control)=>'<label><span>'+text+'</span>'+control+'</label>'
   const num=(id,n)=>'<input id="sg'+id+'" type="number" step="any" value="'+n+'">'
   const box=(k,text)=>row(text,'<input type="checkbox" data-opt="'+k+'"'+checked(o[k])+'>')
-  const enc=(k,label,values)=>row(label,'<select data-encoding="'+k+'">'+values.map(v=>'<option value="'+v+'"'+(String(o[k]??defaults()[k])===v?' selected':'')+'>'+(v==='source'?T('原片','Source'):v)+'</option>').join('')+'</select>')
+  const enc=(k,label,values)=>row(label,'<select data-encoding="'+k+'">'+values.filter(v=>v!=='source'||model.source).map(v=>'<option value="'+v+'"'+(String(o[k]??defaults()[k])===v?' selected':'')+'>'+(v==='source'?T('原片','Source'):v)+'</option>').join('')+'</select>')
   const archive=[group(),...(live.project.segmentArchive||[])].filter(Boolean)
-  const choices=archive.map(g=>'<option value="'+esc(g.id)+'"'+(g.id===model.id?' selected':'')+'>'+esc(item(g.source)?.name||g.source)+' ('+g.parts.length+') '+new Date(g.began*1000).toLocaleTimeString()+'</option>').join('')
+  const choices=archive.map(g=>'<option value="'+esc(g.id)+'"'+(g.id===model.id?' selected':'')+'>'+esc(g.source?item(g.source)?.name||g.source:T('图片参考','Image references'))+' ('+g.parts.length+') '+new Date(g.began*1000).toLocaleTimeString()+'</option>').join('')
   const joins=['smart','direct','fade'].map((k,i)=>'<option value="'+k+'"'+(k===o.join?' selected':'')+'>'+[T('智能切点','Smart cut'),T('直接拼接','Direct'),T('叠化','Dissolve')][i]+'</option>').join('')
   panel.innerHTML=(model.error?'<p role="alert">'+esc(model.error)+'</p>':'')+
    (choices?'<div><select id="sgGroup"'+disabled(locked)+'>'+(editing?'<option value="">'+T('新分段','New sequence')+'</option>':'')+choices+'</select></div>':'')+
    (monitorVideo()&&monitorVideo()!==model.source?button('New',T('用监视器视频新建分段','Split monitor video'),locked):!editing?button('New',T('新分段','New'),locked):'')+
    '<fieldset'+disabled(locked)+'>'+
+   (still()&&(!editing||model.source)?button('Images',T('用参考图新建分段','New from images')):'')+
+   (editing&&!model.source?row(T('总时长（秒）','Total seconds'),num('Total',sec(total()))):'')+
    (editing?row(T('分段帧率','Timeline FPS'),num('Timeline',hz())+(model.sourceRate>0&&model.sourceRate<=1000?button('Native',T('原片','Source')):'')):row(T('分段帧率','Timeline FPS'),String(hz())))+
    (editing?'<div>'+num('Step',sec(step))+button('Divide',T('按秒均分','Split by seconds'))+'</div>':'')+
    '<div><b>'+T('片段 ','Clip ')+(focus+1)+'</b><span class="fill"></span>'+sec(r.at)+' – '+sec(r.end)+' s</div>'+
    (editing?row(T('时长（秒）','Seconds'),num('Length',sec(r.end-r.at)))+
    '<div>'+button('Split',T('拆分','Split'),r.end-r.at<10)+button('Remove',T('移除切点','Remove cut'),rows.length<2)+'</div>':'')+
-   '<label for="sgPrompt">'+T('本段提示词','Clip prompt')+'</label><textarea id="sgPrompt" rows="4" aria-describedby="sgHint">'+esc(r.pendingPrompt??(locked&&model.index===focus?r.prompt:take?.prompt??r.prompt))+'</textarea><span id="sgHint">'+T('留空时沿用主提示词','Leave blank to use the main prompt')+'</span>'+
+   '<label for="sgPrompt">'+T('本段提示词','Clip prompt')+'</label><textarea id="sgPrompt" rows="4" aria-describedby="sgHint">'+esc(r.pendingPrompt??(locked&&model.status!=='merging'&&!model.repairing&&model.index===focus?r.prompt||d.prompt:take?.prompt??r.prompt))+'</textarea><span id="sgHint">'+T('留空时沿用主提示词','Leave blank to use the main prompt')+'</span>'+
    (!editing?'<div>'+(take?'<select id="sgVersion">'+r.versions.map((v,i)=>'<option value="'+i+'"'+(i===r.selected?' selected':'')+'>V'+(i+1)+'</option>').join('')+'</select><a download href="/clip/'+esc(take.id)+'.mp4">'+icon('download')+'</a>':'')+button('Retry',T('重新生成','Retry'))+'</div>':'')+
-   (editing?'<hr>'+box('anchor',T('承接上段画面','Carry first frame'))+box('scenes',T('识别转场','Detect cuts'))+box('overlap',T('重叠生成','Overlap'))+
+   (editing?'<hr>'+row(T('衔接方式','Continuity'),'<select id="sgCarry">'+['off','single','multi'].map((k,i)=>'<option value="'+k+'"'+(o.carry===k?' selected':'')+'>'+[T('独立生成','Independent'),T('单帧锚定','First frame'),T('多帧续写','Multi-frame')][i]+'</option>').join('')+'</select>')+(model.source?box('scenes',T('识别转场','Detect cuts')):'')+box('overlap',T('重叠生成','Overlap'))+
     (o.overlap?row(T('重叠秒数','Overlap (s)'),num('Overlap',sec(o.overlap))):'')+box('auto',T('自动合成','Auto merge')):'')+
+   (editing&&o.carry==='multi'?'<small>'+T('按 24 fps 对齐，最多使用重叠区内的 ','At 24 fps, use up to ')+(o.overlap*24/hz()>=5?5+17*Math.floor((o.overlap*24/hz()-5)/17):1)+T(' 帧。少于 5 帧时使用单帧。',' frames. Below 5 frames, use one frame.')+'</small>':'')+
+   (!editing&&focus&&take&&selected(rows[focus-1])?'<hr><b>'+T('接缝 ','Join ')+focus+' → '+(focus+1)+'</b>'+
+    row(T('修复范围','Repair span'),'<select id="sgGap">'+[12,29,46,63].map(n=>'<option value="'+n+'"'+(n===(r.bridge?.gap??29)?' selected':'')+'>'+n+T(' 帧',' frames')+' ('+(n/24).toFixed(2)+' s)</option>').join('')+'</select>')+
+    button('Repair',T('双向修复','Repair join'))+'<small>'+T('使用上段结尾和本段开头重新生成过渡，保留原音轨。','Generate a transition using both clips. Keep original audio.')+'</small>'+
+    (r.bridge?'<video id="sgBridge" controls loop playsinline preload="metadata" style="width:100%;max-height:30vh" src="/clip/'+esc(r.bridge.id)+'.mp4"></video>'+
+    row(T('合成时使用修复','Apply on merge'),'<input type="checkbox" id="sgUse"'+checked(r.bridge.enabled)+'>')+button('Restore',T('移除修复','Discard repair')):''):'')+
    '<hr>'+row(T('合成方式','Join'),'<select id="sgJoin">'+joins+'</select>')+
+   (o.overlap||rows.some(part=>part.bridge)?row(T('颜色匹配','Color match'),'<input type="range" id="sgMatch" min="0" max="100" value="'+(o.match??0)+'"><output>'+(o.match??0)+'%</output>'):'')+
+   (rows.length>1?row(T('接缝校色','Seam correction'),'<input type="range" id="sgSeamMatch" min="0" max="100" value="'+(o.seamMatch??100)+'"><output>'+(o.seamMatch??100)+'%</output>'):'')+
+   (rows.length>1?box('flowColor',T('光流局部校色','Motion-guided color')):'')+
    enc('fps',T('成片帧率','Output FPS'),['source','23.976','24','25','29.97','30','48','50','59.94','60','120'])+
    enc('codec',T('编码器','Encoder'),['libx264','libx265'])+
    enc('preset',T('编码预设','Preset'),['ultrafast','veryfast','fast','medium','slow','veryslow'])+
@@ -385,7 +437,19 @@ window.segmentsUI=(()=>{
    (!editing&&focus&&r.start<r.at?row(T('切点偏移（帧）','Offset (frames)'),'<input type="number" min="'+(r.start-r.at)+'" max="0" id="sgCut" placeholder="'+(r.cut??T('自动','Auto'))+'" value="'+(r.manual??'')+'">'):'')+
    (model.result&&focus?button('Seam',T('循环预览接点','Loop join')):'')+'</fieldset>'
   const on=(id,fn,event='onclick')=>{const b=$('#sg'+id);if(b)b[event]=safe(()=>fn(b))}
-  on('New',()=>fresh(model.source))
+  on('Images',freshImages)
+  on('New',()=>!model.source&&!monitorVideo()?freshImages():fresh(model.source))
+  on('Total',b=>{const n=Math.round(b.valueAsNumber*hz());if(n>=5){model.seconds=n/hz();rows.at(-1).end=n;divide()}else settings()},'onchange')
+  on('Carry',b=>{o.carry=b.value;o.anchor=o.carry!=='off';if(o.carry==='multi'&&!o.overlap)o.overlap=Math.round(hz()*39/24);settings()},'onchange')
+  on('Match',b=>{o.match=+b.value;b.nextElementSibling.textContent=b.value+'%';range(b)},'oninput')
+  if($('#sgMatch'))range($('#sgMatch'))
+  on('SeamMatch',b=>{o.seamMatch=+b.value;b.nextElementSibling.textContent=b.value+'%';range(b)},'oninput')
+  if($('#sgSeamMatch'))range($('#sgSeamMatch'))
+  if(model.repairing&&locked)$('#sgPause')?.setAttribute('hidden','')
+  on('Repair',()=>action('repair',{index:focus,gap:+$('#sgGap').value,prompt:$('#sgPrompt').value}))
+  on('Use',b=>{r.bridge.enabled=b.checked;const cut=$('#sgCut');if(cut)cut.disabled=b.checked},'onchange')
+  if($('#sgCut'))$('#sgCut').disabled=!!r.bridge?.enabled
+  on('Restore',()=>action('restore',{index:focus}))
   on('Group',b=>{if(b.value===group()?.id)load(group());else if(b.value)return action('open',{id:b.value})},'onchange')
   function changeRate(rate){
    const ratio=rate/hz(),newEnd=Math.round(model.seconds*rate)
@@ -421,13 +485,17 @@ window.segmentsUI=(()=>{
   for(const b of panel.querySelectorAll('[data-encoding]'))b.onchange=()=>o[b.dataset.encoding]=b.value
   on('Crf',b=>o.crf=b.valueAsNumber,'onchange')
   on('Join',b=>o.join=b.value,'onchange')
-  on('Overlap',b=>{o.overlap=Math.max(1,Math.round(+b.value*hz())||1);b.value=sec(o.overlap)},'onchange')
+  on('Overlap',b=>{o.overlap=Math.max(1,Math.round(+b.value*hz())||1);b.value=sec(o.overlap);settings()},'onchange')
   on('Retry',()=>action('retry',{index:focus,prompt:$('#sgPrompt').value}))
   on('Version',b=>action('select',{index:focus,version:+b.value}),'onchange')
   on('Cut',b=>r.manual=b.value===''?null:Math.min(0,Math.max(r.start-r.at,Math.round(+b.value))),'onchange')
   on('Seam',()=>watch(true))
   for(const b of panel.querySelectorAll('[data-opt]'))b.onchange=()=>{
    const k=b.dataset.opt;o[k]=k==='overlap'?(b.checked?Math.max(1,Math.round(hz()/2)):0):b.checked
+   if(k==='flowColor'&&b.checked&&!cfg.flowColor){
+    b.checked=o[k]=false
+    say(T('请运行启动脚本并加上 --install-flow，然后重启工作台','Run the launcher with --install-flow and restart the workspace'))
+   }
    if(k==='overlap')settings()
   }
  }
@@ -442,7 +510,7 @@ window.segmentsUI=(()=>{
   if(!model.parts.every(r=>r.end-r.at>=5))return say(T('请检查片段时长','Check clip lengths'))
   submitting=true
   try{
-   await action('start',{source:model.source,lengths:model.parts.map(r=>r.end-r.at),prompts:model.parts.map(r=>r.prompt),options:model.options})
+   await action('start',{imageOnly:!model.source,source:model.source,lengths:model.parts.map(r=>r.end-r.at),prompts:model.parts.map(r=>r.prompt),options:model.options})
   }finally{submitting=false}
  }
  async function open(id,index){

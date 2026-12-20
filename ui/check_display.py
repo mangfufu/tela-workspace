@@ -264,6 +264,14 @@ def check_monitor(browser,files):
         }''')
         assert page.inner_text('#qcount')=='0'
         assert duration.input_value()=='5.5'
+        assert page.evaluate('''()=> {
+            const feed=document.createElement('div'),prev=jobs
+            try {
+                jobs=[{pid:live.pid,id:'failed-image',params:d,status:'error',start:live.clock-1,end:live.clock,error:'Test error'}]
+                drawQueue(feed,live,[])
+                return !!feed.querySelector('[data-failure="failed-image"]') && feed.textContent.includes('Test error')
+            } finally { jobs=prev }
+        }''')
         assert page.locator('#download').get_attribute('title')=='另存为'
         page.evaluate("""()=>{window.showSaveFilePicker=async ({suggestedName})=>{
             window.testName=suggestedName;window.testBytes=0

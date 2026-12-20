@@ -4,9 +4,10 @@ from datetime import datetime
 from fractions import Fraction
 import math
 import production as pro
+import flow_color
 
 FPS = 24
-OPTIONS = dict(timelineFps='24',overlap=12, anchor=True, scenes=True, follow=True, auto=False, join='smart',fps='24',codec='libx264',crf=16,preset='fast',pixel='yuv420p')
+OPTIONS = dict(flowColor=False,carry='single',match=0,seamMatch=100,timelineFps='24',overlap=12, anchor=True, scenes=True, follow=True, auto=False, join='smart',fps='24',codec='libx264',crf=16,preset='fast',pixel='yuv420p')
 BUSY = ('preparing', 'rendering', 'merging')
 
 
@@ -97,7 +98,179 @@ def encoding(options):
             and opts['pixel'] in ('yuv420p','yuv444p'),'合成编码参数无效')
     return opts
 
-def assemble(paths, parts, source, audio, join, dest, options=None):
+def correction(left,right,offset,n,hz,strength):
+    # Compare corresponding low-motion pixels, ignoring clipped highlights and blacks.
+    if not strength or n<2:return ''
+    k=min(n,12)
+    a,b=samples(left,offset+n-k,k,hz),samples(right,n-k,k,hz)
+    return match_samples(a,b,strength) or ''
+
+
+def match_samples(a,b,strength,absolute=False):
+    # None means insufficient evidence. An empty filter is a valid neutral match.
+    from statistics import median
+    if min(len(a),len(b))<2:return None
+    values=[]
+    pairs=[]
+    for i in range(0,len(a[0]),3):
+        x,y=([pix[i:i+3] for pix in seq] for seq in (a,b))
+        if any(max(map(max,z))-min(map(max,z))>14 or min(map(min,z))<9 or max(map(max,z))>246 for z in (x,y)):continue
+        delta=[median(t)-median(u) for t,u in zip(zip(*x),zip(*y))]
+        if absolute or max(map(abs,delta))<=34:
+            values.append(delta)
+            pairs.append([tuple(round(median(t)) for t in zip(*seq)) for seq in (x,y)])
+    if len(values)<130:return None
+    bias=[median(channel) for channel in zip(*values)]
+    stable=[pair for pair,row in zip(pairs,values) if max(abs(t-u) for t,u in zip(row,bias))<7]
+    if len(stable)<max(100,len(values)*.55):return None
+    if absolute and len(stable)<48*27*.30:return None
+    gain=strength/100
+    filters=[]
+    if max(map(abs,bias))>=1.5:
+        # Stay in video range. An RGB round trip can lose the entire correction
+        # for small offsets in dark scenes.
+        r,g,b=bias
+        shifts=(.257*r+.504*g+.098*b,-.148*r-.291*g+.439*b,.439*r-.368*g-.071*b)
+        # Bound luma and chroma independently without abandoning the reference
+        # when one channel crosses a threshold.
+        shifts=[max(-cap,min(cap,v))*gain for v,cap in zip(shifts,(24,14,14))]
+        filters.append('lutyuv='+':'.join(f'{c}=val+({round(d)})' for c,d in zip('yuv',shifts)))
+    # LAB separates lightness spread from chroma. Ignore near-flat walls and
+    # monochrome footage where ratios become unstable. Pillow may omit lcms.
+    try:
+        from PIL import Image, ImageCms
+    except ImportError:
+        return ''.join(f+',' for f in filters)
+    pixels=Image.new('RGB',(len(stable),2))
+    pixels.putdata([rgb for side in zip(*stable) for rgb in side])
+    lab=ImageCms.profileToProfile(pixels,ImageCms.createProfile('sRGB'),ImageCms.createProfile('LAB'),outputMode='LAB')
+    def spreads(y):
+        line=[lab.getpixel((x,y)) for x in range(lab.width)]
+        l=sorted(t[0] for t in line)
+        a,b=(median(v) for v in list(zip(*line))[1:])
+        return l[-len(l)//5]-l[len(l)//5],median(math.hypot(u-a,v-b) for _,u,v in line)
+    def ratio(x,y,threshold):
+        if min(x,y)<threshold or abs(x/y-1)<.025:return 1.
+        return 1+max(-.08,min(.08,x/y-1))*gain
+    (l1,c1),(l2,c2)=map(spreads,(0,1))
+    contrast,saturation=ratio(l1,l2,24),ratio(c1,c2,8)
+    if contrast!=1 or saturation!=1:
+        filters.append(f'eq=contrast={contrast:.5f}:saturation={saturation:.5f}')
+    return ''.join(f+',' for f in filters)
+
+
+def yuv_samples(src,at,count,rate,grade=''):
+    size=48*27
+    raw=ff(*source_args(src,at,rate),'-vf',f'fps={rate},{grade}scale=48:27:flags=area,format=yuv444p',
+           '-frames:v',count,'-f','rawvideo','-')
+    return [raw[k:k+3*size] for k in range(0,len(raw)-3*size+1,3*size)]
+
+
+def seam_filters(paths,parts,colors,cuts,fades,bridges,hz,strength):
+    """Measure residual steps after grading. Ease each side over up to 2/3 s."""
+    from statistics import median
+    filters=['']*len(paths)
+    if not strength:return filters
+    for i in range(1,len(paths)):
+        if i in bridges or fades[i] or parts[i].get('scene'):continue
+        at=cuts[i]
+        left=at-cuts[i-1]-fades[i-1]
+        right=cuts[i+1]-at
+        if i-1 in bridges:left-=bridges[i-1][1]['after']
+        if i+1 in bridges:right-=bridges[i+1][1]['before']
+        if i+1<len(fades):right-=fades[i+1]
+        span=min(round(hz*2/3),left//2,right//2)
+        if span<3:continue
+        a=yuv_samples(paths[i-1],at-parts[i-1]['start']-3,3,hz,colors[i-1])
+        b=yuv_samples(paths[i],at-parts[i]['start'],3,hz,colors[i])
+        if len(a)!=3 or len(b)!=3:continue
+        size=48*27
+        keep=[k for k,y in enumerate(zip(*(f[:size] for f in a+b)))
+              if min(y)>19 and max(y)<226 and max(y)-min(y)<14]
+        if len(keep)<size*.2:continue
+        shifts=[]
+        for base in (0,size,2*size):
+            steps=[]
+            for pos in keep:
+                k=base+pos
+                trend=median((a[1][k]-a[0][k],a[2][k]-a[1][k],b[1][k]-b[0][k],b[2][k]-b[1][k]))
+                steps.append(b[0][k]-a[2][k]-trend)
+            center=median(steps)
+            good=[t for t in steps if abs(t-center)<5]
+            if len(good)<len(steps)*.6 or abs(center)>10:break
+            shifts.append(sum(good)/len(good)*strength/100)
+        if len(shifts)!=3 or max(map(abs,shifts))<.3:continue
+        # geq uses zero-based frame numbers. Only process the two short tails.
+        for idx,sign,edge in ((i-1,1,at-cuts[i-1]+fades[i-1]-1),(i,-1,0)):
+            lo,hi=(edge-span+1,edge) if sign==1 else (0,span-1)
+            ramp=f'(1+cos(PI*(N-{edge})/{span}))/4'
+            # A stationary ordered threshold preserves fractional levels in 8-bit YUV.
+            expr=[f"{c}='{c}(X,Y)+({sign*d:.5f})*{ramp}+(mod(3*X+5*Y,8)+0.5)/8'" for c,d in zip(('lum','cb','cr'),shifts)]
+            filters[idx]+='geq='+':'.join(expr)+f":interpolation=nearest:enable='between(n,{lo},{hi})',"
+    return filters
+
+
+def bridge_color(paths,parts,colors,i,lo,hi,hz,path,start,gap,strength):
+    """Match the inserted frames to the actual graded neighbours at both cuts."""
+    from statistics import median
+    if not strength or parts[i].get('scene'):return ''
+    n=min(4,lo-parts[i-1]['start'],parts[i]['end']-hi)
+    if n<2:return ''
+    left=yuv_samples(paths[i-1],lo-parts[i-1]['start']-n,n,hz,colors[i-1])
+    right=yuv_samples(paths[i],hi-parts[i]['start'],n,hz,colors[i])
+    mid=yuv_samples(path,start,gap,24)
+    if len(left)!=n or len(right)!=n or len(mid)!=gap:return ''
+    size=48*27
+    # Exclude moving subjects, clipped pixels and changes of scene.
+    stable=[]
+    for k in range(size):
+        levels=[f[k] for f in left+mid+right]
+        if min(levels)>21 and max(levels)<230 and max(levels)-min(levels)<=16:
+            stable.append(k)
+    if len(stable)<size*.15:return ''
+    expr=[]
+    for plane,name in enumerate(('lum','cb','cr')):
+        indices=[plane*size+k for k in stable]
+        offsets=[]
+        for t in (0,(gap-1)//2,gap-1):
+            a=t/(gap-1)
+            near=mid[max(0,t-1):t+2]
+            delta=[(1-a)*median(f[k] for f in left)+a*median(f[k] for f in right)
+                   -median(f[k] for f in near) for k in indices]
+            center=median(delta)
+            good=[d for d in delta if abs(d-center)<=4]
+            if len(good)<len(indices)*.55 or abs(center)>12:return ''
+            offsets.append(round(sum(good)/len(good)*strength/100,3))
+        x,y,z=offsets
+        # Piecewise linear correction through three samples avoids frame-wise flicker.
+        t=f'(2*N/{gap-1})'
+        expr.append(f"{name}='{name}(X,Y)+({x})+({y-x:.4f})*{t}+({z-2*y+x:.4f})*max(0,{t}-1)+0.5'")
+    return 'geq='+':'.join(expr)+':interpolation=nearest,'
+
+
+def bridge_spec(prev,row,hz,gap):
+    require(type(gap)==int and gap>=12 and (gap-12)%17==0,'修复长度应为 12、29、46 帧等，每次递增 17 帧')
+    span=max(2,round(gap*hz/FPS))
+    before=span//2
+    after=span-before
+    room=min(prev['end']-prev['at']-before,row['end']-row['at']-after)
+    count=next((v for v in (39,22,5) if round(v*hz/FPS)<=room and v*hz/FPS<=room),0)
+    require(count,'片段过短，请缩短修复范围')
+    return dict(before=before,after=after,count=count,gap=gap)
+
+
+def guide(path,dst,start,count):
+    require(start>=0,'续写起点无效')
+    ff(*source_args(path,0),'-vf',f'fps=24,trim=start_frame={start},setpts=N/(24*TB)',
+       '-an','-r',24,'-fps_mode','cfr','-frames:v',count,'-crf',13,'-c:v','libx264',dst)
+    require(probe(dst)[0]==count,'续写参考不足，请重新生成前段')
+
+
+def assemble(paths, parts, source, audio, join, dest, options=None, bridges=None):
+    bridges=bridges or {}
+    colors=['']
+    strength=(options or {}).get('match',0)
+    anchor=None
     hz=timeline(options or {})
     sample=lambda frame:round(frame*48000/hz)
     opts=encoding(options or {})
@@ -116,22 +289,37 @@ def assemble(paths, parts, source, audio, join, dest, options=None):
         require(length >= p['end']-p['start'], f'第 {i+1} 段视频过短')
         require(audio!='generated' or sound,'片段缺少声音，请统一声音设置')
         args.extend(['-protocol_whitelist','file','-i',path])
-        if not i:continue
         n = p['at']-p['start']
-        delta = p.get('manual')
+        # Reused guide frames can hide a cast that only starts in the new material.
+        # Sample the body of each clip against an unmodified scene reference.
+        reset=not i or p.get('scene') or not n
+        if reset:anchor=None
+        grade=''
+        if strength and ((i+1<len(parts) and parts[i+1]['start']<parts[i+1]['at']) or not reset):
+            count=min(10,p['end']-p['at'])
+            body=samples(path,n+(p['end']-p['at']-count)//2,count,hz)
+            if reset:anchor=body
+            else:
+                grade=match_samples(anchor or [],body,strength,absolute=True)
+                if grade is None:
+                    grade=correction(paths[i-1],path,p['start']-parts[i-1]['start'],n,hz,strength)
+        if not i:continue
+        colors.append(grade)
+        delta = 0 if i in bridges else p.get('manual')
         if delta is None:
             delta = best(paths[i-1],path,p['start']-parts[i-1]['start'],n,hz) if join=='smart' else 0
         require(type(delta)==int and -n<=delta<=0,'接点超出重叠区')
         require(p['at']+delta>cuts[-1],'相邻切点不能重合')
         p['cut'] = delta
         cuts.append(p['at']+delta)
-        fades.append(min(5,n+delta,cuts[-1]-cuts[-2]-1) if join=='fade' else 0)
+        fades.append(min(5,n+delta,cuts[-1]-cuts[-2]-1) if join=='fade' and i not in bridges else 0)
     require(len(sizes)==1,'各段分辨率不同，请统一后再合成')
     cuts.append(parts[-1]['end'])
+    seams=seam_filters(paths,parts,colors,cuts,fades,bridges,hz,(options or {}).get('seamMatch',100))
     for i,p in enumerate(parts):
         n = fades[i]
         begin,end = cuts[i]-n-p['start'], cuts[i+1]-p['start']
-        graph.append(f'[{i}:v:0]fps={hz},trim=start_frame={begin}:end_frame={end},setpts=PTS-STARTPTS,setsar=1,format=yuv420p,settb=1/({hz})[v{i}]')
+        graph.append(f'[{i}:v:0]fps={hz},trim=start_frame={begin}:end_frame={end},setpts=PTS-STARTPTS,setsar=1,{colors[i]}format=yuv420p,{seams[i]}settb=1/({hz})[v{i}]')
         if audio=='generated':
             graph.append(f'[{i}:a:0]aresample=48000,apad,atrim=start_sample={sample(begin)}:end_sample={sample(end)},asetpts=PTS-STARTPTS[a{i}]')
         if not i:
@@ -165,9 +353,35 @@ def assemble(paths, parts, source, audio, join, dest, options=None):
         sound = ['-map',f'{len(paths)}:a:0','-af','apad','-c:a','aac','-b:a','192k']
     elif audio=='generated':
         sound = ['-map',f'[{track}]','-c:a','aac','-b:a','192k']
-    graph.append(f'[{video}]trim=end_frame={cuts[-1]},fps={rate}:round=near[out]')
-    ff(*args,'-filter_complex_threads',2,'-filter_complex',';'.join(graph),'-map','[out]',*sound,
-       '-t',float(cuts[-1]/hz),'-r',rate,'-c:v',opts['codec'],'-crf',opts['crf'],'-preset',opts['preset'],'-pix_fmt',opts['pixel'],'-movflags','+faststart',dest)
+    last=0
+    for i,(path,spec) in sorted(bridges.items()):
+        lo,hi=cuts[i]-spec['before'],cuts[i]+spec['after']
+        require(lo>max(last,cuts[i-1]) and hi<cuts[i+1]- (fades[i+1] if i+1<len(fades) else 0),'修复区间重叠，请缩短范围或调整切点')
+        last=hi
+        length,_,size=probe(path)
+        start=spec['count']
+        require(length>=2*start+spec['gap'] and size in sizes,'修复视频长度或尺寸不匹配')
+        grade=bridge_color(paths,parts,colors,i,lo,hi,hz,path,start,spec['gap'],(options or {}).get('match',0))
+        idx=args.count('-i')
+        args.extend(['-protocol_whitelist','file','-i',path])
+        graph.extend([
+          f'[{video}]split[pre{i}][post{i}]',
+          f'[pre{i}]trim=end_frame={lo},setpts=PTS-STARTPTS[p{i}]',
+          f'[post{i}]trim=start_frame={hi},setpts=PTS-STARTPTS[q{i}]',
+          f'[{idx}:v]fps=24,trim=start_frame={start}:end_frame={start+spec["gap"]},setpts=PTS-STARTPTS,{grade}fps={hz},tpad=stop_mode=clone:stop=2,trim=end_frame={hi-lo},setsar=1,format=yuv420p[b{i}]',
+          f'[p{i}][b{i}][q{i}]concat=n=3:v=1:a=0,settb=1/({hz}),setpts=N[fixed{i}]'])
+        video=f'fixed{i}'
+    size=next(iter(sizes))
+    regions=flow_color.windows(cuts,parts,fades,bridges,hz) if (options or {}).get('flowColor') else []
+    if regions:require(min(size)>=32 and all(x%2==0 for x in size),'光流校色需要宽高均为偶数且至少 32 像素')
+    convert=f',fps={hz if regions else rate}:round=near'
+    graph.append(f'[{video}]trim=end_frame={cuts[-1]}{convert}[out]')
+    inputs=[*args,'-filter_complex_threads',2,'-filter_complex',';'.join(graph),'-map','[out]']
+    duration=float(cuts[-1]/hz)
+    output=['-t',duration,'-r',rate,'-c:v',opts['codec'],'-crf',opts['crf'],'-preset',opts['preset'],'-pix_fmt',opts['pixel'],'-movflags','+faststart']
+    if regions:
+        flow_color.encode(inputs,sound,size,hz,duration,regions,['-vf',f'fps={rate}:round=near',*output],dest,ff)
+    else:ff(*inputs,*sound,*output,dest)
     require(abs(probe(dest,hz)[0]-cuts[-1])<=math.ceil(hz/(2*fps)),f'合成时长异常 {probe(dest,hz)[0]} / {cuts[-1]}')
 
 
@@ -175,9 +389,12 @@ def plan(src, frames, lengths, options, prompts):
     require(isinstance(lengths,list) and len(lengths)>=1 and
             all(type(n)==int and 5<=n for n in lengths) and sum(lengths)==frames,'请检查片段时长和总时长')
     require(isinstance(prompts,list) and all(isinstance(v,str) and '\0' not in v for v in prompts),'提示词无效')
+    require(src or options.get('fps')!='source','纯图分段请选择数值帧率')
     opt = {**OPTIONS, **{k:options[k] for k in OPTIONS if k in options}}
     require(type(opt['overlap'])==int and 0<=opt['overlap'] and opt['join'] in ('smart','direct','fade')
-            and all(type(opt[k])==bool for k in ('anchor','scenes','follow','auto')),'分段设置无效')
+            and all(type(opt[k])==bool for k in ('anchor','scenes','follow','auto','flowColor')),'分段设置无效')
+    require(opt['carry'] in ('single','multi','off') and type(opt['match'])==int and 0<=opt['match']<=100,'衔接设置无效')
+    require(type(opt['seamMatch'])==int and 0<=opt['seamMatch']<=100,'接缝校色强度无效')
     encoding(opt)
     timeline(opt)
     parts,at = [],0
@@ -232,7 +449,7 @@ def edit(desk, p, who):
         group = project.get('segments',{})
         if op=='probe':
             file,src = source(desk,p.get('source') or project['draft'].get('view'))
-            return dict(file=file,**probe(src,details=True))
+            return dict(file=file,**probe(src,timeline(p.get('options',{})),details=True))
         require(p.get('group')==group.get('id'),'分段方案已变更')
         if op=='cancel' and group.get('stop'):return desk.snapshot()
         if op in ('pause','cancel','resume') and getattr(desk,'segment_owner',None)==pid:
@@ -256,7 +473,7 @@ def edit(desk, p, who):
             project['segments']=target
             desk.record(who,'打开分段',target['id'])
             return desk.snapshot()
-        if op in ('start','retry','resume'):
+        if op in ('start','retry','resume','repair'):
             model=s.scan().get(draft.get('dit'),{})
             require(model.get('installed') and model.get('kind') in ('dit','extra'),'请先选择已安装的主模型')
         if op=='start':
@@ -264,10 +481,16 @@ def edit(desk, p, who):
                     all(v.strip() for v in p['prompts'])),'请输入提示词')
             require(not any(draft['pro'].get(k) for k in ('tool','window-frames','longFrames','shots','keyframes','pins')),
                     '请关闭分窗和故事板，使用普通全能参考')
-            file,src = source(desk,p.get('source'))
-            bind_video(draft,file)
-            frames,sound,_ = probe(src,timeline(p.get('options',{})))
+            if p.get('imageOnly') is True:
+                file,sound='',False
+                frames=sum(p['lengths'])
+                bind_images(draft)
+            else:
+                file,src = source(desk,p.get('source'))
+                bind_video(draft,file)
+                frames,sound,_ = probe(src,timeline(p.get('options',{})))
             new = plan(file,frames,p['lengths'],p.get('options',{}),p.get('prompts',[]))
+            require(not new['options']['flowColor'] or flow_color.available(),'请运行启动脚本 --install-flow 后重启工作台')
             if group:project.setdefault('segmentArchive',[]).insert(0,group)
             group = project['segments'] = new
             group['audio']=('source' if sound else 'none') if draft.get('forceAudio') else 'generated' if draft.get('sound') else 'none'
@@ -281,33 +504,61 @@ def edit(desk, p, who):
         if op=='select':
             v = p['version']
             require(type(v)==int and 0<=v<len(row['versions']),'版本不存在')
+            if row['selected']!=v:invalidate(rows,index)
             row['selected']=v
             group.pop('result',None)
             desk.record(who,'选择片段版本',f'{index+1} / V{v+1}')
             return desk.snapshot()
-        require(op in ('start','retry','resume','merge'),'分段操作无效')
+        if op=='restore':
+            require(index and row.get('bridge'),'没有修复版本')
+            if row.pop('bridge').get('enabled'):group.pop('result',None)
+            desk.record(who,'恢复原接缝',str(index))
+            return desk.snapshot()
+        require(op in ('start','retry','resume','merge','repair'),'分段操作无效')
         if op=='merge':
             require(all(current(r) for r in rows),'请先完成所有片段')
             mode = p.get('join',group['options']['join'])
             require(mode in ('smart','direct','fade'),'合成方式无效')
-            group['options'].update(encoding({**group['options'],**p.get('options',{})}),join=mode)
+            settings={**group['options'],**p.get('options',{})}
+            strength=settings.get('match',0)
+            require(type(strength)==int and 0<=strength<=100,'颜色匹配强度无效')
+            require(group['source'] or settings.get('fps')!='source','纯图分段请选择数值帧率')
+            seam=settings.get('seamMatch',100)
+            require(type(seam)==int and 0<=seam<=100,'接缝校色强度无效')
+            flow=settings.get('flowColor',False)
+            require(type(flow)==bool,'光流校色设置无效')
+            require(not flow or flow_color.available(),'请运行启动脚本 --install-flow 后重启工作台')
             manual = p.get('cuts', [r.get('manual') for r in rows])
             require(len(manual)==len(rows) and all(c is None or type(c)==int and r['start']-r['at']<=c<=0
                     for c,r in zip(manual,rows)),'接点超出范围')
-            for r,c in zip(rows,manual):r['manual']=c
+            chosen=p.get('bridges',[r['bridge']['id'] for r in rows if r.get('bridge',{}).get('enabled')])
+            require(isinstance(chosen,list) and all(any(r.get('bridge',{}).get('id')==key for r in rows) for key in chosen),'修复版本已更改')
+            group['options'].update(encoding(settings),join=mode,match=strength,seamMatch=seam,flowColor=flow)
+            for r,c in zip(rows,manual):
+                r['manual']=c
+                if r.get('bridge'):r['bridge']['enabled']=r['bridge']['id'] in chosen
             indices=[]
         else:
-            if op!='start':
-                desk.s.media(group['source'],'video')
-                bind_video(draft,group['source'])
+            if op=='repair':
+                require(index and current(row) and current(rows[index-1]),'请先生成接缝两侧的片段')
+                require(draft['size']==group['size'],'请恢复分段时的分辨率')
+                draft['_repair']=bridge_spec(rows[index-1],row,timeline(group['options']),p.get('gap',12))
+                require(isinstance(p.get('prompt',''),str),'提示词无效')
+                draft['prompt']=p.get('prompt','').strip() or current(row)['prompt']
+            elif op!='start':
+                if group['source']:
+                    desk.s.media(group['source'],'video')
+                    bind_video(draft,group['source'])
+                else:bind_images(draft)
                 require(draft['size']==group['size'],'请恢复分段时的分辨率')
             require(not any(draft['pro'].get(k) for k in ('tool','window-frames','longFrames','shots','keyframes','pins')),
                     '分段请使用普通全能参考，关闭分窗和故事板')
             if op=='retry' and 'prompt' in p:
                 require(isinstance(p['prompt'],str) and '\0' not in p['prompt'],'提示词过长')
                 row['prompt']=p['prompt']
-            indices=[index] if op=='retry' else [i for i,r in enumerate(rows) if not current(r)]
+            indices=[index] if op in ('retry','repair') else [i for i,r in enumerate(rows) if not current(r)]
             require(indices,'没有待生成片段')
+        group['repairing']=op=='repair'
         group.update(status='preparing' if indices else 'merging',pause=False,stop=False,error='',task=None)
         desk.segment_owner=pid
         desk.record(who,'开始分段' if indices else '开始合成',str(len(rows)))
@@ -318,16 +569,16 @@ def edit(desk, p, who):
 def prepare(s,g,i,video):
     row = g['parts'][i]
     opts = g['options']
-    src = s.media(g['source'],'video')
+    src = s.media(g['source'],'video') if g['source'] else None
     at = row['at']
     hz=timeline(opts)
-    is_cut = bool(i and opts['scenes'] and scene(src,at,hz))
+    is_cut = bool(src and i and opts['scenes'] and scene(src,at,hz))
     start = at if is_cut else row['start']
     n = row['end']-start
     required=math.ceil(n*FPS/hz)
     count = 5+17*((required-5+16)//17)
     require(n>=5 and start>=0,'片段区间无效')
-    clip(src,s.IN/video,start,count,True,hz)
+    if src:clip(src,s.IN/video,start,count,True,hz)
     return video,start,count,is_cut
 
 
@@ -340,53 +591,110 @@ def render(desk,pid,who,g,draft,i,prepared):
     d = copy.deepcopy(draft)
     d.update(frames=count,forceAudio=g['audio']=='source',sound=g['audio']=='generated',
              label=f'片段 {i+1:02}',prompt=row['prompt'].strip() or d['prompt'])
-    ref = next(r for r in d['refs'] if r['file']==g['source'])
+    ref = next((r for r in d['refs'] if r['file']==g['source']),None)
+    tail=secrets.token_hex(16)+'.mp4'
+    d['pro'].pop('extendSources',None)
     image=secrets.token_hex(16)+'.png'
     parent=None
     try:
-        ref['file']=video
+        if ref:ref['file']=video
         if d['forceAudio'] and sum(r['type'] in ('audio','video') for r in d['refs'])>1:
             # Avoid ambiguous 'forced' selection with auxiliary video/audio.
             d['forceAudio']=False
             d['pro']['audioFile']=video
         for r in d['pro'].get('refs',[]):
-            if r.get('file')==g['source'] and r.get('slotId')==ref.get('slotId'):
+            if ref and r.get('file')==g['source'] and r.get('slotId')==ref.get('slotId'):
                 r['file']=video
                 r.pop('window',None)
         if i:
             d['pro'].pop('first',None)
             prev = g['parts'][i-1]
-            if not is_cut and opts['anchor'] and current(prev):
+            if not is_cut and opts['anchor'] and opts.get('carry')!='off' and current(prev):
                 parent=current(prev)['id']
                 path = path_for(desk,pid,parent)
                 pos = min(at-1,start)-prev['start']
-                ff(*source_args(path,pos,timeline(opts)),'-frames:v',1,s.IN/image)
-                d['pro']['first']=image
+                room=math.floor((at-start)*FPS/timeline(opts))
+                if opts.get('carry')=='multi' and room>=5:
+                    frames=5+17*((room-5)//17)
+                    guide(path,s.IN/tail,round(pos*FPS/timeline(opts)),frames)
+                    d['pro']['extendSources']=[dict(file=tail,frames=frames,at=0,silent=True)]
+                else:
+                    ff(*source_args(path,pos,timeline(opts)),'-frames:v',1,s.IN/image)
+                    d['pro']['first']=image
         if i<len(g['parts'])-1:d['pro'].pop('last',None)
+        j=queue_clip(desk,pid,who,g,d,i)
         with s.lock:
-            if g['stop']:return
-            require(pid==desk.db['current'],'项目已切换，请返回原项目继续')
-            info=dict(group=g['id'],index=i,version=len(row['versions'])+1)
-            desk.submit(dict(pid=pid),who,prepared=d,dry=True,segment=info)
-            j=desk.submit(dict(pid=pid),who,prepared=d,segment=info)
-            g.update(task=j['id'],status='rendering')
-            desk.record(who,'分段生成',d['label'],pid,job=j['id'])
-        while True:
-            with s.lock:
-                if not (s.active and s.active['id']==j['id']) and not any(x['id']==j['id'] for x in desk.queue):break
-            time.sleep(.25)
-        with s.lock:
-            if g['stop']:return
-            record=desk.documents.jobs[pid][j['id']]
-            require(record['status']=='done',f'第 {i+1} 段未完成，请查看运行日志')
+            if not j or g['stop']:return
+            invalidate(g['parts'],i)
             row.update(start=start,scene=is_cut,selected=len(row['versions']))
             row['versions'].append(dict(id=j['id'],parent=parent,prompt=d['prompt']))
             g.pop('result',None)
             g['task']=None
             desk.record(who,'片段完成',d['label'],pid,job=j['id'])
     finally:
-        for name in (video,image):
+        for name in (video,image,tail):
             (s.IN/name).unlink(missing_ok=True)
+
+
+def queue_clip(desk,pid,who,g,d,i,repair=False):
+    s=desk.s
+    row=g['parts'][i]
+    with s.lock:
+        if g['stop']:return
+        require(pid==desk.db['current'],'项目已切换，请返回原项目继续')
+        info=dict(group=g['id'],index=i,version=len(row['versions'])+1,repair=repair)
+        desk.submit(dict(pid=pid),who,prepared=d,dry=True,segment=info)
+        j=desk.submit(dict(pid=pid),who,prepared=d,segment=info)
+        g.update(task=j['id'],status='rendering')
+        desk.record(who,'分段生成',d['label'],pid,job=j['id'])
+    while True:
+        with s.lock:
+            if not (s.active and s.active['id']==j['id']) and not any(x['id']==j['id'] for x in desk.queue):break
+        time.sleep(.25)
+    with s.lock:
+        if g['stop']:return
+        record=desk.documents.jobs[pid][j['id']]
+        require(record['status']=='done',f'第 {i+1} 段未完成，请查看运行日志')
+        return j
+
+
+def bind_images(d):
+    d['refs']=[r for r in d['refs'] if r['type']=='image']
+    require(d['refs'],'请在全能参考中添加图片')
+    if 'refs' in d['pro']:
+        d['pro']['refs']=[v for v in d['pro']['refs'] if any(r['file']==v.get('file') for r in d['refs'])]
+    d.update(mode='ref',forceAudio=False)
+
+
+def invalidate(rows,i):
+    for row in rows[i:i+2]:row.pop('bridge',None)
+
+
+def repair_join(desk,pid,who,g,d,i):
+    s=desk.s
+    a,b=g['parts'][i-1:i+1]
+    spec=d.pop('_repair')
+    n,gap=spec['count'],spec['gap']
+    hz=timeline(g['options'])
+    names=[secrets.token_hex(16)+'.mp4' for _ in range(2)]
+    d.update(mode='ref',sound=False,forceAudio=False,frames=n*2+gap,label=f'修复接缝 {i:02}–{i+1:02}')
+    d['refs']=[v for v in d['refs'] if v['type']=='image']
+    for k in ('first','last','refs','audioFile','audioStart','audioEnd','extendSources'):
+        d['pro'].pop(k,None)
+    d['pro']['extendSources']=[]
+    try:
+        for row,name,offset,at in [(a,names[0],b['at']-spec['before'],0),(b,names[1],b['at']+spec['after'],n+gap)]:
+            start=round((offset-row['start'])*FPS/hz)-(0 if at else n)
+            guide(path_for(desk,pid,current(row)['id']),s.IN/name,start,n)
+            d['pro']['extendSources'].append(dict(file=name,frames=n,at=at,silent=True))
+        j=queue_clip(desk,pid,who,g,d,i,True)
+        with s.lock:
+            if not j or g['stop']:return
+            require(probe(path_for(desk,pid,j['id']))[0]>=2*n+gap,'修复结果太短')
+            b['bridge']=dict(spec,id=j['id'],enabled=False,left=current(a)['id'],right=current(b)['id'])
+            desk.record(who,'接缝修复完成',d['label'],pid,job=j['id'])
+    finally:
+        for name in names:(s.IN/name).unlink(missing_ok=True)
 
 
 def merge(desk,pid,who,g,draft):
@@ -402,7 +710,8 @@ def merge(desk,pid,who,g,draft):
         tmp=dest/(key+'.tmp.mp4')
         rows=copy.deepcopy(g['parts'])
     try:
-        assemble(paths,rows,src,g['audio'],g['options']['join'],tmp,g['options'])
+        bridges={i:(path_for(desk,pid,r['bridge']['id']),r['bridge']) for i,r in enumerate(rows) if r.get('bridge',{}).get('enabled')}
+        assemble(paths,rows,src,g['audio'],g['options']['join'],tmp,g['options'],bridges)
         with s.lock:
             params=dict(mode='ref',size=g['size'],frames=rows[-1]['end'],prompt='',label='分段合成',
                         engine={'name':desk.db.get('engine',{}).get('name','')})
@@ -423,11 +732,16 @@ def worker(desk,pid,who,g,draft,indices,op):
     prepared={}
     try:
         with desk.s.lock:g['began']=time.time()
+        if op=='repair':
+            g.update(index=indices[0],status='preparing')
+            repair_join(desk,pid,who,g,draft,indices[0])
+            if g['stop']:state='cancelled'
+            return
         # Split the full reference batch in the workspace before any GPU job starts.
         for i in indices:
             with desk.s.lock:
                 if g['stop'] or g['pause'] or desk.db['current']!=pid:break
-                desk.record(who,'切分参考视频',f'{len(prepared)+1}/{len(indices)}',pid)
+                if g['source']:desk.record(who,'切分参考视频',f'{len(prepared)+1}/{len(indices)}',pid)
             inputs[i]=secrets.token_hex(16)+'.mp4'
             prepared[i]=prepare(desk.s,g,i,inputs[i])
         for i in indices:
@@ -451,7 +765,7 @@ def worker(desk,pid,who,g,draft,indices,op):
                 g['error']=str(exc)[:500]
                 state='error'
         with desk.s.lock:
-            g.update(status=state,task=None,pause=False)
+            g.update(status=state,task=None,pause=False,repairing=False)
             desk.segment_owner=None
             desk.record(who,{'done':'分段完成','paused':'分段已暂停','cancelled':'分段已停止','error':'分段失败'}[state],g['error'],pid)
 
@@ -462,13 +776,18 @@ def validate_document(project):
     require(isinstance(groups,list),'无效的分段列表')
     for g in groups+([project['segments']] if 'segments' in project else []):
         require(re.fullmatch('[0-9a-f]{12}',g['id']) and
-                re.fullmatch(r'(?:[0-9a-f]{32}|H3_[0-9a-f_]+)\.(?:mp4|mov|webm|mkv|avi|m4v)',g['source']),'无效的分段来源')
+                (g['source']=='' or re.fullmatch(r'(?:[0-9a-f]{32}|H3_[0-9a-f_]+)\.(?:mp4|mov|webm|mkv|avi|m4v)',g['source'])),'无效的分段来源')
         rows=g['parts']
         lengths=[r['end']-r['at'] for r in rows]
         expected=plan(g['source'],sum(lengths),lengths,g['options'],[r['prompt'] for r in rows])
         require(expected['options']=={**OPTIONS,**g['options']} and g['audio'] in ('source','none','generated')
                 and type(g['index'])==int and 0<=g['index']<len(rows),'分段设置无效')
-        for r,e in zip(rows,expected['parts']):
+        for i,(r,e) in enumerate(zip(rows,expected['parts'])):
+            if r.get('bridge'):
+                b=r['bridge']
+                require(i and type(b['enabled'])==bool and re.fullmatch('H3_[0-9a-f_]+',b['id']) and b==dict(
+                    bridge_spec(rows[i-1],r,timeline(g['options']),b['gap']),enabled=b['enabled'],id=b['id'],
+                    left=current(rows[i-1])['id'],right=current(r)['id']),'接缝修复记录无效')
             require(type(r['start'])==int and r['at']==e['at'] and r['start'] in (e['start'],e['at'])
                     and type(r['selected'])==int and -1<=r['selected']<len(r['versions']),'分段时间线无效')
             for v in r['versions']:

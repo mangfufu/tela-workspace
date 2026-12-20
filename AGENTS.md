@@ -20,3 +20,7 @@ python -X utf8 -B ui/desk.py --help
 先用 `status` 获取当前项目和版本号，`assets` 查看素材。用 `preview` 预览，`use` 加入参考，`import` 导入文件。修改时传入客户端名、项目编号和最新版本号。用 `stage` 分步更新草稿，`prompt` 写入提示词。遇到冲突先重新读取状态，保留用户修改。
 
 用 `check` 预检，仅在用户要求生成时执行 `submit`。通过 `status`、`log`、`history` 查看进度。请勿分享本地状态文件、日志或私人素材。
+
+## Segment operations
+
+Read the relevant MCP guide only when needed. Use `tela_read` with `resource="guide"` and path `en.segments` for video or image inputs and multi-frame continuation, or `en.merge` for repairs and motion-guided color. Chinese paths are `zh.segments` and `zh.merge`. The README includes a 15-second example. Check `state.flowColor` before enabling the optional correction. Rendering and repairing use the GPU.
