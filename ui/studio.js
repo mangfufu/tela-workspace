@@ -17,6 +17,9 @@ const availableFiles=kind=>Object.values(cfg.files).filter(f=>f.installed&&(f.ki
 const mediaChoices=kind=>[...mediaIndex.values()].filter(m=>({visual:['image','video'],sound:['video','audio'],video:['video'],image:['image']}[kind]||[]).includes(m.type)).map(m=>[m.file,m.name])
 function studioRow([key,title,type,hint],obj,prefix='op-'){
  if(key==='resident')title='生成后'
+ if(key==='window-blend')title='融合方式'
+ if(key==='longFrames')hint=''
+ if(key==='idle-unload-seconds')hint=englishUI?'0 keeps the model loaded':'0 不卸载'
  if(type==='weight'&&cfg.upscalePaths?.[key])hint=cfg.upscalePaths[key]
  const val=obj[key]??'',attr='id="'+prefix+key+'" data-pro="'+key+'" title="'+esc(hint)+'"'
  let html
@@ -225,12 +228,49 @@ function referenceRows(x){
 }
 // Use the same field definitions and draft for the inspector and the expanded editor.
 const inspectorPages={
- shotPanel:{sections:['长视频','采样与引导','音轨与续写'],links:['故事板'],keys:['shots','extendSources']},
+ windowPanel:{sections:['长视频'],links:[]},
+ shotPanel:{sections:['采样与引导','音轨与续写'],links:['故事板'],keys:['shots','extendSources']},
  referencePanel:{sections:['参考与关键帧'],links:['逐项参考'],keys:['refs']},
  toolsPanel:{sections:['创作工具','重绘与修复','结构与放大'],links:[],keys:[]}
 }
 const activeTools=()=>$('.toolPanel:not([hidden])')
+// Only active window options belong in the render draft. Keep the other values per project in this tab.
+const windowSettings=new Map()
+function defaultWindowSize(){
+ // Start near half the video on a 4n+1 boundary, up to the suggested 141 frames.
+ const frames=Number(d.pro?.longFrames||d.frames)
+ return String(Math.min(141,Math.max(5,4*Math.ceil(frames/8)+1)))
+}
+function setWindowMode(on){
+ const saved=windowSettings.get(live.pid)||{}
+ const pro=on?{...saved.fields,...d.pro}:{...d.pro}
+ const keys=cfg.studio.groups['长视频'].map(([key])=>key)
+ if(on){
+  pro['window-frames']||=defaultWindowSize()
+  if(pro.spectral?pro.spectral!=='off':d.spectral){
+   windowSettings.set(live.pid,{spectral:pro.spectral})
+   pro.spectral='off'
+  }
+ }else{
+  const fields=Object.fromEntries(keys.filter(k=>k in pro).map(k=>[k,pro[k]]))
+  if(!Object.keys(fields).length)return
+  windowSettings.set(live.pid,{fields})
+  for(const k of keys)delete pro[k]
+  if(pro.spectral==='off'&&'spectral' in saved){
+   if(saved.spectral)pro.spectral=saved.spectral
+   else delete pro.spectral
+  }
+ }
+ set({pro},true)
+}
+function syncVideoMode(){
+ const mode=window.segmentsUI?.active()?'segments':d.pro?.['window-frames']?'window':'single'
+ $('#videoMode input[value="'+mode+'"]').checked=true
+ $('#windowPanel').hidden=mode!=='window'||isImagePage()
+ $('#duration').hidden=mode!=='single'||d.mode==='dub'
+}
 function showInspector(id){
+ if($('#'+id).disabled)return
  for(const tab of $$('.inspectorBar [role=tab]')){
   const active=tab.id===id
   tab.tabIndex=active?0:-1
@@ -239,14 +279,16 @@ function showInspector(id){
   document.getElementById(tab.getAttribute('aria-controls')).hidden=!active
  }
  $('#reset').hidden=id!=='genTab'
- $('#shotReset').hidden=id==='genTab'||id==='segmentsTab'
+ $('#videoMode').hidden=id!=='genTab'
+ $('#shotReset').hidden=id==='genTab'
  refreshShotPanel()
 }
 function shotState(){
- return JSON.stringify([live.pid,d.mode,d.pro,d.refs,[...mediaIndex.values()].map(m=>[m.file,m.name])])
+ return JSON.stringify([live.pid,d.mode,d.frames,d.pro,d.refs,[...mediaIndex.values()].map(m=>[m.file,m.name])])
 }
 function refreshShotPanel(){
- const panel=activeTools()
+ syncVideoMode()
+ const panel=activeTools()||$('#windowPanel:not([hidden])')
  if(!panel||!live||!cfg?.studio)return
  const {sections,links}=inspectorPages[panel.id]
  const signature=shotState()
@@ -256,7 +298,10 @@ function refreshShotPanel(){
  const tao=cfg.studio.taoModels?.includes(x.latent)??/taomate|^upsampler[.]safetensors$/i.test(x.latent||'')
  const visible=([k])=>{
   if(['first','last','pins','ref-mask','refmod'].includes(k))return d.mode==='ref'
-  if(k==='taoSteps'||k==='taoDenoise')return tao
+  const same=x.sameSizeRefine==='on'
+  if(k==='taoSteps'||k==='taoDenoise')return tao||same
+  if(same&&['latent','split','splitSigma','target','latentScale'].includes(k))return false
+  if(k==='latentSampler')return !!x.latent||same
   if(k==='split'||k==='splitSigma')return !tao
   if(k.startsWith('quant'))return x.tool==='quantize'
   if(k==='rawRequest')return x.tool==='request'
@@ -268,7 +313,8 @@ function refreshShotPanel(){
  }
  panel.innerHTML=[...sections,...links].map(name=>{
   const rows=(cfg.studio.groups[name]||[]).filter(visible)
-  let html=rows.map(([key,title,type,hint])=>studioRow([key,title,type,key==='longFrames'?'沿用生成时长':key==='target'&&tao?'自动两倍':hint],x,'shot-')).join('')
+  const values=name==='长视频'?{longFrames:d.frames,...x}:x
+  let html=rows.map(([key,title,type,hint])=>studioRow([key,title,type,key==='target'&&tao?'自动两倍':hint],values,'shot-')).join('')
   if(name==='音轨与续写'&&d.mode==='extend'){
    const t=(zh,en)=>englishUI?en:zh
    html+=(x.extendSources||[]).map((r,i)=>'<div class="opShot" data-extension="'+i+'">'+
@@ -281,24 +327,45 @@ function refreshShotPanel(){
     '<button id="addExtension">'+t('添加续写视频','Add continuation')+'</button>'
   }
   if(name==='长视频'&&x['window-frames']&&cfg.studio.windowDisablesCaches&&['step-cache','ref-cache'].some(k=>live.engine[k]&&live.engine[k]!=='off')){
-   html+='<small role="status">'+(englishUI?'Windowing disables step and reference caching for this job.':'启用分窗后，本次生成会关闭采样缓存和参考缓存。')+'</small>'
+   html+='<small role="status">'+(englishUI?'Windowing disables step and reference caching':'分窗将停用采样缓存和参考缓存')+'</small>'
   }
+  if(name==='长视频')return '<div class="shotFields">'+html+'</div>'
   if(name==='故事板')html=storyboard(x)
   if(name==='逐项参考')html=referenceRows(x)
   if(name==='创作工具'&&x.renderOptions)html+='<div class="opPath"><small>'+esc(Object.entries(x.renderOptions).map(([k,v])=>k+'='+v).join(', '))+'</small><button id="clearImported">'+(englishUI?'Use workspace settings':'沿用工作台设置')+'</button></div>'
   if(name==='创作工具')html+='<div class="opPath"><button id="readMeta">读取来源参数</button><button id="readJson">导入参数 JSON</button><input type="file" id="metaFile" accept=".json" hidden></div>'
   return '<section data-section="'+esc(name)+'"><div class="toolTitle">'+esc(pageTitles[name]||name)+'</div><div class="shotFields">'+html+'</div></section>'
  }).join('')
+ if(panel.id==='shotPanel'){
+  const spectral=panel.querySelector('#shot-spectral')
+  if(spectral)spectral.disabled=!!x['window-frames']
+ }
  panel.scrollTop=scroll;panel.signature=signature;panel.spec=cfg.studio
 }
 function initInspector(){
  initLoras()
+ const modes=$('#videoMode')
+ modes.setAttribute('aria-label',englishUI?'Video generation mode':'视频生成方式')
+ if(englishUI)modes.querySelectorAll('span').forEach((el,i)=>el.textContent=['Single video','Windowed','Segments'][i])
+ modes.onclick=safe(async e=>{
+  if(!e.target.matches('input'))return
+  const mode=e.target.value
+  $('#genPanel').scrollTop=0
+  if(mode==='segments'){
+   syncVideoMode()
+   await window.segmentsUI.enter()
+   return
+  }
+  window.segmentsUI.leave()
+  const windowed=mode==='window'
+  if(windowed!==!!d.pro?.['window-frames'])setWindowMode(windowed)
+ })
  for(const b of $$('.inspectorBar [role=tab]')){
   b.onclick=()=>showInspector(b.id)
   b.onkeydown=e=>{
    if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return
    e.preventDefault()
-   const tabs=[...$$('.inspectorBar [role=tab]:not([hidden])')]
+   const tabs=[...$$('.inspectorBar [role=tab]:not([hidden]):not(:disabled)')]
    const id=tabs[e.key==='Home'?0:e.key==='End'?tabs.length-1:(tabs.indexOf(b)+(e.key==='ArrowLeft'?-1:1)+tabs.length)%tabs.length].id
    showInspector(id);$('#'+id).focus()
   }
@@ -307,9 +374,10 @@ function initInspector(){
   const {sections,links,keys}=inspectorPages[activeTools().id]
   const pro={...d.pro}
   for(const key of [...keys,...[...sections,...links].flatMap(name=>(cfg.studio.groups[name]||[]).map(row=>row[0]))])delete pro[key]
+  if(activeTools().id==='shotPanel'&&d.pro?.['window-frames']&&d.pro.spectral==='off')pro.spectral='off'
   if(JSON.stringify(pro)!==JSON.stringify(d.pro||{})&&askUI('重置本页设置？'))set({pro},true)
  })
- for(const panel of $$('.toolPanel'))initToolPanel(panel)
+ for(const panel of $$('.toolPanel,#windowPanel'))initToolPanel(panel)
 }
 function initToolPanel(panel){
  function save(pro,redraw=false){
@@ -391,6 +459,7 @@ function initToolPanel(panel){
   if(!k)return
   const x={...d.pro}
   let value=field.value.trim()
+  if(k==='window-frames'&&!value)value=field.value=defaultWindowSize()
   if(k==='target'&&value){
    const size=snapSize(value)
    if(!size){field.value=x[k]||'';say('分辨率格式无效');return}
@@ -398,12 +467,12 @@ function initToolPanel(panel){
   }
   if(!field.checkValidity()){
    field.reportValidity()
-   field.value=x[k]===undefined?'':k==='longFrames'?toSeconds(x[k]):x[k]
+   field.value=k==='longFrames'?toSeconds(x[k]||d.frames):x[k]??''
    return
   }
   if(!value||value===field.dataset.default)delete x[k]
   else x[k]=k==='longFrames'?String(toFrames(value)):value
-  if(k==='longFrames'&&x[k])field.value=toSeconds(x[k])
+  if(k==='longFrames')field.value=toSeconds(x[k]||d.frames)
   if(k==='tool'){
    for(const id of ['concept','description','dtype','refRetention','quantBase','quantFormat','quantAct','quantHess','quantHadamard','quantAV','quantKeep','quantMerge','rawRequest'])delete x[id]
    delete x.checkpoint
@@ -411,8 +480,8 @@ function initToolPanel(panel){
    if(x.tool!=='seed')delete x.imageScale
    field.blur()
   }
-  if(k==='latent')field.blur()
-  save(x,k==='tool'||k==='latent')
+  if(k==='latent'||k==='sameSizeRefine')field.blur()
+  save(x,k==='tool'||k==='latent'||k==='sameSizeRefine')
  }
  panel.addEventListener('focusout',()=>setTimeout(refreshShotPanel,0))
 }
@@ -513,6 +582,14 @@ async function importSource(file){
   if(['controlnet','dial','refmod','latent-upscaler','plato-key','dwd-adapter','image-vae','preset','from'].includes(k)){
    if(k==='image-vae'&&v==='off'){x[k]=v;continue}
    const kind={controlnet:'control',dial:'dial',refmod:'refmod','latent-upscaler':'latent','plato-key':'plato','dwd-adapter':'adapter','image-vae':'pictureVae',preset:'preset',from:'latentFiles'}[k]
+   if(k==='latent-upscaler'&&v.startsWith('none:')){
+    x.sameSizeRefine='on'
+    for(const t of v.split(':').slice(1)){
+     const [arg,val]=t.split('='),field={denoise:'taoDenoise',steps:'taoSteps',sampler:'latentSampler'}[arg]
+     if(field)x[field]=val
+    }
+    continue
+   }
    const parts=v.match(/^(.+?\.(?:safetensors|txt))(?::(.*))?$/i)
    if(!parts){skipped.add(k);continue}
    const id=weight(parts[1],kind),mods=parts[2]?.split(':')||[]
@@ -534,6 +611,7 @@ async function importSource(file){
     for(const token of mods){
      const [key,value]=token.split('=')
      if(['steps','denoise','size','split'].includes(key))x[{steps:'taoSteps',denoise:'taoDenoise',size:'target',split:'splitSigma'}[key]]=value
+     else if(key==='sampler')x.latentSampler=value
      else if(token.startsWith('x'))x.latentScale=token.slice(1)
      else if(token.includes('+'))x.split=token
      else skipped.add(k)
@@ -807,8 +885,8 @@ async function openPanel(page){
   }
   if(name==='项目文件'){
    pane.innerHTML=row('当前项目','<span class="cut">'+esc(live.project.name)+'</span>')+
-    (live.pid==='general'?'':'<div class="opPath">'+button('opDup','复制项目')+button('opArchive',live.project.archived?'取消归档':'归档')+button('opExport','打包导出')+'</div><hr>')+
-    row('项目包','<select id="opPacks"></select>')+'<div class="opPath">'+button('opImport','导入为新项目')+button('opOpen','打开项目包目录')+'</div><p class="opNote">项目包包含草稿和素材，不含模型和生成记录。</p>'
+    (live.pid==='general'?'':'<div class="opPath">'+button('opDup','复制项目')+button('opArchive',live.project.archived?'取消归档':'归档')+button('opExport','打包草稿和素材')+'</div><hr>')+
+    row('项目包','<select id="opPacks"></select>')+'<div class="opPath">'+button('opImport','导入为新项目')+button('opOpen','打开项目包目录')+'</div>'
    opBind('opDup',()=>commit('duplicate'));opBind('opArchive',()=>commit('archive'))
    opBind('opExport',async()=>{const res=await op('export');await draw(name);opError('已保存到 '+res.path)})
    opBind('opOpen',()=>api('/api/folder',{id:'packages'}))
@@ -822,7 +900,7 @@ async function openPanel(page){
 }
 // Skip each project's releases independently. Manual checks always show both projects.
 const updateProjects={workspace:'Tela Workspace',engine:'Tela 引擎'}
-const engineUpdateNote='引擎与 WebUI 独立发布。新版引擎的功能可能尚未适配，更新前请查看发布说明。'
+const engineUpdateNote='新版引擎的功能可能尚未适配'
 async function checkStartupUpdates(){
  let result
  try{result=await api('/api/updates')}catch{return}
@@ -836,9 +914,8 @@ async function checkStartupUpdates(){
   if(!entry){notice.replaceChildren();return}
   const [key,info]=entry
   const title=uiText(updateProjects[key])+' '+info.latest
-  const note=key==='engine'?engineUpdateNote:'下载新版后，用解压出的程序文件更新工作台。'
   notice.innerHTML='<strong id="startupUpdateTitle">'+esc(title)+'</strong>'+
-   '<p>'+esc(uiText('有新版'))+'</p><p class="startupUpdateNote">'+esc(uiText(note))+'</p>'+
+   (key==='engine'?'<p class="startupUpdateNote">'+esc(uiText(engineUpdateNote))+'</p>':'')+
    '<div class="updateActions"><button type="button" data-update="skip">跳过此版本</button>'+
    '<button type="button" data-update="later">下次再说</button>'+
    '<a class="primary" data-update="now" href="'+esc(info.download||info.url)+'" target="_blank" rel="noopener noreferrer">现在更新</a></div>'
@@ -860,14 +937,14 @@ async function workspaceSettings(){
  let base=structuredClone(live.engine||{})
  const inParams=key=>key==='preview'||key==='preview-image'
  const engineFields=spec.globalGroups.flatMap(group=>spec.groups[group]).filter(([key])=>!inParams(key))
- const pages={'性能':[],'精度':[],'预览':[],'路径':[],'超分模型':[],'输出':[],'服务':[],'界面':[],'快捷键':[],'更新':[]}
+ const pages={'性能':[],'精度':[],'预览':[],'路径':[],'超分模型':[],'输出':[],'服务':[],'界面':[],'快捷键':[],'关于':[]}
  for(const [i,group] of spec.globalGroups.entries()){
   for(const field of spec.groups[group]){
    const key=field[0]
    if(inParams(key))continue
    const category=field[2]==='weight'?'超分模型':i===0?'性能':i===1?(key.startsWith('preview')?'预览':'精度'):i===2?(field[2]==='folder'?'路径':'输出'):'服务'
    if(!general||key!=='name')pages[category].push(studioRow(field,base))
-   if(key==='strict-fastpath')pages[category].push('<p class="opNote">开启后，部分性能警告会中止生成。仅建议排查性能问题时使用。</p>')
+   if(key==='strict-fastpath')pages[category].push('<p id="strictWarning" class="opNote" role="status" hidden>部分性能警告会中止生成</p>')
   }
  }
  const row=(name,inner)=>'<div class="opRow"><span>'+name+'</span><div class="prefControls">'+inner+'</div></div>'
@@ -883,15 +960,21 @@ async function workspaceSettings(){
  if(general)pages['输出'].unshift(
   row('子目录','<input id="generalFolders" type="text" maxlength="150" value="'+esc(live.generalFolders)+'">'),
   row('文件命名','<input id="generalName" type="text" maxlength="100" value="'+esc(live.generalName)+'">'),
-  '<p class="opNote">{category} / {day} / {model} / {date} / {seq} / {seed}</p>')
+  '<p class="opNote" id="nameTokens">{category} / {day} / {model} / {date} / {seq} / {seed}</p>')
  const rootLabel=general?'输出目录':'项目根目录'
  pages['输出'].unshift(row(rootLabel,'<input type="text" id="videoDirectory" aria-label="'+rootLabel+'"  autocomplete="off" spellcheck="false">'+
   '<button id="chooseDirectory" title="选择文件夹" aria-label="选择文件夹">'+icon('folder')+'</button>'),
   row('','<button id="fold" title="打开当前项目成片目录">打开当前成片目录</button><button id="defaultDirectory">恢复默认</button>'),'<hr>')
  pages['服务'].push(row('模型状态','<span id="modelState" class="fill"></span><button id="opFree" disabled>卸载模型</button>'),row('运行环境','<button id="opDoctor">环境诊断</button>'),'<pre id="diag"></pre>')
  for(const [k,[caption,def]] of Object.entries(shortcuts))pages['快捷键'].push(row(caption,'<input readonly aria-label="'+esc(caption)+'" data-hot="'+k+'" placeholder="按下快捷键" value="'+esc(localStorage['twKey:'+k]??def)+'">'))
- pages['更新'].push('<div class="updateCheck"><button id="checkUpdates">检查更新</button></div>'+
-  '<div id="updateResults" role="status"><p>分别检查工作台和 Tela 引擎的正式版。</p></div>')
+ pages['关于'].push('<div class="updateCheck"><button id="checkUpdates">检查更新</button></div>'+
+  '<div id="updateResults" role="status"></div>')
+ pages['关于'].push(...[
+  ['Tela Workspace','mangfufu/tela-workspace'],
+  ['Tela','sfumato-ai/tela']
+ ].map(([title,repo])=>'<div class="repoRow"><div><strong>'+title+'</strong><div class="updateVersions">'+repo+'</div></div>'+
+  '<a href="https://github.com/'+repo+'" target="_blank" rel="noopener noreferrer" aria-label="'+uiText('访问 GitHub')+' — '+title+'">'+uiText('访问 GitHub')+'</a></div>'))
+ pages['关于'].push('<p class="updateVersions">'+uiText('觉得好用就点个star吧~')+'</p>')
  let page='性能'
  panel('工作台设置',Object.keys(pages),page,'<button id="opClear">重置本页</button><div class="fill"></div><span id="applied" role="status"></span><button id="opCancel">取消</button><button class="primary" id="opApply">应用</button>')
  const pane=$('#opBody'),feedback=$('#applied')
@@ -905,6 +988,8 @@ async function workspaceSettings(){
  pane.innerHTML=Object.entries(pages).map(([name,rows])=>'<section data-settings="'+name+'" hidden>'+rows.join('')+'</section>').join('')
  syncModelState(live)
  function updateSettingControls(){
+  const strict=$('#op-strict-fastpath')
+  if(strict)$('#strictWarning').hidden=strict.value!=='on'
   const encoder=$('#op-video-codec'),preset=$('#op-video-preset')
   if(encoder&&preset){
    preset.disabled=!encoder.value||encoder.value==='auto'
@@ -923,7 +1008,7 @@ async function workspaceSettings(){
   clearFeedback();page=name;activate(name)
   for(const el of pane.children)el.hidden=el.dataset.settings!==page
   pane.scrollTop=0
-  $('#opClear').hidden=$('#opApply').hidden=page==='更新'
+  $('#opClear').hidden=$('#opApply').hidden=page==='关于'
   updateSettingControls()
  }
  pane.addEventListener('change',updateSettingControls)
@@ -988,7 +1073,7 @@ async function workspaceSettings(){
     return '<section class="updateItem"><div class="updateHeading"><strong>'+esc(title)+'</strong><span>'+esc(uiText(reason||status[info.status]||status.unavailable))+'</span></div>'+
      '<div class="updateVersions"><span>'+esc(uiText('本机版本'))+' <b>'+esc(info.installed||uiText('本地文件'))+'</b></span>'+
      (info.latest?'<span>GitHub <b>'+esc(info.latest)+'</b></span>':'')+'</div>'+
-     (key==='engine'?'<p>'+esc(engineUpdateNote)+'</p>':'')+
+     (key==='engine'&&info.status==='update'?'<p>'+esc(uiText(engineUpdateNote))+'</p>':'')+
      '<a href="'+esc(info.url)+'" target="_blank" rel="noopener noreferrer">'+(key==='engine'?'查看引擎发布说明':'查看工作台发布说明')+'</a></section>'
    }).join('')
   }catch(error){
@@ -1003,6 +1088,7 @@ async function workspaceSettings(){
    el.value=el.dataset.default??''
    el.dataset.reset='true'
   }
+  updateSettingControls()
   if(page==='界面'){size('');resetPanels(true);$('#binView').value='list';$('#binOrder').value='new';$('#agentFollow').checked=$('#logFollow').checked=true}
   if(page==='预览'){volume(100);mute.checked=$('#previewLoop').checked=false}
   if(page==='快捷键')for(const el of hotInputs)el.value=shortcuts[el.dataset.hot][1]

@@ -186,6 +186,7 @@ async function apply(a,force){
  if(writing||Object.keys(pending).length||conflict||a.seq<(live?.seq||0))return
  if(a.seq<targetSeq&&!force)return
  if(incomingJobs!==jobs)notifyFinished(incomingJobs,a.clock)
+ if(incomingJobs!==jobs)restoreAssemblyTimes(incomingJobs)
  jobs=incomingJobs;jobStamp=stamp;mediaStamp=mStamp
  const incoming=live?a.events.filter(e=>e.at>lastEvent&&isAgent(e.who)):[]
  lastEvent=Math.max(lastEvent,a.events[0]?.at||0)
@@ -920,9 +921,11 @@ function refs(){
  if(d.mode==='frames')html=chip('first',d.first,'首帧')+chip('last',d.last,'尾帧')
  if(['dub','extend'].includes(d.mode))html=chip('source',d.source,'源视频')
  if($('#refs').dataset.html!==html){$('#refs').innerHTML=html;$('#refs').dataset.html=html}
+ window.segmentsUI?.refreshCards()
 }
 function add(a,slot=''){
  if(!a)return
+ if(window.segmentsUI?.addImage(a))return
  if(isImagePage()){
   if(a.type!=='image')return say('请选择图片')
   if(d.mode==='text')set(imageModeChanges('ref',{...d.pro}))
@@ -1538,6 +1541,8 @@ function drawPicturePage(){
  }
 }
 function paint(){
+ // An imported preset or a shared draft can switch modes outside the sidebar.
+ if(d.pro?.['window-frames']&&window.segmentsUI?.active())window.segmentsUI.leave()
  drawPicturePage()
  $('#modes').innerHTML=Object.entries(modenames).map(([k,v])=>'<button title="'+v+'" aria-label="'+v+'" data-mode="'+k+'" aria-pressed="'+(k===d.mode)+'" class="'+(k===d.mode?'on':'')+'">'+icon(k)+(k===d.mode?'<span>'+v+'</span>':'')+'</button>').join('')
  for(const el of $$('#modes [data-mode]')){
@@ -1551,7 +1556,7 @@ function paint(){
  $('#refs').hidden=d.mode==='text'
  $('#anchorRow').hidden=$('#audioRow').hidden=d.mode!=='extend'
  $('#resolution').hidden=['dub','extend'].includes(d.mode)
- $('#duration').hidden=$('#soundRow').hidden=d.mode==='dub'
+ $('#soundRow').hidden=d.mode==='dub'
  $('#soundRow input').disabled=d.mode==='ref'&&d.forceAudio
  $('[data-key=spark]').closest('label').hidden=cfg.studio.sparkSupported===false
  const spectral=$('[data-key=spectral]')
@@ -1560,19 +1565,19 @@ function paint(){
  fast.hidden=fast.disabled=!cfg.studio.spectralSpeed
  spectral.options[0].textContent=englishUI?'Off':'关闭'
  const spec=(d.pro?.spectral||'').toLowerCase()
- spectral.disabled=['dub','extend'].includes(d.mode)||['remake','wav'].includes(d.pro?.tool)
+ spectral.disabled=!!d.pro?.['window-frames']||['dub','extend'].includes(d.mode)||['remake','wav'].includes(d.pro?.tool)
  spectral.title=spectral.disabled?(englishUI?'Spectral is unavailable in this mode':'当前模式不支持 Spectral'):''
  const hint=$('#spectralHint'),xSpec=d.pro||{}
  const conflicts=[
-  [xSpec['window-frames'],'分窗','windowing'],[xSpec.guidance&&!['off','linear'].includes(xSpec.guidance),'引导策略','guidance'],
+  [xSpec.guidance&&!['off','linear'].includes(xSpec.guidance),'引导策略','guidance'],
   [xSpec.slg&&xSpec.slg!=='off','跳层引导','SLG'],[xSpec['diff-diffusion']==='on','差分扩散','differential diffusion'],
   [xSpec.canvas||xSpec.mask,'重绘','inpainting'],[xSpec.facefix==='on','面部修复','face fix'],[xSpec.controlnet,'ControlNet','ControlNet'],
   [xSpec.latent,'潜空间放大','latent upscaling'],[+xSpec['keyframe-until']>0,'约束结束比例','keyframe limit'],
   [xSpec.denoise&&+xSpec.denoise<1,'部分去噪','partial denoise']
  ].filter(a=>a[0]).map(a=>a[englishUI?2:1])
  const specOn=spec?spec!=='off':d.spectral
- hint.textContent=spectral.disabled?(englishUI?'Spectral is off for this mode. Your selection is saved.':'当前模式停用 Spectral，切回后恢复原设置。'):
-  specOn&&conflicts.length?(englishUI?'Spectral conflicts with '+conflicts.join(', '):'Spectral 与'+conflicts.join('、')+'互斥，请关闭其中一项。'):''
+ hint.textContent=xSpec['window-frames']?(d.spectral||specOn?(englishUI?'Windowing disables Spectral':'分窗融合停用 Spectral'):''):spectral.disabled?(englishUI?'Spectral is off in this mode':'当前模式停用 Spectral'):
+  specOn&&conflicts.length?(englishUI?'Spectral conflicts with '+conflicts.join(', '):'Spectral 与'+conflicts.join('、')+'互斥'):''
  hint.hidden=!hint.textContent||cfg.studio.spectralSupported===false||['ideogram','image'].includes(xSpec.tool)
  spectral.value=spectral.disabled||spec==='off'?'off':cfg.studio.spectralSpeed&&spec.startsWith('speed')?'speed':spec||d.spectral?'on':'off'
  $('#loraLoad').hidden=$('#strengthrow').hidden=!d.lora
@@ -1802,9 +1807,43 @@ const modelGroups=[
  {id:'text',title:'文本编码器',folder:'text_encoders',match:f=>f.kind==='text'},
  {id:'vae',title:'VAE',folder:'vae',match:f=>f.kind==='video'||f.kind==='audio'}
 ]
+let pullBusy=false
+function pullLibrary(){
+ const recipes=cfg.studio.pullRecipes,root=cfg.studio.root
+ const t=(zh,en)=>englishUI?en:zh
+ modal(t('官方模型配方','Official model recipes'),'<div class="row"><select id="pullName">'+Object.keys(recipes).map(n=>'<option>'+esc(n)+'</option>').join('')+'</select><select id="pullGpu"><option value="off">'+t('默认权重','Default weights')+'</option><option value="auto">'+t('按显卡选择','Match GPU')+'</option></select></div><p id="pullDesc"></p><p>'+esc(root)+'</p><div class="row"><button id="verifyPack">'+t('离线校验','Verify offline')+'</button><button id="getPack">'+t('下载并校验','Download and verify')+'</button><button id="backLibrary">'+t('返回','Back')+'</button></div><pre id="pullReport" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>')
+ const name=$('#pullName'),gpu=$('#pullGpu'),report=$('#pullReport'),controls=[name,gpu,$('#getPack'),$('#verifyPack')]
+ function describe(){
+  const r=recipes[name.value]
+  $('#pullDesc').textContent=[r.description,r.license?.name,r.license?.url].filter(Boolean).join(' ')
+ }
+ name.onchange=describe;describe()
+ bind('backLibrary',()=>library('all'))
+ async function run(mode){
+  if(pullBusy)return say(t('正在处理模型配方','Recipe already running'))
+  if(mode==='download'&&!askUI(t('确认按上方许可下载整套权重？可能需要数十 GB。','Download the complete model pack under the listed license? This can take tens of GB.')))return
+  pullBusy=true
+  controls.forEach(c=>c.disabled=true)
+  report.textContent=t('正在处理，关闭窗口后仍会继续','Working. Closing this dialog will not stop the task.')
+  try{
+   const r=await api('/api/pull',{recipe:name.value,mode,gpu:gpu.value,root,confirmed:mode==='download'})
+   const msg=r.ok?t('校验通过','Verified'):t('未完成，请检查文件和网络','Incomplete. Check files and connectivity.')
+   report.textContent=msg+'\n'+r.log
+   say(msg)
+   if(r.ok&&mode==='download'){cfg=await api('/api/state?rescan=1');syncSuperModels();paint()}
+  }catch(e){report.textContent=e.message;say(e.message)}
+  finally{pullBusy=false;controls.forEach(c=>c.disabled=false)}
+ }
+ bind('verifyPack',()=>run('verify'));bind('getPack',()=>run('download'))
+}
 function library(scope='plans'){
  const closed=new Set()
  modal('模型库','<div class="row"><button id="plans">生成方案</button><button id="local">本地模型</button><button id="all">推荐模型</button><input placeholder="搜索模型" id="query"><button id="rescan">'+icon('reset')+'刷新</button></div><div id="models"></div>')
+ if(Object.keys(cfg.studio?.pullRecipes||{}).length){
+  const b=document.createElement('button')
+  b.textContent=englishUI?'Recipes':'官方配方';b.onclick=pullLibrary
+  $('#all').after(b)
+ }
  function draw(){
   let q=$('#query').value.toLowerCase()
   let arr=scope==='plans'?visiblePlans():Object.values(cfg.files).filter(f=>scope==='all'?f.url:f.installed)
@@ -1884,7 +1923,14 @@ function pumpPosters(){
   const timeout=setTimeout(failed,15000)
   video.onloadedmetadata=()=>{
    if(!canvas.isConnected)return release()
-   video.currentTime=Math.min(.2,video.duration/2)
+   // Storyboards can expand each shot to a codec frame boundary.
+   // Use the finished file's playback length, including for older jobs.
+   const badge=canvas.parentElement.querySelector('.takeDuration')
+   if(badge&&Number.isFinite(video.duration)&&video.duration>0){
+    badge.textContent=video.duration.toFixed(1)+'s'
+    badge.hidden=false
+   }
+   video.currentTime=Number.isFinite(video.duration)?Math.min(.2,video.duration/2):0
   }
   video.onseeked=video.onloadeddata=capture
   video.onerror=failed
@@ -1903,11 +1949,30 @@ const posters=new IntersectionObserver(entries=>{
  }
  pumpPosters()
 },{root:reel,rootMargin:'180px 0px'})
+// Older merges recorded only the current run. Recover unambiguous takes
+// without guessing which retries or optional repairs the user selected.
+function restoreAssemblyTimes(records){
+ const groups=new Map()
+ for(const j of records){
+  if(!j.segment||!['done','missing'].includes(j.status))continue
+  const key=(j.pid||'local')+'/'+j.segment.group
+  if(!groups.has(key))groups.set(key,[])
+  groups.get(key).push(j)
+ }
+ for(const j of records){
+  if(!j.assembly||Number.isFinite(j.workSeconds)||!j.end)continue
+  const takes=groups.get((j.pid||'local')+'/'+j.assembly)?.filter(t=>t.end<=j.end)
+  if(!takes?.length||takes.some(t=>t.segment.repair||t.segment.version!==1||!(t.start>0&&t.end>=t.start)))continue
+  const indices=new Set(takes.map(t=>t.segment.index))
+  if(indices.size!==takes.length||!takes.every((_,i)=>indices.has(i)))continue
+  j.workSeconds=j.end-j.start+ takes.reduce((sum,t)=>sum+(t.end<=j.start?t.end-t.start:0),0)
+ }
+}
 function renderTime(j){
  if(j.status==='queued')return uiText('等待')
  const end=j.status==='running'?live.clock:j.end
  if(!j.start||!end||j.started===false||end<j.start)return '—'
- const seconds=Math.floor(end-j.start),hours=Math.floor(seconds/3600)
+ const seconds=Math.floor(j.assembly&&Number.isFinite(j.workSeconds)?j.workSeconds:end-j.start),hours=Math.floor(seconds/3600)
  return uiText('耗时')+' '+(hours?hours+':':'')+elapsed(seconds%3600)
 }
 function reelCard(j,kept){
@@ -1918,8 +1983,7 @@ function reelCard(j,kept){
  const clip=done&&resultExt(j)==='.png'?'<img alt="" src="/clip/'+id+'.png">':done&&resultExt(j)!=='.mp4'?'<span class="takeStatus">'+(resultType(j)==='audio'?'WAV':'RefMod')+'</span>':done?'<canvas aria-hidden="true" data-src="/clip/'+id+'.mp4"></canvas>':
    '<span class="takeStatus">'+icon(finished(j)?'video':'activity')+esc(stat[j.status]||j.status)+'</span>'
  const action=(key,label,i)=>'<button data-'+key+'="'+id+'" aria-label="'+label+'" title="'+label+'">'+icon(i)+'</button>'
- const duration=isUpscale(p)?p.duration:(p.pro?.longFrames||p.frames)/h3Fps
- const length=done&&resultExt(j)==='.mp4'&&duration?'<span class="takeDuration">'+duration.toFixed(1)+'s</span>':''
+ const length=done&&resultExt(j)==='.mp4'?'<span class="takeDuration" hidden></span>':''
  return '<article class="take" data-id="'+id+'">'+
    '<button class="takeView" data-'+(done?'show':'detail')+'="'+id+'" title="'+info+'" aria-label="'+(done?'预览':'详情')+' '+name+'">'+
    '<span class="takePicture">'+clip+length+'</span><span class="takeLabel cut">'+name+'</span><span class="takeTime">'+renderTime(j)+'</span></button>'+
@@ -2086,8 +2150,9 @@ function drawPreviewParams(){
  $('#videoPreviewToggle').hidden=!video
  $('#picturePreview').checked=engine['preview-image']!=='off'
  $('#videoPreview').value=engine.preview||''
+ const nestedShots=d.pro?.shots?.length&&[d.dit,d.text,d.video,d.audio].some(id=>/[\\/]/.test((cfg.files[id]?.relative||'').replace(/^(diffusion_models|vae|text_encoders)[\\/]/,'')))
  const enabled=image?$('#picturePreview').checked:video&&!!engine.preview&&engine.preview!=='off'
- $('#previewNotice').hidden=!(enabled&&spec.residentSupported&&engine.resident==='serve')
+ $('#previewNotice').hidden=!(enabled&&spec.residentSupported&&engine.resident==='serve'&&(image||!spec.servePreview||nestedShots||engine.previewPath||d.pro?.latentCanvas||d.pro?.preset||d.pro?.['plato-key']||d.pro?.['dwd-adapter']))
 }
 function previewControl(selector,key){
  const input=$(selector)
@@ -2780,7 +2845,7 @@ function updateSuperPage(){
  $('#srClear').hidden=!srSource
  $('#srStart').disabled=srBusy||!srSource||!!pendingRun||!!issue
  $('#srStart span').textContent=srBusy?'检查中…':pendingRun?(queued?'排队中':'超清处理中'):'开始超清'
- $('#srStatus').textContent=issue||(pendingRun?'':matching[0]?.status==='error'?'处理失败，请查看日志':result?'已存入生成记录':'')
+ $('#srStatus').textContent=issue||(pendingRun?'':matching[0]?.status==='error'?'处理失败，请查看日志':'')
 }
 function openSuper(file,restore=false){
  window.closePair?.()

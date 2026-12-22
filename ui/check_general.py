@@ -92,7 +92,7 @@ def check():
             assert p.locator('#binProject span').inner_text()=='项目'
             for width in (950,1280,1920,2560):
                 p.set_viewport_size({'width':width,'height':900})
-                assert p.locator('#monitorModes button:visible').count()==4
+                assert p.locator('#monitorModes button:visible').count()==3
                 assert p.locator('.monitor>.bar').evaluate('el=>el.scrollWidth<=el.clientWidth+1'),width
                 assert p.evaluate("()=>{const bar=document.querySelector('.dock>.bar');return bar.scrollWidth<=bar.clientWidth+1 && bar.getBoundingClientRect().bottom<=innerHeight+1}")
             assert p.evaluate('''()=>{
@@ -122,7 +122,13 @@ def check():
             p.click('#settings')
             assert p.locator('#generalName').input_value()=='{model}_{date}_{seq}'
             p.click('[data-page="输出"]')
+            assert p.locator('#nameTokens').is_hidden()
+            p.focus('#generalFolders')
+            assert p.locator('#nameTokens').is_visible()
             p.fill('#generalName','{model}_{seq}')
+            assert p.locator('#nameTokens').is_visible()
+            p.focus('#videoDirectory')
+            assert p.locator('#nameTokens').is_hidden()
             p.click('#opApply')
             p.wait_for_function("()=>live.generalName==='{model}_{seq}'")
             p.click('#close')

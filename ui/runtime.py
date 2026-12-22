@@ -55,13 +55,28 @@ _parked={}
 _slot='h3'
 
 def loaded():
-    active=worker
-    return bool(active and active.poll() is None) or any(p.poll() is None for p,_ in _parked.copy().values())
+    procs=[worker]+[p for p,_ in _parked.copy().values()]
+    return any(p is not None and p.poll() is None and getattr(p,'weights_loaded',True) for p in procs)
+
+def monitor_idle(proc,epoch,seconds):
+    # Never block the workspace snapshot on a model health check.
+    time.sleep(seconds)
+    while proc.poll() is None and proc.render_epoch==epoch:
+        status=health(proc)
+        if proc.render_epoch!=epoch:return
+        if status and status.get('vram_loaded') is False:
+            proc.weights_loaded=False
+            return
+        time.sleep(2)
 
 def performance():
+    proc=worker if _slot=='h3' else _parked.get('h3',(None,None))[0]
+    data=health(proc)
+    if data and isinstance(data.get('perf'),dict):return data['perf']
+
+def health(proc):
     """Query only our existing H3 service. Do not load models or follow redirects."""
     import http.client
-    proc=worker if _slot=='h3' else _parked.get('h3',(None,None))[0]
     port=getattr(proc,'tela_port',None)
     if not port or proc.poll() is not None:return None
     conn=http.client.HTTPConnection('127.0.0.1',port,timeout=2)
@@ -70,7 +85,7 @@ def performance():
         response=conn.getresponse()
         if response.status==200:
             data=json.loads(response.read(1024*1024))
-            if isinstance(data,dict) and isinstance(data.get('perf'),dict):return data['perf']
+            if isinstance(data,dict):return data
     except (OSError,http.client.HTTPException,ValueError):pass
     finally:conn.close()
 
@@ -112,6 +127,18 @@ def release():
     stop()
     image_log=None
     clear_preview()
+
+def publish_png(key,seq,png):
+    global frame
+    from PIL import Image
+    buf=io.BytesIO()
+    with Image.open(io.BytesIO(png),formats=['PNG']) as im:
+        im.convert('RGB').save(buf,'JPEG',quality=85)
+    with _preview_changed:
+        frame=(key,seq,buf.getvalue())
+        if len(frame[2])<=262144:recent_frames.append(frame)
+        _preview_changed.notify_all()
+
 
 def capture(pipe,log,key):
     from PIL import Image
@@ -224,16 +251,29 @@ def env_for(s,j):
     env.pop('NO_COLOR',None)
     return env
 
-def use_service(j,s=None):
+def shot_paths_supported(s,args):
+    # 0.5.26's HTTP shot runner resolves each checkpoint by basename
+    # and reverts to the default encoder. Keep explicit paths on CLI.
+    import compat
+    if '--shots' not in args or compat.version_at_least(s,(0,5,27)):return True
+    for flag,folder in (('--checkpoint','diffusion_models'),('--text-encoder','text_encoders'),
+                        ('--video-vae','vae'),('--video-vae-decode','vae'),('--audio-vae','vae')):
+        if flag not in args:continue
+        path=Path(args[args.index(flag)+1])
+        if path.is_absolute() and path.parent!=s.MODELS/folder:return False
+    return True
+
+def use_service(j,s=None,preview=None):
     import compat
     p=j['params'];e=p.get('engine',{})
     pro=p.get('pro') or {}
     modes=('ref','text','frames','dub','extend') if compat.version_at_least(s,(0,5,24)) else ('ref','text')
     if e.get('resident')!='serve' or p['mode'] not in modes or not compat.resident_pro(s,pro):
         return False
-    if pro.get('tool') in compat.IMAGE_TOOLS:return True
-    if e.get('preview','off')!='off':
-        return False
+    if pro.get('tool') in compat.IMAGE_TOOLS:return not preview
+    if pro.get('shots') and not shot_paths_supported(s,j.get('argv',[])):return False
+    if preview or e.get('preview','off')!='off':
+        if e.get('previewPath') or not compat.supports(s,'serve-preview'):return False
     if e.get('metadata')=='embed' and not shutil.which('ffmpeg'):
         return False
     return True
@@ -298,6 +338,7 @@ class RequestModels:
         self.temp=tempfile.TemporaryDirectory(prefix='serve-',dir=s.DATA,ignore_cleanup_errors=True)
         self.root=Path(self.temp.name)
         (self.root/'loras').mkdir()
+        (self.root/'diffusion_models').mkdir()
         self.primary=s.MODELS
         self.copies={}
         # A private secondary root must not hide automatic encoder/VAE lookup.
@@ -333,7 +374,7 @@ class RequestModels:
         stat=path.stat()
         return (stat.st_ino,stat.st_size,stat.st_mtime_ns)
 
-    def asset(self,folder,path):
+    def asset(self,folder,path,*,allow_copy=True):
         suffix=Path(path).suffix  # HF snapshot links point to extensionless blobs.
         path=Path(path).resolve(strict=True)
         stat=path.stat()
@@ -350,6 +391,7 @@ class RequestModels:
             except OSError:
                 try:dest.symlink_to(path)
                 except OSError:
+                    if not allow_copy:raise
                     # Cross-volume copy only when both types of link are unavailable.
                     try:
                         shutil.copyfile(path,dest)
@@ -375,6 +417,11 @@ def serve_plan(s,j,args,models=None):
     image_job=j['params'].get('pro',{}).get('tool') in compat.IMAGE_TOOLS
     port=int(opts.get('port',8765))
     launch=[args[0],'serve','--listen',f'127.0.0.1:{port}','--allow-local-paths']
+    native_video=compat.supports(s,'serve-preview')
+    if native_video:
+        if opts.get('start-free')=='on':launch.append('--start-free')
+        if int(opts.get('idle-unload-seconds') or 0):
+            launch+=['--idle-unload-seconds',str(opts['idle-unload-seconds'])]
     body={'prompt':j['params']['prompt'],'refs':[]}
     options=[]
     pairs=[]
@@ -415,7 +462,11 @@ def serve_plan(s,j,args,models=None):
             if k=='lora':launch+=['--lora',v]
     for k,v in pairs:
         if image_job and k in ('frames','audio'):continue
-        if k=='prompt-neg':body[k]=j['params']['pro']['negative']
+        if native_video and not image_job and k=='preview':body[k]=v
+        elif native_video and not image_job and k=='shots':
+            body.pop('prompt',None)
+            body['shots']=j['params']['pro']['shots']
+        elif k=='prompt-neg':body[k]=j['params']['pro']['negative']
         elif image_job and k=='snapback':body[k]=v=='on'
         elif image_job and k=='mask':
             pro=j['params']['pro']
@@ -436,6 +487,7 @@ def serve_plan(s,j,args,models=None):
         elif (per_request_lora or shared_h3) and k=='lora':continue
         elif modern and k in ('crf','pix-fmt','video-codec','video-preset'):
             if not image_job:body[k]=int(v) if k=='crf' else v
+        elif modern and k=='latent-upscaler' and v.startswith('none:'):options.append(k+'='+v)
         elif modern and k in ('dial','refmod','latent-upscaler','controlnet'):
             folder={'dial':'dials','refmod':'refmods','latent-upscaler':'latent_upscale_models','controlnet':'model_patches'}[k]
             i=v.lower().rindex('.safetensors')+len('.safetensors')
@@ -545,6 +597,26 @@ def check_serve_port(port):
             sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
         sock.bind(('127.0.0.1',port))
 
+def switch_checkpoint(previous,config,models,request):
+    """Reuse the launch configuration only for a verified checkpoint-only change."""
+    if not previous or previous[1:]!=config[1:] or models is None:return None
+    old,new=previous[0],config[0]
+    if old.count('--checkpoint')!=1 or new.count('--checkpoint')!=1:return None
+    i=new.index('--checkpoint')+1
+    if old[:i]!=new[:i] or old[i+1:]!=new[i+1:]:return None
+    path=Path(new[i])
+    try:
+        # Use a unique ID even for same-named weights across roots. Never
+        # duplicate a multi-GB checkpoint to optimize a process restart.
+        name=models.asset('diffusion_models',path,allow_copy=False)
+        entry=request('/v1/models/'+name)
+        if isinstance(entry,dict) and entry.get('id') in (name,Path(name).stem):
+            return entry['id']
+    except (ValueError,OSError):
+        pass
+    return None
+
+
 def serve(s,j,args,dst,log):
     global worker,signature,image_log
     opts=j['params']['engine']
@@ -568,12 +640,24 @@ def serve(s,j,args,dst,log):
             {'Authorization':'Bearer '+worker.auth,'Content-Type':'application/json'},method=method)
         try:
             with opener.open(req,timeout=3600 if path.startswith('/v1/images/') else 60) as res:
+                if path.endswith('/preview'):return res.read()
                 if file:
                     with file.open('xb') as f:shutil.copyfileobj(res,f)
                     return
                 return json.load(res) if method!='DELETE' else None
         except urllib.error.HTTPError as ex:raise ValueError(ex.read(2000).decode('utf8','replace'))
-    reuse=config==signature and worker is not None and worker.poll() is None
+    alive=worker is not None and worker.poll() is None
+    reuse=alive and config==signature
+    if (alive and not reuse and compat.version_at_least(s,(0,5,26))
+            and models is not None and models is getattr(worker,'request_models',None)
+            and 'shots' not in body):
+        target=switch_checkpoint(signature,config,models,request)
+        if target:
+            # Leave the startup signature intact. An omitted model always
+            # selects Tela's startup checkpoint, including on B -> A.
+            body['model']=target
+            reuse=True
+            log.write(b'serve switching checkpoint\n')
     if not reuse:
         stop_current()
         log.write(b'serve starting\n');log.flush()
@@ -587,6 +671,8 @@ def serve(s,j,args,dst,log):
         worker.request_models=models
         worker.auth=auth;worker.tela_port=port;signature=config
     s.process=worker
+    worker.render_epoch=object()
+    worker.weights_loaded=True
     try:
         for _ in range(900):
             if j.get('cancel'):return 1
@@ -614,6 +700,9 @@ def serve(s,j,args,dst,log):
             return 0
         route='/v1/videos/'+request('/v1/videos',body,'POST')['id']
         last=None
+        want_preview=body.get('preview','off')!='off'
+        digest=None
+        seq=0
         delete_sent=False
         while True:
             if j.get('cancel') and not delete_sent:
@@ -641,7 +730,21 @@ def serve(s,j,args,dst,log):
             percent=int(state.get('progress') or 0)
             if last!=percent:
                 log.write(f'serve {percent}%\n'.encode());log.flush();last=percent
-            time.sleep(1)
+            if want_preview and not delete_sent and state.get('preview_available'):
+                try:
+                    png=request(route+'/preview')
+                    new=blake2s(png,digest_size=16).digest()
+                    if new!=digest:
+                        publish_png(j['id'],seq+1,png)
+                        digest=new
+                        seq+=1
+                except (OSError,ValueError):
+                    pass  # The job may finish between the status and preview requests.
+            time.sleep(.25 if want_preview and not delete_sent else 1)
     except Exception:
         if worker is not None and worker.poll() is not None:stop_current()
         raise
+    finally:
+        idle=int(opts.get('idle-unload-seconds') or 0)
+        if worker is not None and idle and '--idle-unload-seconds' in launch:
+            threading.Thread(target=monitor_idle,args=(worker,worker.render_epoch,idle),daemon=True).start()

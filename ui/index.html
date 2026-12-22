@@ -38,10 +38,9 @@
 <section class="middle">
 <div class="monitor">
 <div class="bar"><div id="monitorModes">
-<button id="segmentsToggle" disabled aria-pressed="false">分段</button>
-<button id="sgWatch" disabled aria-pressed="false">成片</button>
-<button id="videoCompare" disabled aria-pressed="false">对比</button>
-<button id="windowSettings" disabled aria-controls="shotPanel">分窗融合</button>
+<button id="segmentsToggle" disabled aria-pressed="false">分段编辑</button>
+<button id="sgWatch" disabled aria-pressed="false">成片预览</button>
+<button id="videoCompare" disabled aria-pressed="false">视频对比</button>
 </div><div id="videoPair" hidden><select id="pairOriginal" aria-label="原片"></select><span>→</span><select id="pairOutput" aria-label="对比视频"></select></div><span id="livePreview" hidden><i data-i="activity"></i><span>实时预览</span></span><div class="fill"></div><span id="mediaName"></span><div class="fill"></div><button id="guide" title="构图辅助线"><i data-i="grid"></i></button><button id="fit" title="观察模式" aria-label="观察模式" aria-pressed="false"><i data-i="fit"></i></button><button id="focus" title="专注视图"><i data-i="focus"></i></button><button id="clearPicture" title="清除预览" aria-label="清除预览" disabled><i data-i="x"></i></button></div>
 <section id="segmentsView" hidden></section>
 <div id="stage"><p id="samplingStatus" class="emptymsg" role="status" hidden></p><img id="sampleFrame" alt="正在采样" hidden><div id="media"></div><div class="lines"></div><button id="zoomReset" title="重置视图" aria-label="重置视图" hidden>100%</button></div>
@@ -64,7 +63,6 @@
 <div class="bar inspectorBar">
 <div class="tabs" role="tablist" aria-label="属性">
 <button role="tab" id="genTab" aria-selected="true" aria-controls="genPanel" class="on">参数</button>
-<button role="tab" hidden id="segmentsTab" aria-selected="false" aria-controls="segmentsPanel" tabindex="-1">分段</button>
 <button role="tab" id="shotTab" aria-selected="false" aria-controls="shotPanel" tabindex="-1">镜头</button>
 <button role="tab" id="referenceTab" aria-selected="false" aria-controls="referencePanel" tabindex="-1">参考</button>
 <button role="tab" id="toolsTab" aria-selected="false" aria-controls="toolsPanel" tabindex="-1">工具</button>
@@ -73,7 +71,14 @@
 <button id="shotReset" title="重置本页" hidden><i data-i="reset"></i></button>
 <button id="rightPanel" type="button" title="收起参数栏" aria-label="收起参数栏" aria-controls="parameterSidebar"><i data-i="rightPanel"></i></button>
 </div>
+<div id="videoMode" role="radiogroup" data-raw>
+<label><input type="radio" name="videoMode" value="single" checked><span>单视频</span></label>
+<label><input type="radio" name="videoMode" value="window"><span>分窗融合</span></label>
+<label><input type="radio" name="videoMode" value="segments"><span>分段拼接</span></label>
+</div>
 <div class="scroll" id="genPanel" role="tabpanel" aria-labelledby="genTab">
+<div id="windowPanel" hidden></div>
+<div id="segmentsPanel" hidden></div>
 <div class="pictureColumn"><div class="group name-group"><i data-i="pencil"></i><input id="label" data-key="label" maxlength="80" placeholder="镜头名称" aria-label="镜头名称"></div><div class="group" id="pictureModels" hidden>
 <label>模型<select id="pictureFamily"><option value="ideogram">Ideogram 4.6</option><option value="image">H3 Image</option><option value="still">H3 单帧</option></select></label>
 <label>权重<select id="pictureCheckpoint"></select></label>
@@ -141,11 +146,11 @@
 <div id="previewParams" hidden>
 <label id="picturePreviewToggle" hidden>实时预览<input type="checkbox" id="picturePreview" aria-describedby="previewNotice"></label>
 <label id="videoPreviewToggle" hidden>实时预览<select id="videoPreview" aria-describedby="previewNotice"><option value="">自动</option><option value="off">关闭</option><option value="linear">线性</option><option value="on">开启</option><option value="vae">TAEH3</option></select></label>
-<small id="previewNotice" hidden>实时预览会单独加载模型，可能增加显存占用。</small>
+<small id="previewNotice" hidden>实时预览需单独加载模型</small>
 </div>
 </div>
 </div>
-</div><div class="scroll" id="segmentsPanel" role="tabpanel" aria-labelledby="segmentsTab" hidden></div>
+</div>
 <div class="scroll toolPanel" id="shotPanel" role="tabpanel" aria-labelledby="shotTab" hidden></div>
 <div class="scroll toolPanel" id="referencePanel" role="tabpanel" aria-labelledby="referenceTab" hidden></div>
 <div class="scroll toolPanel" id="toolsPanel" role="tabpanel" aria-labelledby="toolsTab" hidden></div>

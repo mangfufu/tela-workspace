@@ -11,12 +11,17 @@ from segments import encoding, ff, require, run, source
 _export_slot = threading.Lock()
 
 
-def video_info(path):
+def _streams(path):
     data = json.loads(run('ffprobe', '-v', 'error', '-protocol_whitelist', 'file',
                           '-show_streams', '-of', 'json', path))
     streams = data['streams']
     video = next((v for v in streams if v['codec_type'] == 'video'), None)
     require(video, '找不到视频流')
+    return video, any(v['codec_type'] == 'audio' for v in streams)
+
+
+def video_info(path):
+    video, sound = _streams(path)
     w, h = video['width'], video['height']
     if any(int(side.get('rotation', 0)) % 180 for side in video.get('side_data_list', [])):
         w, h = h, w
@@ -25,7 +30,7 @@ def video_info(path):
         try:
             if Fraction(rate)>0:break
         except (TypeError,ValueError,ZeroDivisionError):pass
-    return w, h, rate, any(v['codec_type'] == 'audio' for v in streams)
+    return w, h, rate, sound
 
 
 def export(desk, params, stream):
@@ -61,13 +66,22 @@ def export(desk, params, stream):
                 operation=f"blend=all_expr='if(lt(X,W*{pos/100:.9f}),A,B)':shortest=1"
                 if 0<pos<100:operation+=f',drawbox=x={int(w*pos/100)}:y=0:w=2:h=ih:color=white:t=fill'
             graph = f'[0:v:0]{fit}[left];[1:v:0]{fit}[right];[left][right]{operation}[out]'
-            audio = (['-map', '0:a:0' if sound else '1:a:0', '-af', 'apad', '-c:a', 'aac',
-                      '-b:a', '192k', '-shortest'] if sound or other_sound else ['-an'])
-            ff('-protocol_whitelist', 'file', '-fflags', '+genpts', *(['-ss',start] if start else []), '-i', a,
+            # With two filtered inputs, -shortest can let unbounded apad run far
+            # ahead of the encoder. Use the actual stacked video as the clock.
+            has_audio = sound or other_sound
+            picture = dest.with_name('picture.mp4') if has_audio else dest
+            seek = ['-ss', start] if start else []
+            ff('-protocol_whitelist', 'file', '-fflags', '+genpts', *seek, '-i', a,
                '-protocol_whitelist', 'file', '-fflags', '+genpts', '-i', b, '-filter_complex', graph, '-map', '[out]',
                '-c:v', opts['codec'], '-threads', '4', '-preset', opts['preset'], '-crf', opts['crf'],
-               *audio, '-movflags', '+faststart', dest)
-            video_info(dest)  # Do not return an empty MP4 on timestamp/decoder errors.
+               '-an', *([] if has_audio else ['-movflags', '+faststart']), picture)
+            video, _ = _streams(picture)
+            if has_audio:
+                duration = video.get('duration')
+                require(duration and float(duration) > 0, '无法确定对比视频时长')
+                ff('-i', picture, '-protocol_whitelist', 'file', *(seek if sound else []), '-i', a if sound else b,
+                   '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-af', f'apad=whole_dur={duration}',
+                   '-c:a', 'aac', '-b:a', '192k', '-t', duration, '-movflags', '+faststart', dest)
             return stream(dest)
     finally:
         _export_slot.release()

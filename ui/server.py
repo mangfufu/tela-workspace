@@ -293,6 +293,27 @@ def failure_reason(path,rc):
     return f'Tela exit code {rc}'
 
 
+pull_lock=threading.Lock()
+
+def pull_recipe(p):
+    recipe=p.get('recipe')
+    check(recipe in pro.pull_recipes(sys.modules[__name__]),'未知模型配方')
+    gpu=option(p.get('gpu'),('auto','off'),'GPU')
+    check(p.get('mode') in ('verify','download'),'请选择操作')
+    check(p.get('mode')=='verify' or p.get('confirmed') is True,'请确认下载')
+    check(pull_lock.acquire(False),'正在处理模型配方')
+    try:
+        root=MODELS
+        check(p.get('root')==str(root),'模型目录已变更')
+        args=[str(EXE),'pull',recipe,'--models',str(root),'--gpu',gpu,
+              '--offline' if p['mode']=='verify' else '--yes']
+        result=subprocess.run(args,cwd=ENGINE,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT,creationflags=host.NO_WINDOW)
+        import catalog
+        catalog.clear_index()
+        return dict(ok=result.returncode==0,log=result.stdout.decode('utf8','replace')[-3000:])
+    finally:pull_lock.release()
+
 def run(j,args):
     global process,active
     key=j['id']
@@ -308,7 +329,7 @@ def run(j,args):
                     (DATA/'hessians'/key).mkdir(parents=True,exist_ok=True)
                 runtime.clear_preview()
                 preview='--preview' in args and args[args.index('--preview')+1]!='off'
-                service=not preview and runtime.use_service(j,sys.modules[__name__]) and compat.supports(sys.modules[__name__],'resident')
+                service=runtime.use_service(j,sys.modules[__name__],preview) and compat.supports(sys.modules[__name__],'resident')
                 if not service:
                     # Resolve upscaler modifiers relative to the model library, even on a different drive.
                     workdir=MODELS if '--upscaler' in args and MODELS.is_dir() else ENGINE
@@ -375,7 +396,7 @@ def state():
         models[mode]=dict(name=title,family=upscale.family(mode),installed=installed,factor=4 if mode==upscale.RELAY4 else 2)
     # Preserve details for historical probes without exposing unsupported weights.
     models['seedvr2-7b-tiny']=dict(name='SeedVR2 7B INT8 TinyVAE 测试',family=upscale.SEED,installed=False)
-    return dict(flowColor=flow_color.available(),studio=pro.settings(sys.modules[__name__]),h3Modes=compat.H3_MODES,upscalers=models,upscalePaths=found,upscaleFields=upscale.FIELDS,ramGiB=ram,files=files,installedDefaults=installed_defaults(files,is_blackwell(GPU,GPU_CC)),defaultRef=reference_plan(files),plans=PLANS,sizes=SIZES,sizeStep=SIZE_STEP,samplers=SAMPLERS,version=VERSION,gpu=GPU,
+    return dict(clipImages=True,flowColor=flow_color.available(),studio=pro.settings(sys.modules[__name__]),h3Modes=compat.H3_MODES,upscalers=models,upscalePaths=found,upscaleFields=upscale.FIELDS,ramGiB=ram,files=files,installedDefaults=installed_defaults(files,is_blackwell(GPU,GPU_CC)),defaultRef=reference_plan(files),plans=PLANS,sizes=SIZES,sizeStep=SIZE_STEP,samplers=SAMPLERS,version=VERSION,gpu=GPU,
                 folders={k:str(MODELS/v) for k,v in ROOTS.items()},outputs=str(output_dir()),defaultOutputs=str(OUT))
 def open_folder(key,pid=None):
     if key=='outputs':folder=desk.outputs_dir() if desk else output_dir()
@@ -580,6 +601,7 @@ class Handler(BaseHTTPRequestHandler):
                 if path=='/api/segments':
                     import segments
                     return self.send(segments.edit(desk,p,who))
+                if path=='/api/pull':return self.send(pull_recipe(p))
                 if path=='/api/studio':return self.send(pro.ops(desk,p,who))
                 if path=='/api/browse-weight':return self.send(pick_output('选择超分模型',True))
                 if path=='/api/browse-output':return self.send(pick_output())

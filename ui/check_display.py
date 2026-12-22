@@ -95,7 +95,11 @@ def check_monitor(browser,files):
         page.click('#settings')
         page.click('[data-page="预览"]')
         assert page.input_value('#previewVolume')=='37'
-        page.click('[data-page="更新"]')
+        page.click('[data-page="关于"]')
+        assert page.locator('.repoRow a:visible').evaluate_all('links=>links.map(a=>a.href)')==[
+            'https://github.com/mangfufu/tela-workspace','https://github.com/sfumato-ai/tela']
+        assert page.is_hidden('#opApply') and page.is_hidden('#opClear')
+        assert page.is_visible('#checkUpdates') and not page.locator('[data-page="更新"]').count()
         update_result={
             'workspace':{'installed':'v0.3.0','latest':'v0.3.0','status':'current','url':'https://github.com/mangfufu/tela-workspace/releases/tag/v0.3.0'},
             'engine':{'installed':'0.5.22','latest':'v0.5.23','status':'update','url':'https://github.com/sfumato-ai/tela/releases/tag/v0.5.23'},
@@ -109,6 +113,7 @@ def check_monitor(browser,files):
         update_result['engine'].update(status='unavailable',latest='',reason='timeout')
         page.click('#checkUpdates')
         page.locator('#updateResults').get_by_text('GitHub 查询超时').wait_for()
+        assert not page.locator('#updateResults p').count()
         update_result=no_updates
         page.click('#close')
         page.click('#editor')
@@ -201,7 +206,7 @@ def check_monitor(browser,files):
             runtime.capture(io.BytesIO(b'\x1b_Gf=24,s=1,v=1;YWJj\x1b\\'),io.BytesIO(),job['id'])
         page.wait_for_function('()=>live.running?.preview===1 && live.running.previewEnabled')
         page.wait_for_selector('#sampleFrame')
-        assert page.locator('#monitorModes button:visible').count()==4
+        assert page.locator('#monitorModes button:visible').count()==3
         assert page.is_disabled('#videoCompare') and page.is_disabled('#sgWatch')
         assert page.is_disabled('#freeMemory')
         page.locator('.assetView').first.click()
@@ -344,6 +349,7 @@ def check_startup_updates(browser):
         page.goto(s.URL)
         notice=page.locator('#startupUpdate')
         notice.get_by_text('Tela Workspace v0.4.0').wait_for()
+        assert not notice.locator('p').count()
         assert page.locator('[data-update=now]').get_attribute('href')==upstream['workspace']['download']
         page.click('[data-update=skip]')
         notice.get_by_text('Tela Engine v0.5.23').wait_for()
@@ -453,7 +459,9 @@ def test():
             assert 'cuda-graph' not in s.desk.db.get('engine',{})
             strict=p.locator('#op-strict-fastpath')
             assert strict.is_visible() and strict.input_value()==''
+            assert p.locator('#strictWarning').is_hidden()
             strict.select_option('on')
+            assert p.locator('#strictWarning').is_visible()
             graph.select_option('off')
             p.click('[data-page="输出"]')
             p.select_option('#op-video-codec','h264_nvenc')
@@ -594,16 +602,34 @@ def test():
             p.wait_for_function("()=>live.project.draft.size==='1024x576' && !writing && !Object.keys(pending).length")
             run_y=p.locator('#run').bounding_box()['y']
             p.click('#rightPanel')
-            p.click('#windowSettings')
-            p.wait_for_selector('#shot-window-frames:focus')
-            assert not p.input_value('#shot-window-frames')
+            p.click('#openRightPanel')
+            assert p.locator('.inspectorBar [role=tab]').evaluate_all('els=>els.map(el=>el.id)')==['genTab','shotTab','referenceTab','toolsTab']
+            assert p.is_checked('#videoMode [value=single]') and p.is_visible('#duration')
+            assert p.is_hidden('#windowPanel') and p.is_hidden('#segmentsPanel')
+            p.click('#shotTab')
+            assert p.is_hidden('#videoMode') and not p.locator('#shotPanel #shot-window-frames').count()
             assert p.locator('#shotPanel').is_visible() and p.locator('#genPanel').is_hidden()
             assert p.locator('#run').bounding_box()['y']==run_y
+            p.click('#genTab')
+            p.select_option('[data-key=spectral]','speed')
+            p.check('#videoMode [value=window]')
+            assert p.is_enabled('#shot-window-frames') and int(p.input_value('#shot-window-frames'))>0
+            assert p.get_attribute('#genTab','aria-selected')=='true' and p.is_visible('#genPanel #windowPanel')
+            assert p.is_visible('#genPanel [data-key=dit]') and p.is_hidden('#duration')
+            assert p.inner_text('label[for=shot-window-blend]')==('Blending' if en else '融合方式')
+            assert p.is_disabled('[data-key=spectral]') and p.evaluate("()=>+$('#shot-longFrames').value===toSeconds(d.frames)")
             p.fill('#shot-longFrames','45.5')
             p.fill('#shot-window-frames','141')
             p.locator('#shot-window-frames').press('Tab')
             p.wait_for_function("()=>live.project.draft.pro.longFrames==='1092' && live.project.draft.pro['window-frames']==='141'")
             inspect()
+            p.check('#videoMode [value=single]')
+            p.wait_for_function("()=>live.project.draft.pro.spectral==='speed' && !live.project.draft.pro.longFrames && !live.project.draft.pro['window-frames']")
+            assert p.is_visible('#duration') and p.is_hidden('#windowPanel')
+            p.check('#videoMode [value=window]')
+            assert p.input_value('#shot-longFrames')=='45.5' and p.input_value('#shot-window-frames')=='141'
+            p.click('#shotTab')
+            assert p.is_disabled('#shot-spectral') and p.is_hidden('#videoMode')
             p.click('#opAdd')
             p.fill('[data-val=prompt]','The train pulls away')
             p.fill('[data-val=frames]','2.5')
@@ -630,6 +656,11 @@ def test():
             p.click('#shotTab')
             p.once('dialog',lambda dialog:dialog.accept())
             p.click('#shotReset')
+            p.wait_for_function("()=>!live.project.draft.pro.shots && !!live.project.draft.pro['window-frames']")
+            p.click('#genTab')
+            assert p.input_value('#shot-longFrames')=='45.5' and p.input_value('#shot-window-frames')=='141'
+            p.check('#videoMode [value=single]')
+            p.select_option('[data-key=spectral]','off')
             p.wait_for_function('()=>!Object.keys(live.project.draft.pro).length')
             p.click('#genTab')
             p.select_option('[data-key=spectral]','speed')

@@ -2,6 +2,8 @@
 const englishUI=!/^zh(?:-|$)/i.test(navigator.language||'en')
 document.documentElement.lang=englishUI?'en':'zh-CN'
 const englishLabels={
+ "关于":"About","访问 GitHub":"View on GitHub",
+ "觉得好用就点个star吧~":"Like it? Give it a star!",
  '镜像下载':'Mirror','请先添加参考图':'Add a reference image first','请查看运行日志':'See the task log','引擎已退出，但没有生成有效文件':'The engine exited without producing a valid file',
  "显存预算格式无效":"Use a VRAM budget such as 12gb or 11520mb",
  "更多向量":"Additional dials","向量正交":"Hold dial","目标像素 (MP)":"Area (MP)","沿用宽高":"Use width and height",
@@ -16,7 +18,7 @@ const englishLabels={
  "文件名:强度:份数，每行一个":"File:weight:copies, one per line","原生潜空间任务":"Latent request","模型量化":"Quantize model",
  "沿用目标分辨率":"Use target size","H3 图片 VAE":"H3 image VAE","图片、视频":"Images, videos","请选择模型":"Select a model",
  "视频编码器":"Video encoder","编码预设":"Encoder preset","标准":"Standard","速度优先":"Speed","精修步数":"Refinement steps","精修强度":"Refinement strength","自动两倍":"Auto 2×","需 10 步以上的确定性采样，LCM 会跳过":"Requires 10+ deterministic steps. Skipped for LCM.",
- "打开项目包目录":"Open package folder","项目包包含草稿和素材，不含模型和生成记录。":"Packages include drafts and assets. Models and render history are excluded.",
+ "打开项目包目录":"Open package folder","打包草稿和素材":"Export draft and assets",
  "H3 图片实时预览":"H3 image preview","视频实时预览":"Live video preview","请先退出局部重绘":"Exit inpainting first","引擎未返回预览帧":"No preview frame received",
  "对比布局":"Compare layout","划线":"Wipe","并排":"Side by side","竖排":"Stacked","导出":"Export","导出中":"Exporting",
  "切分参考视频":"Splitting source", "分段":"Clips","分段生成":"Render clips","准备片段":"Preparing clip","片段":"Clip",
@@ -38,7 +40,7 @@ const englishLabels={
  "无法检查更新": "Unable to check for updates",
  "查看工作台发布说明": "View Workspace release notes",
  "查看引擎发布说明": "Read engine release notes",
- "引擎与 WebUI 独立发布。新版引擎的功能可能尚未适配，更新前请查看发布说明。": "Tela and this WebUI release independently. Some engine features may still need WebUI support. Read the release notes before updating.",
+ "新版引擎的功能可能尚未适配": "Some new engine features may still need WebUI support.",
  "Tela 引擎": "Tela Engine",
  "本地文件": "Local files",
  "本机版本": "Installed",
@@ -53,12 +55,12 @@ const englishLabels={
  "有新版": "Update available",
  "已是最新": "Up to date",
  "正在查询 GitHub…": "Checking GitHub…",
- "分别检查工作台和 Tela 引擎的正式版。": "Check stable releases of Workspace and Tela Engine separately.",
+
  "检查更新": "Check for updates",
  "现在更新": "Update now",
  "下次再说": "Remind me later",
  "跳过此版本": "Skip this version",
- "下载新版后，用解压出的程序文件更新工作台。": "Download and extract the new workspace files to update your installation.",
+
  "更新": "Updates",
  "素材库": "Media",
  "新建文件夹": "New folder",
@@ -359,7 +361,6 @@ const englishLabels={
  "复制项目": "Duplicate",
  "取消归档": "Unarchive",
  "归档": "Archive",
- "打包导出": "Export ZIP",
  "项目包": "Archive file",
  "导入为新项目": "Import as new project",
  "打开输出目录": "Open output folder",
@@ -397,7 +398,7 @@ const englishLabels={
  "模型状态": "Model status",
  "卸载模型": "Unload model",
  "严格性能检查": "Strict fast path",
- "开启后，部分性能警告会中止生成。仅建议排查性能问题时使用。": "Some performance warnings will stop generation. Enable only for troubleshooting.",
+ "部分性能警告会中止生成": "Some performance warnings will stop rendering",
  "运行环境": "Runtime",
  "环境诊断": "Diagnostics",
  "按下快捷键": "Press keys",
@@ -697,7 +698,6 @@ const englishLabels={
  "超清处理中": "Upscaling",
  "处理失败": "Processing failed",
  "请查看日志": "See logs",
- "已存入生成记录": "Added to history",
  "请选择": "Choose",
  "请选择不超过": "Choose up to",
  "的": "of",
@@ -753,6 +753,10 @@ const englishLabels={
  "文件元数据": "Metadata",
  "服务与诊断": "Service",
  "生成后": "After generation",
+ "原尺寸精修": "Refine at original size",
+ "二阶段采样器": "Stage 2 sampler",
+ "首次请求时加载": "Load on first request",
+ "空闲卸载（秒）": "Unload after idle (s)",
  "本机服务端口": "Local port",
  "采样与引导": "Sampling",
  "请按首尾帧顺序选择图片": "Select images in first and last frame order",
@@ -798,7 +802,12 @@ const englishLabels={
  "分窗帧数": "Window frames",
  "相邻重叠帧": "Overlap frames",
  "位置编码": "Position encoding",
- "分窗融合": "Blending",
+ "融合方式": "Blending",
+ "分段编辑": "Edit clips",
+ "退出分段": "Exit clips",
+ "成片预览": "Preview result",
+ "视频对比": "Compare videos",
+ "分窗生成": "Windowed generation",
  "重绘与修复": "Inpaint",
  "原始画面": "Canvas",
  "图片或视频": "Image or video",
@@ -1152,7 +1161,7 @@ const englishLabels={
  "Spectral 不能与潜空间放大同时开启": "Spectral cannot be combined with latent upscaling",
  "Spectral 不能与约束结束比例同时开启": "Spectral cannot be combined with keyframe-until",
  "Spectral 需要完整去噪": "Spectral requires full denoise",
- "实时预览会单独加载模型，可能增加显存占用。":"Live preview loads a separate model and may use more VRAM."
+ "实时预览需单独加载模型":"Live preview loads a separate model"
 }
 function cleanLabel(s){return s.replace(/\s*[\u00b7\u2022\u2219\u22c5\u2027\u30fb]\s*/g,' ')}
 function uiText(s){

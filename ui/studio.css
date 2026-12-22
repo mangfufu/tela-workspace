@@ -23,12 +23,22 @@ dialog:has(.studioShell){width:min(850px,96vw)}
 .opAsset span:last-child{color:var(--dim);max-width:40%}
 .opFooter{padding:.8em 1em;border-top:1px solid var(--edge)}
 .opNote,#opAlert{color:var(--sub);overflow-wrap:anywhere}
+#opBody section:not(:has(:is(#generalFolders,#generalName):focus)) #nameTokens{display:none}
 #opAlert{padding:.6em 1em;color:#efb6ae}
 .studioContent hr{border:none;border-top:1px solid var(--edge);margin:1em 0}
 #sampleFrame{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#101011;z-index:1}
 .takePicture img{width:100%;height:100%;position:absolute;object-fit:contain}
 .inspectorBar{padding:0 6px;gap:2px}
-.inspectorBar .tabs{min-width:0;flex:1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+.inspectorBar [role=tablist]{min-width:0;flex:1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+#videoMode{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));flex:none;gap:2px;margin:10px var(--pad) 0;padding:2px;background:var(--field);border-radius:4px}
+.imagePage #videoMode{display:none}
+#windowPanel,#segmentsPanel{border-bottom:1px solid var(--line)}
+#videoMode label{position:relative;display:grid;place-items:center;min-height:clamp(28px,3.15vh,36px);font-size:min(.96rem,4.4cqw);color:var(--sub);border-radius:3px;white-space:nowrap}
+#videoMode input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+#videoMode label:hover{background:var(--raised)}
+#videoMode label:has(:checked){background:#39444c;color:var(--ink)}
+#videoMode label:has(:focus-visible){outline:1px solid var(--accent)}
+.shotFields .opRow:has(:disabled){opacity:.45}
 .inspectorBar .tabs button{padding-inline:0!important}
 #loraStack:empty{display:none}
 #nextLora{grid-column:2;color:var(--sub)}
@@ -36,8 +46,8 @@ dialog:has(.studioShell){width:min(850px,96vw)}
 #loraStack,.stackRow{display:grid;gap:inherit}
 .stackRow{padding-top:clamp(7px,1.05vh,16px);border-top:1px solid var(--line)}
 .stackRow input[type=range]{background:linear-gradient(#727275,#727275) center/1px 8px no-repeat}
-html:lang(en) .inspectorBar .tabs{grid-template-columns:1.45fr .76fr 1.14fr .74fr}
-html:lang(en) .inspectorBar .tabs button{font-size:min(1rem,4cqw)}
+html:lang(en) .inspectorBar [role=tablist]{grid-template-columns:1.45fr .76fr 1.14fr .74fr}
+html:lang(en) .inspectorBar [role=tablist] button{font-size:min(1rem,4cqw)}
 
 .inspectorBar .tabs button{padding-inline:.72em;min-width:0;white-space:nowrap}
 .toolPanel{scrollbar-gutter:stable}
@@ -119,6 +129,10 @@ html:lang(en) .opRow>span,html:lang(en) .srField>label{overflow-wrap:anywhere}
 #srStage:fullscreen{width:100vw;height:100vh}
 
 .updateCheck{margin-bottom:12px}
+.repoRow{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:14px 0}
+.repoRow{border-top:1px solid var(--line)}
+.repoRow a{color:var(--ink);border:1px solid var(--edge);border-radius:3px;padding:0 12px;line-height:2.3;text-decoration:none}
+.repoRow a:hover,.repoRow a:focus-visible{background:var(--sel)}
 .updateCheck button,.updateItem a{border:1px solid var(--edge);padding-inline:10px}
 .updateItem{display:grid;gap:8px;padding:12px 0;border-top:1px solid var(--line)}
 .updateHeading,.updateVersions{display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px 12px}

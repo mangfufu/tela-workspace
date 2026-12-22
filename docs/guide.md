@@ -64,7 +64,7 @@ The workspace checks the engine’s supported options at startup. Restart the wo
 
 ## Updates
 
-At startup, Workspace compares the installed WebUI and Tela Engine versions with their latest stable GitHub releases. Local edits and new commits on main do not trigger update notices. **Update now** opens the workspace download or the engine release page. **Remind me later** shows the notice again on the next launch. **Skip this version** hides it until a newer version appears. You can still check either project in **Settings → Updates**.
+At startup, Workspace compares the installed WebUI and Tela Engine versions with their latest stable GitHub releases. Local edits and new commits on main do not trigger update notices. **Update now** opens the workspace download or the engine release page. **Remind me later** shows the notice again on the next launch. **Skip this version** hides it until a newer version appears. You can still check either project in **Settings → About**.
 
 The engine and the WebUI release independently. Some new engine features may need a later WebUI release. Older engines continue to use the options they support.
 
@@ -87,7 +87,7 @@ Monitors start blank when you open or reload the workspace. History thumbnails r
 
 ![Image generation with prompts and parameters on the left, preview and history on the right](images/image-en.png)
 
-Video, Images and Upscale each show their own progress and results. Enable H3 live previews at the bottom of **Parameters**. Previewing can load a separate model and use more VRAM. Ideogram shows sampling progress. Once jobs finish, click **Free VRAM** in the status bar to unload models while keeping the workspace open.
+Video, Images and Upscale each show their own progress and results. Enable H3 live previews at the bottom of **Parameters**. Tela 0.5.26 supports H3 video previews in the model service. Workspace shows a notice when a preview requires a separate render. Ideogram shows sampling progress. Once jobs finish, click **Free VRAM** in the status bar to unload models while keeping the workspace open.
 
 <a id="video"></a>
 
@@ -117,15 +117,17 @@ H3 and Ideogram can each keep a model loaded. If VRAM is tight, choose to unload
 
 ## Render clips
 
-**Start from images.** Add images in video reference mode and open **Clips**. If you already have a sequence, select **New from images**. Set the total duration and timeline FPS. Enter a clip duration and choose **Split by seconds**. For example, split 15 seconds into four 3.75-second clips.
+In **Video → Parameters → Segments**, choose **Freeform**. Start with a prompt alone or add a shared image in reference mode. Set the total duration and timeline FPS, enter a clip duration and click **Split**. For example, split 15 seconds into four 3.75-second clips.
 
-Open a video from the library or history and click **Clips** in the monitor. Pick a timeline frame rate or choose **Source** to match the original. Split by seconds and drag cuts to fine-tune timing. The monitor shows up to three clips. Use the arrows to move one clip at a time.
+Select a clip in the monitor to edit its prompt and reference images below. Each card shows whether it uses the main prompt or a clip prompt. The monitor shows up to three clips. Use the arrows to move one clip at a time.
+
+**From video**　Open the source in the library or history, then choose **Parameters → Segments → From video**. Choose **Source** to match its frame rate. Split by seconds and drag cuts to fine-tune timing.
 
 Each clip receives its own range of the original video and keeps auxiliary references. Leave a clip prompt blank to inherit the main prompt. **Overlap** gives adjacent clips a shared span for a smart cut or dissolve. Faces and motion can still change across a cut.
 
 **Multi-frame** keeps the reference images and uses the end of the preceding clip. At 24 fps, 1.625 seconds of overlap gives 39 frames. The overlap appears only once in the final video. If motion jumps, select the clip after the join and click **Repair join**. Preview it and check **Apply on merge** to use the new transition. The original clips remain available.
 
-Click **Render all** to process clips in order. Retry individual clips, select the takes you want and set the output frame rate, encoder and quality. Click **Merge**, then switch between **Film** and **Clips** to review the result.
+Click **Render all** to process clips in order. Retry individual clips, select the takes you want and set the output frame rate, encoder and quality. Click **Merge**, then switch between **Preview result** and **Edit clips** to review the result.
 
 Enable **Motion-guided color** when merging segments to reduce local brightness and color jumps near cuts. This runs on the CPU and needs no extra model or rerender. If NumPy or OpenCV is missing, run `start.bat --install-flow` on Windows or `./start.sh --install-flow` on Linux from the workspace directory, then restart the workspace.
 
@@ -137,7 +139,7 @@ Enable **Motion-guided color** when merging segments to reduce local brightness 
 
 ## Upscale and compare
 
-Open a replacement result in the monitor and choose **Compare**. The workspace looks for the original video. You can also select both videos manually. When comparing an individual segment, playback starts at the matching point in the original.
+Open a replacement result in the monitor and choose **Compare videos**. The workspace looks for the original video. You can also select both videos manually. When comparing an individual segment, playback starts at the matching point in the original.
 
 **Upscale** accepts images and videos. RelayVSR 2× and 4× each require matching weights and a VAE. The selected model determines the scale. SeedVR2 offers adjustable scaling. Click **Compare** to inspect details. Scroll to zoom, drag while zoomed in and double-click to reset.
 

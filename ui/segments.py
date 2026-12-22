@@ -389,7 +389,7 @@ def plan(src, frames, lengths, options, prompts):
     require(isinstance(lengths,list) and len(lengths)>=1 and
             all(type(n)==int and 5<=n for n in lengths) and sum(lengths)==frames,'请检查片段时长和总时长')
     require(isinstance(prompts,list) and all(isinstance(v,str) and '\0' not in v for v in prompts),'提示词无效')
-    require(src or options.get('fps')!='source','纯图分段请选择数值帧率')
+    require(src or options.get('fps')!='source','文字或图片分段请选择数值帧率')
     opt = {**OPTIONS, **{k:options[k] for k in OPTIONS if k in options}}
     require(type(opt['overlap'])==int and 0<=opt['overlap'] and opt['join'] in ('smart','direct','fade')
             and all(type(opt[k])==bool for k in ('anchor','scenes','follow','auto','flowColor')),'分段设置无效')
@@ -439,6 +439,45 @@ def bind_video(draft,file):
         draft['pro']['refs']=[r for r in draft['pro']['refs'] if r.get('file') in keep]
 
 
+def valid_images(files):
+    return isinstance(files,list) and all(isinstance(f,str) and re.fullmatch(
+        r'(?:[0-9a-f]{32}\.(?:png|jpg|jpeg|webp)|H3_[0-9a-f_]+\.png)',f) for f in files)
+
+
+def check_images(s,files):
+    require(valid_images(files),'片段参考图无效')
+    for f in files:s.media(f,'image')
+    return list(files)
+
+
+def clip_images(row):
+    return row.get('nextImages', (current(row) or {}).get('images',row.get('images')))
+
+
+def apply_images(d,files,video):
+    if files is None:return
+    # Retain non-image reference order, slot IDs and matching per-reference options.
+    refs=d['refs']
+    previous=[v for v in refs if v['type']=='image']
+    it=iter(files)
+    def image(f):
+        for i,v in enumerate(previous):
+            if v['file']==f:return previous.pop(i)
+        return dict(file=f,type='image')
+    result=[]
+    for v in refs:
+        if v['type']!='image':result.append(v)
+        elif (f:=next(it,None)):result.append(image(f))
+    result.extend(image(f) for f in it)
+    d['refs']=result
+    if 'refs' in d['pro']:
+        d['pro']['refs']=[v for v in d['pro']['refs'] if any(
+            r['file']==v.get('file') and r.get('slotId')==v.get('slotId') for r in result)]
+    if not video:
+        if files:d['mode']='ref'
+        else:bind_stills(d,True)
+
+
 def edit(desk, p, who):
     s = desk.s
     with s.lock:
@@ -481,19 +520,27 @@ def edit(desk, p, who):
                     all(v.strip() for v in p['prompts'])),'请输入提示词')
             require(not any(draft['pro'].get(k) for k in ('tool','window-frames','longFrames','shots','keyframes','pins')),
                     '请关闭分窗和故事板，使用普通全能参考')
-            if p.get('imageOnly') is True:
+            text_only=p.get('textOnly') is True
+            require(not (text_only and (p.get('imageOnly') or p.get('source'))),'请选择一种分段来源')
+            if text_only or p.get('imageOnly') is True:
                 file,sound='',False
                 frames=sum(p['lengths'])
-                bind_images(draft)
+                bind_stills(draft,text_only or ('clipImages' in p and not any(v['type']=='image' for v in draft['refs'])))
             else:
                 file,src = source(desk,p.get('source'))
                 bind_video(draft,file)
                 frames,sound,_ = probe(src,timeline(p.get('options',{})))
             new = plan(file,frames,p['lengths'],p.get('options',{}),p.get('prompts',[]))
+            if 'clipImages' in p:
+                pictures=p['clipImages']
+                require(isinstance(pictures,list) and len(pictures)==len(new['parts']),'片段和图片组数量不一致')
+                for part,files in zip(new['parts'],pictures):
+                    part['images']=check_images(s,files)
             require(not new['options']['flowColor'] or flow_color.available(),'请运行启动脚本 --install-flow 后重启工作台')
             if group:project.setdefault('segmentArchive',[]).insert(0,group)
             group = project['segments'] = new
             group['audio']=('source' if sound else 'none') if draft.get('forceAudio') else 'generated' if draft.get('sound') else 'none'
+            if text_only:group['textOnly']=True
             group['size']=draft['size']
         else:
             require(group and re.fullmatch('[0-9a-f]{12}',group['id']),'没有分段方案')
@@ -540,6 +587,8 @@ def edit(desk, p, who):
             indices=[]
         else:
             if op=='repair':
+                if group.get('textOnly'):bind_stills(draft,True)
+                apply_images(draft,clip_images(row),group['source'])
                 require(index and current(row) and current(rows[index-1]),'请先生成接缝两侧的片段')
                 require(draft['size']==group['size'],'请恢复分段时的分辨率')
                 draft['_repair']=bridge_spec(rows[index-1],row,timeline(group['options']),p.get('gap',12))
@@ -549,10 +598,13 @@ def edit(desk, p, who):
                 if group['source']:
                     desk.s.media(group['source'],'video')
                     bind_video(draft,group['source'])
-                else:bind_images(draft)
+                else:bind_stills(draft,group.get('textOnly',False) or
+                    ('images' in row and not any(v['type']=='image' for v in draft['refs'])))
                 require(draft['size']==group['size'],'请恢复分段时的分辨率')
             require(not any(draft['pro'].get(k) for k in ('tool','window-frames','longFrames','shots','keyframes','pins')),
                     '分段请使用普通全能参考，关闭分窗和故事板')
+            if op=='retry' and 'images' in p:
+                row['nextImages']=check_images(s,p['images'])
             if op=='retry' and 'prompt' in p:
                 require(isinstance(p['prompt'],str) and '\0' not in p['prompt'],'提示词过长')
                 row['prompt']=p['prompt']
@@ -589,6 +641,8 @@ def render(desk,pid,who,g,draft,i,prepared):
     opts=g['options']
     at=row['at']
     d = copy.deepcopy(draft)
+    files=clip_images(row)
+    apply_images(d,files,g['source'])
     d.update(frames=count,forceAudio=g['audio']=='source',sound=g['audio']=='generated',
              label=f'片段 {i+1:02}',prompt=row['prompt'].strip() or d['prompt'])
     ref = next((r for r in d['refs'] if r['file']==g['source']),None)
@@ -622,12 +676,17 @@ def render(desk,pid,who,g,draft,i,prepared):
                     ff(*source_args(path,pos,timeline(opts)),'-frames:v',1,s.IN/image)
                     d['pro']['first']=image
         if i<len(g['parts'])-1:d['pro'].pop('last',None)
+        if not g['source'] and (d['pro'].get('first') or d['pro'].get('extendSources')):
+            d['mode']='ref'
         j=queue_clip(desk,pid,who,g,d,i)
         with s.lock:
             if not j or g['stop']:return
             invalidate(g['parts'],i)
             row.update(start=start,scene=is_cut,selected=len(row['versions']))
             row['versions'].append(dict(id=j['id'],parent=parent,prompt=d['prompt']))
+            if files is not None:
+                row['versions'][-1]['images']=files
+                row.pop('nextImages',None)
             g.pop('result',None)
             g['task']=None
             desk.record(who,'片段完成',d['label'],pid,job=j['id'])
@@ -658,7 +717,12 @@ def queue_clip(desk,pid,who,g,d,i,repair=False):
         return j
 
 
-def bind_images(d):
+def bind_stills(d,text_only):
+    if text_only:
+        d.update(mode='text',refs=[],forceAudio=False)
+        for k in ('first','last','refs','ref-mask','refmod','audioFile','audioStart','audioEnd','extendSources'):
+            d['pro'].pop(k,None)
+        return
     d['refs']=[r for r in d['refs'] if r['type']=='image']
     require(d['refs'],'请在全能参考中添加图片')
     if 'refs' in d['pro']:
@@ -697,6 +761,19 @@ def repair_join(desk,pid,who,g,d,i):
         for name in names:(s.IN/name).unlink(missing_ok=True)
 
 
+def assembly_seconds(began,end,rows,jobs):
+    """Count this run once, plus earlier renders actually used in the film."""
+    keys={current(row)['id'] for row in rows}
+    keys.update(row['bridge']['id'] for row in rows if row.get('bridge',{}).get('enabled'))
+    seconds=max(0,end-began)
+    for key in keys:
+        job=jobs.get(key,{})
+        start,stop=job.get('start'),job.get('end')
+        if all(isinstance(t,(int,float)) and math.isfinite(t) for t in (start,stop)) and 0<start<stop<=began:
+            seconds+=stop-start
+    return seconds
+
+
 def merge(desk,pid,who,g,draft):
     s=desk.s
     key=datetime.now().strftime('H3_%Y%m%d_%H%M%S_')+secrets.token_hex(3)
@@ -720,7 +797,8 @@ def merge(desk,pid,who,g,draft):
             tmp.rename(dest/name)
             end=time.time()
             s.persist(dict(id=key,pid=pid,params=params,who=who,label='分段合成',outputName=name,
-                           outputDir=str(dest),start=g['began'],end=end,status='done',assembly=g['id']))
+                           outputDir=str(dest),start=g['began'],end=end,status='done',assembly=g['id'],
+                           workSeconds=assembly_seconds(g['began'],end,rows,desk.documents.jobs[pid])))
             g.update(parts=rows,result=key)
             desk.record(who,'合成完成',name,pid,job=key)
     finally:tmp.unlink(missing_ok=True)
@@ -783,6 +861,9 @@ def validate_document(project):
         require(expected['options']=={**OPTIONS,**g['options']} and g['audio'] in ('source','none','generated')
                 and type(g['index'])==int and 0<=g['index']<len(rows),'分段设置无效')
         for i,(r,e) in enumerate(zip(rows,expected['parts'])):
+            for record in [r,*r['versions']]:
+                for field in ('images','nextImages'):
+                    require(field not in record or valid_images(record[field]),'片段参考图无效')
             if r.get('bridge'):
                 b=r['bridge']
                 require(i and type(b['enabled'])==bool and re.fullmatch('H3_[0-9a-f_]+',b['id']) and b==dict(

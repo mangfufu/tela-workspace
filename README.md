@@ -26,7 +26,7 @@ Use [Tela](https://github.com/sfumato-ai/tela) in your browser to generate image
 
 ## Render clips
 
-Start with a reference image or video. Split by seconds or drag the cuts, then describe the action for each clip. The monitor shows up to three clips and follows the active render. Retry just the clip you want to change and pick your favorite take for each part.
+In **Video → Parameters**, choose **Single video**, **Windowed** or **Segments**. Use Windowed to process one long video in overlapping windows. Use Segments to change prompts or reference images between clips, retry individual clips and choose takes before merging.
 
 ![Three clip monitors with prompt and overlap controls for the selected clip](docs/images/segments-en.png)
 
@@ -121,15 +121,17 @@ Try the scene from the [demo](#flower-demo). Describe the setting and camera in 
 
 > A fixed close shot in natural daylight by a window. Seated at a wooden table, she sorts white daisies, places one in a blue vase and gently turns the vase. Relaxed movements in one continuous take.
 
-**Start from images.** Add images in video reference mode and open **Clips**. If you already have a sequence, select **New from images**. Set the total duration and timeline FPS. Enter a clip duration and choose **Split by seconds**. For example, split 15 seconds into four 3.75-second clips.
+In **Video → Parameters → Segments**, choose **Freeform**. Start with a prompt alone or add a shared image in reference mode. Set the total duration and timeline FPS, enter a clip duration and click **Split**. For example, split 15 seconds into four 3.75-second clips.
 
-**Start from video.** Open a video from the library or history and click **Clips** in the monitor. Pick a timeline frame rate or choose **Source** to match the original. Split by seconds and drag cuts to fine-tune timing. The monitor shows up to three clips. Use the arrows to move one clip at a time.
+Select a clip in the monitor to edit its prompt and reference images below. Each card shows whether it uses the main prompt or a clip prompt. The monitor shows up to three clips. Use the arrows to move one clip at a time.
+
+**From video**　Open the source in the library or history, then choose **Parameters → Segments → From video**. Choose **Source** to match its frame rate. Split by seconds and drag cuts to fine-tune timing.
 
 Each clip receives its own range of the original video and keeps auxiliary references. Leave a clip prompt blank to inherit the main prompt. **Overlap** gives adjacent clips a shared span for a smart cut or dissolve. Faces and motion can still change across a cut.
 
 For the demo, select **Multi-frame**, set the timeline to 24 fps and enable **Overlap** at 1.625 seconds (39 frames). Each subsequent clip uses the previous clip’s final frames. The merged video counts the overlap once.
 
-Click **Render all** to process clips in order. Retry individual clips, select the takes you want and set the output frame rate, encoder and quality. Click **Merge**, then switch between **Film** and **Clips** to review the result.
+Click **Render all** to process clips in order. Retry individual clips, select the takes you want and set the output frame rate, encoder and quality. Click **Merge**, then switch between **Preview result** and **Edit clips** to review the result.
 
 **Check the cuts.** Merge with smart cuts first. If the hand jumps, select the clip after the cut, choose **Repair join**, preview it and enable **Apply on merge**. If only the petals or tabletop change brightness, keep the clips and merge again with **Motion-guided color**.
 
@@ -145,7 +147,7 @@ Monitors start blank when you open or reload the workspace. History thumbnails r
 
 **Upscale** accepts images and videos. RelayVSR 2× and 4× each require matching weights and a VAE. The selected model determines the scale. SeedVR2 offers adjustable scaling. Click **Compare** to inspect details. Scroll to zoom, drag while zoomed in and double-click to reset.
 
-Open a replacement result in the monitor and choose **Compare**. The workspace looks for the original video. You can also select both videos manually. When comparing an individual segment, playback starts at the matching point in the original.
+Open a replacement result in the monitor and choose **Compare videos**. The workspace looks for the original video. You can also select both videos manually. When comparing an individual segment, playback starts at the matching point in the original.
 
 Videos support **Wipe**, **Side by side** and **Stacked** layouts. Click **Export** to select the frame rate, encoder, CRF and pixel format for the MP4. Wipe exports keep the current divider position. The export ends with the shorter clip and uses audio from the original when available, otherwise from the result.
 
@@ -162,7 +164,7 @@ Click a project name to switch projects or its folder icon to browse files. To c
 <details>
 <summary>Preview and GPU memory</summary>
 
-Video, Images and Upscale each show their own progress and results. Enable H3 live previews at the bottom of **Parameters**. Previewing can load a separate model and use more VRAM. Ideogram shows sampling progress. Once jobs finish, click **Free VRAM** in the status bar to unload models while keeping the workspace open.
+Video, Images and Upscale each show their own progress and results. Enable H3 live previews at the bottom of **Parameters**. Tela 0.5.26 supports H3 video previews in the model service. Workspace shows a notice when a preview requires a separate render. Ideogram shows sampling progress. Once jobs finish, click **Free VRAM** in the status bar to unload models while keeping the workspace open.
 
 H3 and Ideogram can each keep a model loaded. If VRAM is tight, choose to unload the model after generation in **Settings → Service**.
 
@@ -209,7 +211,7 @@ To change where Tela writes caches, create a folder such as `local-ui/cache/` an
 
 The workspace checks the engine’s supported options at startup. Restart the workspace after changing Tela versions.
 
-At startup, Workspace compares the installed WebUI and Tela Engine versions with their latest stable GitHub releases. Local edits and new commits on main do not trigger update notices. **Update now** opens the workspace download or the engine release page. **Remind me later** shows the notice again on the next launch. **Skip this version** hides it until a newer version appears. You can still check either project in **Settings → Updates**.
+At startup, Workspace compares the installed WebUI and Tela Engine versions with their latest stable GitHub releases. Local edits and new commits on main do not trigger update notices. **Update now** opens the workspace download or the engine release page. **Remind me later** shows the notice again on the next launch. **Skip this version** hides it until a newer version appears. You can still check either project in **Settings → About**.
 
 The engine and the WebUI release independently. Some new engine features may need a later WebUI release. Older engines continue to use the options they support.
 
@@ -227,7 +229,7 @@ Tela Workspace is licensed under the [Apache License, Version 2.0](LICENSE).
 
 Copyright 2026 mangfufu
 
-This is an independent interface. The Tela engine and model weights are separate downloads. [Tela's license](https://github.com/sfumato-ai/tela/blob/v0.5.25/LICENSE) applies to the engine. Each model has its own terms.
+This is an independent interface. The Tela engine and model weights are separate downloads. [Tela's license](https://github.com/sfumato-ai/tela/blob/v0.5.26/LICENSE) applies to the engine. Each model has its own terms.
 
 ## Community
 

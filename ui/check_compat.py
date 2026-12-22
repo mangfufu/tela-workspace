@@ -109,6 +109,34 @@ def test_workers():
         runtime.release()
         assert a.terminate.called and b.terminate.called and not runtime.loaded()
 
+def test_0526():
+    import runtime
+    from types import SimpleNamespace
+    from PIL import Image
+    env=SimpleNamespace(VERSION='0.5.26',MODELS=Path.cwd())
+    opts={'resident':'serve','preview':'linear','idle-unload-seconds':'30','start-free':'on'}
+    j=dict(params=dict(engine=opts,prompt='sample',mode='text',pro={}))
+    args=['tela','render','--preview','linear:fps=6','-o','out.mp4']
+    assert runtime.use_service(j,env,True)
+    _,launch,body=runtime.serve_plan(env,j,args)
+    assert '--start-free' in launch and launch[launch.index('--idle-unload-seconds')+1]=='30'
+    assert body['preview']=='linear:fps=6'
+    assert runtime.serve_plan(env,j,[*args[:3],'off',*args[-2:]])[1]==launch
+    j['params']['pro']['shots']=[dict(prompt='test',frames=22)]
+    _,_,body=runtime.serve_plan(env,j,args[:-2]+['--shots','@film.json']+args[-2:])
+    assert 'prompt' not in body and body['shots'][0]['frames']==22
+    assert not runtime.shot_paths_supported(env,['--shots','@film.json','--checkpoint',str(Path.cwd()/'sub'/'a.bin')])
+    j['params']['pro']={'tool':'still'}
+    assert not runtime.use_service(j,env,True)
+    j['params']['pro']={}
+    env.VERSION='0.5.25'
+    assert not runtime.use_service(j,env,True) and not compat.supports(env,'idle-unload-seconds')
+    png=io.BytesIO()
+    Image.new('RGB',(16,16),'blue').save(png,'PNG')
+    runtime.publish_png('demo',1,png.getvalue())
+    assert Image.open(io.BytesIO(runtime.frame[2])).format=='JPEG'
+    runtime.clear_preview()
+
 def test_0525():
     import os,runtime,upscale
     from unittest.mock import Mock
@@ -218,6 +246,7 @@ def test():
     test_missing_output()
     test_serve_port()
     test_model_index()
+    test_0526()
     test_0525()
     test_workers()
     test_upscale_paths()
@@ -483,6 +512,8 @@ def test():
             Response=io.BytesIO
             posts=[]
             def reply(req,timeout):
+                if '/v1/models/' in req.full_url:
+                    return Response(json.dumps({'id':req.full_url.rsplit('/',1)[1]}).encode())
                 if req.method=='POST':
                     posts.append(json.loads(req.data))
                     return Response(b'{"id":"abc"}')
@@ -512,6 +543,22 @@ def test():
                             assert (folder/'loras'/alias).samefile(shared_files[adapter]['path'])
                     assert len(stack(posts[-1]))==2 and len(posts)==3
                     assert launch.call_count==1 and log.getvalue().count(b'reuse=1')==2
+                    with patch.object(s,'VERSION','0.5.26'):
+                        other=Path(root)/'alternate.safetensors'
+                        other.write_bytes(b'fixture')
+                        changed=list(argv)
+                        changed[changed.index('--checkpoint')+1]=str(other)
+                        for idx,cmd in enumerate([changed,changed,argv]):
+                            assert runtime.serve(s,dict(id='switch',params=params),cmd,Path(root)/f'switch{idx}.mp4',log)==0
+                        assert posts[-3]['model']==posts[-2]['model'] and 'model' not in posts[-1]
+                        assert (folder/'diffusion_models'/posts[-2]['model']).samefile(other)
+                        assert launch.call_count==1
+                        original=runtime.signature
+                        mismatch=(original[0]+['--quant','bf16'],*original[1:])
+                        assert not runtime.switch_checkpoint(original,mismatch,proc.request_models,None)
+                        alt_launch=list(original[0])
+                        alt_launch[alt_launch.index('--checkpoint')+1]=str(other)
+                        assert not runtime.switch_checkpoint(original,(alt_launch,*original[1:]),proc.request_models,lambda url:{'id':'wrong'})
                     # Cancel through the same bridge as the queue, then reuse
                     # the very same process for a successful render.
                     from urllib.error import HTTPError
@@ -606,6 +653,6 @@ def test():
         assert s.pro.valid_output_filename(n1,'.mp4') and not s.pro.valid_output_filename('../evil.mp4','.mp4')
         draft.update(mode='ref',dit='flnv',pro={'shots':[dict(frames=120,prompt='Studio')]})
         assert files['flnv']['path'] in build()
-    print('PASS: local discovery, NVFP4, custom weights, Tela 0.5.25, 0.5.24, 0.5.23, legacy CLI and preview modes')
+    print('PASS: local discovery, NVFP4, custom weights, Tela 0.5.26, 0.5.25, 0.5.24, 0.5.23, legacy CLI and preview modes')
 
 if __name__=='__main__':test()

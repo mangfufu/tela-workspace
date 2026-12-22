@@ -59,9 +59,18 @@ if __name__ == '__main__':
             assert run.call_args.args[0]==['xdg-open',str(launch.ROOT)]
         assert host.command_line(['tela','a b'])=="tela 'a b'"
         assert host.memory_gib()>0
+    with TemporaryDirectory() as tmp, patch.dict(os.environ,TELA_CUDA=''):
+        for linux in (True,False):
+            with patch.object(launch.host,'LINUX',linux):
+                for driver,build in [('579.99','cu128'),('580.11','cu134'),('570.1','cu128')]:
+                    with patch.object(launch.subprocess,'check_output',return_value=driver):
+                        launch.select_build(Path(tmp))
+                        assert build in launch.ARCHIVE and ('linux' in launch.ARCHIVE)==linux
+    with patch.dict(os.environ,TELA_CUDA='cu128'):
+        launch.select_build(Path(tmp))
     versions = {v: ('demo.zip', 'stamp') for v in ('v0.5.9', 'v0.5.23', 'v0.5.8')}
     assert launch.latest_compatible(versions) == ('v0.5.23', 'demo.zip', 'stamp')
-    with TemporaryDirectory(prefix='Tela 测试 ') as tmp, patch.dict(os.environ, TELA_HOME='',PATH=''), patch.object(Path,'home',return_value=Path(tmp)), \
+    with TemporaryDirectory(prefix='Tela 测试 ') as tmp, patch.dict(os.environ, TELA_HOME='',PATH='',TELA_CUDA='cu128'), patch.object(Path,'home',return_value=Path(tmp)), \
             patch.object(launch, 'SHA256', hashlib.sha256(fixture_data).hexdigest()):
         root = Path(tmp)
         with patch.dict(os.environ,TELA_GITHUB_MIRROR='https://mirror.example/'):

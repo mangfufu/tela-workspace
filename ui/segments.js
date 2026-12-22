@@ -1,7 +1,7 @@
 // The segment monitor is independent of the normal viewer and draft.
-window.segmentsUI=(()=>{
+window.segmentsUI=((syncAssets)=>{
  const view=$('#segmentsView'),panel=$('#segmentsPanel'),toggle=$('#segmentsToggle')
- const film=$('#sgWatch'),windows=$('#windowSettings')
+ const film=$('#sgWatch')
  const T=(zh,en)=>englishUI?en:zh
  const hz=()=>timelineRate(model?.options?.timelineFps)
  const sec=n=>+(n/hz()).toFixed(4)
@@ -17,19 +17,119 @@ window.segmentsUI=(()=>{
  const total=()=>model.parts.at(-1).end
  const still=()=>d.refs.find(r=>r.type==='image')?.file||(item(showing)?.type==='image'?showing:'')
  const monitorVideo=()=>item(showing)?.type==='video'?showing:''
+ const emptyPrompt=T('本段提示词','Clip prompt')
+ const freeLabel=T('自由分段','Freeform')
+ const clipPrompt=r=>(r.pendingPrompt??r.prompt??'').trim()
+ const sharedImages=()=>model.textOnly||(!model.source&&editing&&d.mode==='text')?[]:d.refs.filter(v=>v.type==='image').map(v=>v.file)
+ const images=r=>r.pendingImages??r.nextImages??selected(r)?.images??r.images??sharedImages()
+ const compose=$('.compose'),editor=document.createElement('section')
+ editor.id='sgEditor'
+ editor.hidden=true
+ editor.innerHTML='<div class="bar"><b id="sgCaption"></b><span class="fill"></span>'+button('Main',T('主提示词','Main prompt'))+'</div>'+
+  '<div id="sgFields"><div id="sgPictures"></div><textarea id="sgPrompt" aria-label="'+emptyPrompt+'"></textarea></div>'
+ compose.append(editor)
+ compose.querySelector('.bar').insertAdjacentHTML('afterbegin',button('Return',T('返回片段','Back to clip')))
+ function localEditor(on){
+  editor.hidden=!on
+  compose.classList.toggle('clipEditing',on)
+ }
+ $('#sgMain').onclick=()=>{localEditor(false);$('#prompt').focus()}
+ $('#sgReturn').onclick=()=>localEditor(true)
+ function promptPlaceholder(main){
+  $('#sgPrompt').placeholder=main?.trim()?T('留空时沿用主提示词','Leave blank to use the main prompt'):T('输入本段提示词…','Enter a clip prompt…')
+ }
+ function editClip(r,locked){
+  $('#sgCaption').textContent=T('第 '+(focus+1)+' 段提示词','Clip '+(focus+1)+' prompt')+'　'+sec(r.at)+' – '+sec(r.end)+' s'
+  const input=$('#sgPrompt')
+  input.disabled=locked
+  input.value=r.pendingPrompt??(locked&&model.status!=='merging'&&!model.repairing&&model.index===focus?r.prompt||d.prompt:selected(r)?.prompt??r.prompt??'')
+  promptPlaceholder(d.prompt)
+  const list=$('#sgPictures')
+  list.innerHTML=images(r).map((file,i)=>'<div class="ref" data-file="'+esc(file)+'">'+thumb({file,type:'image'})+'<button data-remove="'+i+'" title="'+T('移除本段参考图','Remove clip image')+'"'+disabled(locked)+'>'+icon('x')+'</button></div>').join('')+
+   button('AddImage',icon('plus')+T('参考图','Image'),locked)
+  $('#sgAddImage').onclick=()=>{
+   const picker=document.createElement('input')
+   picker.type='file';picker.multiple=true;picker.accept='.jpg,.jpeg,.png,.webp'
+   picker.onchange=safe(()=>uploadImages(r,picker.files))
+   picker.click()
+  }
+  list.onclick=e=>{
+   const del=e.target.closest('[data-remove]')
+   if(del&&!locked)return updateImages(r,images(r).filter((_,i)=>i!==+del.dataset.remove))
+   const file=e.target.closest('[data-file]')?.dataset.file
+   if(file)openMediaViewer(file)
+  }
+ }
+ function updateImages(r,files){
+  if(!active()||busy(model)||!model.parts.includes(r))return
+  if(editing)r.images=files
+  else r.pendingImages=files
+  if(r===model.parts[focus])editClip(r,false)
+  refreshCards()
+ }
+ function addImage(a){
+  if(!active()||editor.hidden)return false
+  if(a.type!=='image')return false
+  if(busy(model)){say(T('生成中无法修改本段参考图','Clip images are locked during rendering'));return true}
+  const r=model.parts[focus]
+  if(!images(r).includes(a.file))updateImages(r,[...images(r),a.file])
+  return true
+ }
+ async function uploadImages(r,files){
+  const pid=live.pid
+  const added=[]
+  for(const f of files){
+   if(pid!==live.pid||!model.parts.includes(r))return
+   const ext=f.name.split('.').pop().toLowerCase()
+   if(!['jpg','jpeg','png','webp'].includes(ext))throw Error(T('请选择图片','Select an image'))
+   const a=await api('/upload/'+ext,{folder:'',referenceOnly:true},f)
+   added.push(a.file)
+  }
+  await syncAssets()
+  if(pid===live.pid&&model.parts.includes(r))updateImages(r,[...images(r),...added])
+ }
+ editor.ondrop=safe(async e=>{
+  e.preventDefault();e.stopPropagation();compose.classList.remove('drag')
+  if(busy(model))return
+  const file=e.dataTransfer.getData('application/tela')
+  if(file){
+   const a=item(file)
+   if(!a||!addImage(a))say(T('请选择图片','Select an image'))
+  }else await uploadImages(model.parts[focus],e.dataTransfer.files)
+ })
+ function placeholder(r){
+  const files=images(r)
+  const pictures=files.length?'<div class="sgRefs" style="--columns:'+Math.ceil(Math.sqrt(files.length))+'">'+files.map(file=>'<img alt="" src="'+esc(url({file}))+'">').join('')+'</div>':''
+  return pictures+'<div class="sgCopy" data-raw><b></b><span></span></div>'
+ }
+ function refreshCards(){
+  if(!active()||!model||owner!==live.pid)return
+  promptPlaceholder(d.prompt)
+  if(model.source)return
+  for(const holder of view.querySelectorAll('.sgPlaceholder')){
+   const i=+holder.closest('article').dataset.index,r=model.parts[i]
+   if(!r)continue
+   const files=images(r),shown=holder.querySelectorAll('img')
+   if(files.length!==shown.length||files.some((file,n)=>shown[n].getAttribute('src')!==url({file}))){
+    holder.innerHTML=placeholder(r)
+    if(i===focus&&editing)editClip(r,false)
+   }
+   const own=clipPrompt(r),main=d.prompt?.trim()
+   const label=holder.querySelector('.sgCopy b'),copy=holder.querySelector('.sgCopy span')
+   const source=own||!main?emptyPrompt:T('主提示词','Main prompt')
+   if(label.textContent!==source)label.textContent=source
+   const text=own||main||''
+   if(copy.textContent!==text)copy.textContent=text
+  }
+ }
+ $('#prompt').addEventListener('input',refreshCards)
  const pos=i=>Math.max(0,Math.min(i,model.parts.length-3))
  const playSrc=(src,lo,hi)=>'<video playsinline preload="auto" controls data-lo="'+lo+'" data-hi="'+hi+'" src="'+esc(src)+'#t='+sec(lo)+','+sec(hi)+'"></video>'
- film.textContent=T('成片','Film')
+ const clipLabel=on=>on?T('退出分段','Exit clips'):T('分段编辑','Edit clips')
+ toggle.textContent=clipLabel(false)
+ film.textContent=T('成片预览','Preview result')
+ $('#videoCompare').textContent=T('视频对比','Compare videos')
  film.onclick=()=>watch(false)
- windows.textContent=T('分窗融合','Windowing')
- windows.onclick=()=>{
-  window.closePair?.()
-  if(active())browse()
-  if(body.classList.contains('noRight')||body.classList.contains('focus'))$('#openRightPanel').click()
-  showInspector('shotTab')
-  $('#shotPanel').scrollTop=0
-  $('#shot-window-frames')?.focus({preventScroll:true})
- }
  let loopController,watchingFilm=false
  const levels=new Map()
  function source(){
@@ -44,6 +144,7 @@ window.segmentsUI=(()=>{
   const pro={...d.pro}
   if(pro.refs)pro.refs=pro.refs.filter(r=>list.some(a=>a.file===r.file))
   set({refs:list,mode:'ref',pro},true)
+  localEditor(false)
   syncSource()
  }
  function syncSource(){
@@ -52,7 +153,7 @@ window.segmentsUI=(()=>{
   b.hidden=!source()
   const videos=d.refs.filter(r=>r.type==='video')
   b.disabled=d.mode==='ref'&&videos.some(r=>r.file===source())
-  b.textContent=b.disabled?T('已加入参考','In references'):T('加入参考','Add to references')
+  b.textContent=b.disabled?T('已加入参考','In references'):T('原片加入参考','Add source to refs')
  }
  function browse(){
   setMode(false)
@@ -73,34 +174,47 @@ window.segmentsUI=(()=>{
  }
  function syncButtons(){
   const g=group(),result=filmTarget()
+  const caption=active()&&editing&&model?.source?T('原片预览','Preview source'):T('成片预览','Preview result')
+  if(film.textContent!==caption)film.textContent=caption
   const sampling=usesSamplingMonitor(live.running)
-  toggle.disabled=!(still()||active()||monitorVideo()||latestVideo()||g||(owner===live.pid&&model))
+  toggle.disabled=false
   film.disabled=sampling||!result||!item(result)
   film.setAttribute('aria-pressed',String(!active()&&!film.disabled&&$('#videoPair').hidden&&showing===result))
-  windows.disabled=!cfg.studio.groups['长视频']?.length
  }
  function setMode(on){
-  if(on)window.closePair?.()
+  if(on){
+   window.closePair?.()
+   setWindowMode(false)
+  }
   loopController?.abort()
   view.hidden=!on
+  localEditor(on)
   refs()
   window.syncPair?.()
+  toggle.textContent=clipLabel(on)
   toggle.classList.toggle('on',on)
   toggle.setAttribute('aria-pressed',String(on))
-  $('#segmentsTab').hidden=!on
+  panel.hidden=!on
+  syncVideoMode()
   document.body.classList.toggle('segmentMode',on)
-  if(on){moving()?.pause();showInspector('segmentsTab')}
+  if(on){
+   moving()?.pause()
+   if(document.body.classList.contains('noRight')||document.body.classList.contains('focus'))$('#openRightPanel').click()
+   if($('#genPanel').hidden)showInspector('genTab')
+   $('#genPanel').scrollTop=0
+  }
   $('#cmd').disabled=on
   $('#run').disabled=on&&busy(model)
   if(!on){
    ++request
    view.replaceChildren()
-   if(!panel.hidden)showInspector('genTab')
+   panel.replaceChildren()
+   syncButtons()
   }
  }
  async function fresh(fallback=''){
   const source=monitorVideo()||fallback,pid=live.pid,id=++request
-  if(!source&&still())return freshImages()
+  if(!source&&still())return freshFree()
   if(!source)return say(T('请先在监视器打开视频','Open a video in the monitor first'))
   const stale=()=>id!==request||pid!==live.pid||source!==(monitorVideo()||fallback)
   await flush()
@@ -115,12 +229,12 @@ window.segmentsUI=(()=>{
   editing=true;manual=false;focus=offset=0
   setMode(true);divide()
  }
- function freshImages(){
-  if(!still())return say(T('请先选择参考图','Select a reference image'))
-  if(!d.refs.some(r=>r.type==='image'))set({refs:[...d.refs,{file:still(),type:'image'}],mode:'ref'},true)
+ function freshFree(){
+  if(d.mode!=='text'&&still()&&!d.refs.some(r=>r.type==='image'))set({refs:[...d.refs,{file:still(),type:'image'}],mode:'ref'},true)
+  ++request
   owner=live.pid;step=120
   const frames=Math.max(5,Number(d.frames)||240)
-  model={source:'',seconds:frames/24,options:defaults(),parts:[{at:0,end:frames}]}
+  model={source:'',monitorAtCreation:monitorVideo(),seconds:frames/24,options:defaults(),parts:[{at:0,end:frames}]}
   editing=true;manual=false;focus=offset=0
   setMode(true);divide()
  }
@@ -129,7 +243,7 @@ window.segmentsUI=(()=>{
   for(let at=0;at<n;){
    let end=Math.min(at+step,n)
    if(n-end<5)end=n
-   rows.push({at,start:at,end,prompt:''});at=end
+   rows.push({at,start:at,end,prompt:model.parts[rows.length]?.prompt||'',images:model.parts[rows.length]?.images});at=end
   }
   model.parts=rows;focus=offset=0;paint()
  }
@@ -139,22 +253,20 @@ window.segmentsUI=(()=>{
   stamp=JSON.stringify(g)
   setMode(true);paint()
  }
- toggle.onclick=safe(async()=>{
-  if(active())return setMode(false)
-  if(!monitorVideo()&&still()&&!busy(group())&&!(owner===live.pid&&model)&&!group())return freshImages()
-  if(!monitorVideo()&&!busy(group())&&latestVideo()&&latestVideo()!==group()?.result+'.mp4'&&!(editing&&owner===live.pid)){
-   return fresh(latestVideo())
-  }
+ toggle.onclick=safe(()=>active()?setMode(false):enter())
+ async function enter(){
+  if(active())return
+  if(!monitorVideo()&&!busy(group())&&!(owner===live.pid&&model)&&(!group()||(group().result&&still())))return freshFree()
   if(owner===live.pid&&model&&!busy(group())&&!monitorVideo()){
    setMode(true);paint();sync();return
   }
   if(watchingFilm&&group()?.result&&showing===group().result+'.mp4'&&model?.id===group().id&&!editing&&stamp===JSON.stringify(group())){
    setMode(true);paint();return
   }
-  if(owner===live.pid&&editing&&model?.source===monitorVideo()&&!busy(group())){setMode(true);paint();return}
+  if(owner===live.pid&&editing&&(model?.source===monitorVideo()||model?.monitorAtCreation===monitorVideo())&&!busy(group())){setMode(true);paint();return}
   if(group()&&(busy(group())||!monitorVideo()||group().source===monitorVideo()||(watchingFilm&&showing===group().result+'.mp4')))load(group())
   else await fresh()
- })
+ }
  async function action(op,data={}){
   const pid=owner,groupID=group()?.id
   await flush()
@@ -216,7 +328,7 @@ window.segmentsUI=(()=>{
   const old=v?.parent&&selected(model.parts[i-1])?.id!==v.parent
   const fix=i&&key&&selected(model.parts[i-1])&&!busy(model)?'<button data-join="'+i+'">'+(r.bridge?T('预览修复','Preview fix'):T('接缝','Join'))+'</button>':''
   const status=isRunning?'<span id="sgProgress">'+T('生成中','Rendering')+'</span>':old?T('上段已变更','Previous take changed'):r.scene?T('转场','Scene cut'):key?'V'+(r.selected+1):empty?T('待生成','Pending'):T('原片','Source')
-  return '<article data-index="'+i+'" class="'+(i===focus?'picked ':'')+(isRunning?'rendering':'')+'"><header><b>'+String(i+1).padStart(2,'0')+'</b>'+fix+'<span>'+Number(sec(r.end-r.at).toFixed(2))+' s</span><span class="fill"></span>'+status+'</header><div>'+(empty?(still()?'<img alt="" src="'+esc(url({file:still()}))+'">':''):playSrc(src,from,from+r.end-r.at))+(isRunning?'<img id="sgPreview" hidden alt="">':'')+'</div></article>'
+  return '<article data-index="'+i+'" class="'+(i===focus?'picked ':'')+(isRunning?'rendering':'')+'"><header><b>'+String(i+1).padStart(2,'0')+'</b>'+fix+'<span>'+Number(sec(r.end-r.at).toFixed(2))+' s</span><span class="fill"></span>'+status+'</header><div>'+(empty?'<div class="sgPlaceholder">'+placeholder(r)+'</div>':playSrc(src,from,from+r.end-r.at))+(isRunning?'<img id="sgPreview" hidden alt="">':'')+'</div></article>'
  }
  function ruler(){
   const visible=model.parts.slice(offset,offset+3)
@@ -310,19 +422,25 @@ window.segmentsUI=(()=>{
  function navigate(delta){
   const next=pos(offset+delta)
   if(next===offset)return
-  manual=true;offset=next;focus=Math.max(offset,Math.min(offset+2,focus));paint()
+  localEditor(true)
+  manual=true;offset=next;focus=delta>0?offset+2:offset;paint()
  }
  function pick(i){
+  localEditor(true)
   focus=i;manual=true
-  if(i<offset||i>offset+2)offset=pos(i-1)
+  if(i<offset||i>offset+2){offset=pos(i-1);paint();return}
+  $('#sgJump').value=String(i)
   for(const a of view.querySelectorAll('article'))a.classList.toggle('picked',+a.dataset.index===i)
   $('#sgRuler').innerHTML=ruler();alignCuts();settings()
  }
  function paint(){
   const rows=model.parts,count=rows.length,locked=busy(model),ready=rows.every(selected)
+  syncButtons()
   $('#run').disabled=locked
   const completed=rows.filter(selected).length
-  view.innerHTML='<div id="sgStrip">'+button('Prev','‹',!offset)+rows.slice(offset,offset+3).map((r,i)=>card(r,i+offset)).join('')+button('Next','›',offset+3>=count)+'</div><div id="sgRuler">'+ruler()+'</div><footer><span>'+completed+' / '+count+'</span><span>'+Number(sec(total()).toFixed(2))+' s</span><span class="fill"></span>'+
+  const jump='<select id="sgJump" aria-label="'+T('跳转片段','Jump to clip')+'">'+rows.map((r,i)=>'<option value="'+i+'"'+(i===focus?' selected':'')+'>'+T('片段 ','Clip ')+(i+1)+' / '+count+'　'+sec(r.at)+' – '+sec(r.end)+' s</option>').join('')+'</select>'
+  view.innerHTML='<div id="sgStrip">'+button('Prev','‹',!offset)+rows.slice(offset,offset+3).map((r,i)=>card(r,i+offset)).join('')+button('Next','›',offset+3>=count)+'</div><div id="sgRuler">'+ruler()+'</div><footer>'+jump+'<span>'+T('已完成 ','Done ')+completed+' / '+count+'</span><span>'+Number(sec(total()).toFixed(2))+' s</span><span class="fill"></span>'+
+    (editing&&!model.source?button('Append',icon('plus')+T('添加片段','Add clip')):'')+
     button('AddRef',T('加入参考','Add to references'))+
     button('Locate',T('定位当前段','Go to active clip'),!locked||model.status==='merging')+
     (locked?(model.status==='merging'?T('合成中','Merging'):model.stop?button('Cancel',T('正在停止','Stopping'),true):button('Pause',model.pause?T('继续','Resume'):T('本段后暂停','Pause after clip'))+button('Cancel',T('停止','Stop'))):
@@ -334,16 +452,26 @@ window.segmentsUI=(()=>{
   const on=(id,fn)=>{const b=$('#sg'+id);if(b)b.onclick=safe(fn)}
   for(const b of view.querySelectorAll('[data-join]'))b.onclick=()=>{
    pick(+b.dataset.join)
-   showInspector('segmentsTab')
+   showInspector('genTab')
    const target=$('#sgBridge')||$('#sgRepair')
    target?.scrollIntoView({block:'center'})
    target?.focus()
   }
+  $('#sgJump').onchange=e=>pick(+e.target.value)
+  $('#sgPrev').setAttribute('aria-label',T('向左浏览','Scroll left'))
+  $('#sgNext').setAttribute('aria-label',T('向右浏览','Scroll right'))
   on('Prev',()=>navigate(-1));on('Next',()=>navigate(1))
   on('Locate',()=>{manual=false;focus=model.index;offset=pos(focus-1);paint()})
+  on('Append',()=>{
+   const at=total()
+   rows.push({at,start:at,end:at+step,prompt:''})
+   model.seconds=total()/hz()
+   focus=rows.length-1;offset=pos(focus-2);localEditor(true);paint()
+   $('#sgPrompt').focus()
+  })
   on('AddRef',bindSource);syncSource()
   on('Pause',()=>action(model.pause?'resume':'pause'));on('Cancel',()=>action('cancel'))
-  on('Start',()=>submit(false));on('Resume',()=>action('resume'))
+  on('Start',()=>submit(false));on('Resume',()=>submit(false))
   on('Merge',()=>action('merge',{join:model.options.join,options:model.options,bridges:rows.filter(r=>r.bridge?.enabled).map(r=>r.bridge.id),cuts:rows.map(r=>r.manual??null)}))
   const line=$('#sgRuler')
   line.onclick=e=>{if(e.target.dataset.pick)pick(+e.target.dataset.pick)}
@@ -366,10 +494,12 @@ window.segmentsUI=(()=>{
    }
   }
   line.onlostpointercapture=()=>{if(drag){focus=drag.i-1;drag=null;paint()}}
-  settings();mirror()
+  settings();refreshCards();mirror()
  }
  let wheelAt=0
  view.addEventListener('wheel',e=>{
+  const scroll=e.target.closest('.sgCopy,.sgRefs')
+  if(e.target.closest('select')||(scroll&&scroll.scrollHeight>scroll.clientHeight))return
   e.preventDefault()
   if(Date.now()-wheelAt<220)return
   wheelAt=Date.now();navigate(Math.sign(e.deltaY||e.deltaX))
@@ -397,48 +527,58 @@ window.segmentsUI=(()=>{
   v.play().catch(()=>{})
  }
  function settings(){
+  const encodingOpen=$('#sgEncoding')?.open??false
   const rows=model.parts,r=rows[focus],o=model.options,locked=busy(model),take=selected(r)
+  editClip(r,locked)
   const row=(text,control)=>'<label><span>'+text+'</span>'+control+'</label>'
   const num=(id,n)=>'<input id="sg'+id+'" type="number" step="any" value="'+n+'">'
   const box=(k,text)=>row(text,'<input type="checkbox" data-opt="'+k+'"'+checked(o[k])+'>')
   const enc=(k,label,values)=>row(label,'<select data-encoding="'+k+'">'+values.filter(v=>v!=='source'||model.source).map(v=>'<option value="'+v+'"'+(String(o[k]??defaults()[k])===v?' selected':'')+'>'+(v==='source'?T('原片','Source'):v)+'</option>').join('')+'</select>')
   const archive=[group(),...(live.project.segmentArchive||[])].filter(Boolean)
-  const choices=archive.map(g=>'<option value="'+esc(g.id)+'"'+(g.id===model.id?' selected':'')+'>'+esc(g.source?item(g.source)?.name||g.source:T('图片参考','Image references'))+' ('+g.parts.length+') '+new Date(g.began*1000).toLocaleTimeString()+'</option>').join('')
+  const choices=archive.map(g=>'<option value="'+esc(g.id)+'"'+(g.id===model.id?' selected':'')+'>'+esc(g.source?item(g.source)?.name||g.source:freeLabel)+' ('+g.parts.length+') '+new Date(g.began*1000).toLocaleString(englishUI?'en-US':'zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})+'</option>').join('')
   const joins=['smart','direct','fade'].map((k,i)=>'<option value="'+k+'"'+(k===o.join?' selected':'')+'>'+[T('智能切点','Smart cut'),T('直接拼接','Direct'),T('叠化','Dissolve')][i]+'</option>').join('')
+  const ready=rows.every(selected)
+  const stage=editing?T('编辑分段','Editing clips'):model.status==='merging'?T('正在合成','Merging'):locked?T('正在生成','Rendering'):model.status==='error'?T('任务失败','Failed'):model.result?T('已合成','Merged'):ready?T('待合成','Ready to merge'):T('未完成','Incomplete')
+  const fallback=editing&&rows.length>1&&o.anchor&&o.carry==='multi'&&o.overlap*24/hz()<5
   panel.innerHTML=(model.error?'<p role="alert">'+esc(model.error)+'</p>':'')+
-   (choices?'<div><select id="sgGroup"'+disabled(locked)+'>'+(editing?'<option value="">'+T('新分段','New sequence')+'</option>':'')+choices+'</select></div>':'')+
-   (monitorVideo()&&monitorVideo()!==model.source?button('New',T('用监视器视频新建分段','Split monitor video'),locked):!editing?button('New',T('新分段','New'),locked):'')+
+   '<div class="sgSummary"><b id="sgStage">'+stage+'</b><span class="fill"></span>'+T(rows.length+' 段','Clips '+rows.length)+'　'+sec(total())+' s</div>'+
+   (choices?'<div><label for="sgGroup">'+T('分段记录','History')+'</label><select id="sgGroup"'+disabled(locked)+'>'+(editing?'<option value="">'+T('新分段','New sequence')+'</option>':'')+choices+'</select></div>':'')+
    '<fieldset'+disabled(locked)+'>'+
-   (still()&&(!editing||model.source)?button('Images',T('用参考图新建分段','New from images')):'')+
+   '<b id="sgSourceTitle">'+(editing?T('分段来源','Clip source'):T('新建分段','New sequence'))+'</b><div id="sgSources" role="group" aria-labelledby="sgSourceTitle">'+button('Free',freeLabel)+button('New',T('视频分段','From video'))+'</div>'+
+   (model.source?'<div class="sgFile"><span>'+T('原片','Source')+'</span><span>'+esc(item(model.source)?.name||model.source)+'</span></div>':'')+
    (editing&&!model.source?row(T('总时长（秒）','Total seconds'),num('Total',sec(total()))):'')+
    (editing?row(T('分段帧率','Timeline FPS'),num('Timeline',hz())+(model.sourceRate>0&&model.sourceRate<=1000?button('Native',T('原片','Source')):'')):row(T('分段帧率','Timeline FPS'),String(hz())))+
-   (editing?'<div>'+num('Step',sec(step))+button('Divide',T('按秒均分','Split by seconds'))+'</div>':'')+
-   '<div><b>'+T('片段 ','Clip ')+(focus+1)+'</b><span class="fill"></span>'+sec(r.at)+' – '+sec(r.end)+' s</div>'+
+   (editing?'<div><label for="sgStep">'+T('每段秒数','Seconds per clip')+'</label>'+num('Step',sec(step))+button('Divide',T('按秒均分','Split'))+'</div>':'')+
+   '<hr><div><b>'+T('片段 ','Clip ')+(focus+1)+'</b><span class="fill"></span>'+sec(r.at)+' – '+sec(r.end)+' s</div>'+
    (editing?row(T('时长（秒）','Seconds'),num('Length',sec(r.end-r.at)))+
    '<div>'+button('Split',T('拆分','Split'),r.end-r.at<10)+button('Remove',T('移除切点','Remove cut'),rows.length<2)+'</div>':'')+
-   '<label for="sgPrompt">'+T('本段提示词','Clip prompt')+'</label><textarea id="sgPrompt" rows="4" aria-describedby="sgHint">'+esc(r.pendingPrompt??(locked&&model.status!=='merging'&&!model.repairing&&model.index===focus?r.prompt||d.prompt:take?.prompt??r.prompt))+'</textarea><span id="sgHint">'+T('留空时沿用主提示词','Leave blank to use the main prompt')+'</span>'+
-   (!editing?'<div>'+(take?'<select id="sgVersion">'+r.versions.map((v,i)=>'<option value="'+i+'"'+(i===r.selected?' selected':'')+'>V'+(i+1)+'</option>').join('')+'</select><a download href="/clip/'+esc(take.id)+'.mp4">'+icon('download')+'</a>':'')+button('Retry',T('重新生成','Retry'))+'</div>':'')+
+   (!editing?'<div>'+(take?'<select id="sgVersion">'+r.versions.map((v,i)=>'<option value="'+i+'"'+(i===r.selected?' selected':'')+'>V'+(i+1)+'</option>').join('')+'</select><a download href="/clip/'+esc(take.id)+'.mp4">'+icon('download')+'</a>':'')+button('Retry',take?T('重做本段','Redo clip'):T('生成本段','Render clip'))+'</div>':'')+
    (editing?'<hr>'+row(T('衔接方式','Continuity'),'<select id="sgCarry">'+['off','single','multi'].map((k,i)=>'<option value="'+k+'"'+(o.carry===k?' selected':'')+'>'+[T('独立生成','Independent'),T('单帧锚定','First frame'),T('多帧续写','Multi-frame')][i]+'</option>').join('')+'</select>')+(model.source?box('scenes',T('识别转场','Detect cuts')):'')+box('overlap',T('重叠生成','Overlap'))+
     (o.overlap?row(T('重叠秒数','Overlap (s)'),num('Overlap',sec(o.overlap))):'')+box('auto',T('自动合成','Auto merge')):'')+
-   (editing&&o.carry==='multi'?'<small>'+T('按 24 fps 对齐，最多使用重叠区内的 ','At 24 fps, use up to ')+(o.overlap*24/hz()>=5?5+17*Math.floor((o.overlap*24/hz()-5)/17):1)+T(' 帧。少于 5 帧时使用单帧。',' frames. Below 5 frames, use one frame.')+'</small>':'')+
+   (fallback?'<p role="status">'+T('重叠不足，将使用单帧锚定','Insufficient overlap. Using first frame.')+'</p>':'')+
    (!editing&&focus&&take&&selected(rows[focus-1])?'<hr><b>'+T('接缝 ','Join ')+focus+' → '+(focus+1)+'</b>'+
     row(T('修复范围','Repair span'),'<select id="sgGap">'+[12,29,46,63].map(n=>'<option value="'+n+'"'+(n===(r.bridge?.gap??29)?' selected':'')+'>'+n+T(' 帧',' frames')+' ('+(n/24).toFixed(2)+' s)</option>').join('')+'</select>')+
-    button('Repair',T('双向修复','Repair join'))+'<small>'+T('使用上段结尾和本段开头重新生成过渡，保留原音轨。','Generate a transition using both clips. Keep original audio.')+'</small>'+
+    button('Repair',T('双向修复','Repair join'))+
     (r.bridge?'<video id="sgBridge" controls loop playsinline preload="metadata" style="width:100%;max-height:30vh" src="/clip/'+esc(r.bridge.id)+'.mp4"></video>'+
     row(T('合成时使用修复','Apply on merge'),'<input type="checkbox" id="sgUse"'+checked(r.bridge.enabled)+'>')+button('Restore',T('移除修复','Discard repair')):''):'')+
    '<hr>'+row(T('合成方式','Join'),'<select id="sgJoin">'+joins+'</select>')+
    (o.overlap||rows.some(part=>part.bridge)?row(T('颜色匹配','Color match'),'<input type="range" id="sgMatch" min="0" max="100" value="'+(o.match??0)+'"><output>'+(o.match??0)+'%</output>'):'')+
    (rows.length>1?row(T('接缝校色','Seam correction'),'<input type="range" id="sgSeamMatch" min="0" max="100" value="'+(o.seamMatch??100)+'"><output>'+(o.seamMatch??100)+'%</output>'):'')+
    (rows.length>1?box('flowColor',T('光流局部校色','Motion-guided color')):'')+
+   '<details id="sgEncoding"'+(encodingOpen?' open':'')+'><summary>'+T('导出设置','Export settings')+'</summary>'+
    enc('fps',T('成片帧率','Output FPS'),['source','23.976','24','25','29.97','30','48','50','59.94','60','120'])+
    enc('codec',T('编码器','Encoder'),['libx264','libx265'])+
    enc('preset',T('编码预设','Preset'),['ultrafast','veryfast','fast','medium','slow','veryslow'])+
-   row('CRF',num('Crf',o.crf??16))+enc('pixel',T('像素格式','Pixel format'),['yuv420p','yuv444p'])+
+   row('CRF',num('Crf',o.crf??16))+enc('pixel',T('像素格式','Pixel format'),['yuv420p','yuv444p'])+'</details>'+
    (!editing&&focus&&r.start<r.at?row(T('切点偏移（帧）','Offset (frames)'),'<input type="number" min="'+(r.start-r.at)+'" max="0" id="sgCut" placeholder="'+(r.cut??T('自动','Auto'))+'" value="'+(r.manual??'')+'">'):'')+
    (model.result&&focus?button('Seam',T('循环预览接点','Loop join')):'')+'</fieldset>'
   const on=(id,fn,event='onclick')=>{const b=$('#sg'+id);if(b)b[event]=safe(()=>fn(b))}
-  on('Images',freshImages)
-  on('New',()=>!model.source&&!monitorVideo()?freshImages():fresh(model.source))
+  const current=model.source?'New':'Free'
+  if(editing)$('#sg'+current).setAttribute('aria-pressed','true')
+  if(locked){$('#sgSourceTitle').hidden=true;$('#sgSources').hidden=true}
+  if(editing&&(current!=='New'||!monitorVideo()||monitorVideo()===model.source))$('#sg'+current).disabled=true
+  on('Free',freshFree)
+  on('New',()=>monitorVideo()||model.source?fresh(model.source):say(T('请先在监视器打开视频','Open a video in the monitor first')))
   on('Total',b=>{const n=Math.round(b.valueAsNumber*hz());if(n>=5){model.seconds=n/hz();rows.at(-1).end=n;divide()}else settings()},'onchange')
   on('Carry',b=>{o.carry=b.value;o.anchor=o.carry!=='off';if(o.carry==='multi'&&!o.overlap)o.overlap=Math.round(hz()*39/24);settings()},'onchange')
   on('Match',b=>{o.match=+b.value;b.nextElementSibling.textContent=b.value+'%';range(b)},'oninput')
@@ -465,9 +605,19 @@ window.segmentsUI=(()=>{
   }
   on('Timeline',b=>changeRate(b.valueAsNumber),'onchange')
   on('Native',()=>changeRate(+model.sourceRate.toFixed(6)))
-  on('Divide',()=>{step=Math.max(5,Math.round(+$('#sgStep').value*hz())||5);divide()})
+  on('Divide',()=>{
+   const n=Math.round($('#sgStep').valueAsNumber*hz())
+   if(!Number.isFinite(n)||n<5)return say(T('每段至少需要 5 帧','Each clip needs at least 5 frames.'))
+   step=n;divide()
+  })
   on('Length',b=>{
    const n=Math.round(+b.value*hz())
+   if(!model.source&&n>=5){
+    const delta=n-(r.end-r.at)
+    r.end+=delta
+    for(const later of rows.slice(focus+1)){later.at+=delta;later.start+=delta;later.end+=delta}
+    model.seconds=total()/hz();paint();return
+   }
    if(rows.length===1&&n>=5&&n<=total()-5){step=n;divide();return}
    if(focus===rows.length-1)change(focus,r.end-n)
    else change(focus+1,r.at+n)
@@ -481,12 +631,19 @@ window.segmentsUI=(()=>{
    const i=focus||1
    rows[i-1].end=rows[i].end;rows.splice(i,1);focus=i-1;offset=pos(offset);paint()
   })
-  on('Prompt',b=>{if(editing)r.prompt=b.value;else r.pendingPrompt=b.value},'oninput')
+  on('Prompt',b=>{
+   if(editing)r.prompt=b.value
+   else r.pendingPrompt=b.value
+   refreshCards()
+  },'oninput')
   for(const b of panel.querySelectorAll('[data-encoding]'))b.onchange=()=>o[b.dataset.encoding]=b.value
   on('Crf',b=>o.crf=b.valueAsNumber,'onchange')
   on('Join',b=>o.join=b.value,'onchange')
   on('Overlap',b=>{o.overlap=Math.max(1,Math.round(+b.value*hz())||1);b.value=sec(o.overlap);settings()},'onchange')
-  on('Retry',()=>action('retry',{index:focus,prompt:$('#sgPrompt').value}))
+  on('Retry',()=>{
+   if(!cfg.clipImages&&r.pendingImages)return say(T('请重启工作台以启用分段参考图','Restart Workspace to enable clip images'))
+   return action('retry',{index:focus,prompt:$('#sgPrompt').value,...(cfg.clipImages?{images:images(r)}:{})})
+  })
   on('Version',b=>action('select',{index:focus,version:+b.value}),'onchange')
   on('Cut',b=>r.manual=b.value===''?null:Math.min(0,Math.max(r.start-r.at,Math.round(+b.value))),'onchange')
   on('Seam',()=>watch(true))
@@ -506,11 +663,17 @@ window.segmentsUI=(()=>{
    if(model.parts.every(selected))return say(T('请选择片段重试或新建分段','Retry a clip or start a new sequence'))
    return action('resume')
   }
-  if(!d.prompt?.trim()&&model.parts.some(r=>!r.prompt.trim()))return $('#prompt').focus(),say(T('请输入提示词','Enter a prompt'))
+  const clipImages=model.parts.map(images)
+  const textOnly=!model.source&&!clipImages.some(files=>files.length)
+  if(!cfg.clipImages&&(textOnly||model.parts.some(r=>r.images)))return say(T('请重启工作台以启用分段编辑','Restart Workspace to enable clip editing'))
+  const missing=model.parts.findIndex(r=>!r.prompt?.trim())
+  if(!d.prompt?.trim()&&missing>=0){
+   pick(missing);$('#sgPrompt').focus();return say(T('请填写本段提示词或主提示词','Enter a clip or main prompt'))
+  }
   if(!model.parts.every(r=>r.end-r.at>=5))return say(T('请检查片段时长','Check clip lengths'))
   submitting=true
   try{
-   await action('start',{imageOnly:!model.source,source:model.source,lengths:model.parts.map(r=>r.end-r.at),prompts:model.parts.map(r=>r.prompt),options:model.options})
+   await action('start',{...(cfg.clipImages?{clipImages}:{}),textOnly,imageOnly:!model.source&&!textOnly,source:model.source,lengths:model.parts.map(r=>r.end-r.at),prompts:model.parts.map(r=>r.prompt),options:model.options})
   }finally{submitting=false}
  }
  async function open(id,index){
@@ -535,5 +698,5 @@ window.segmentsUI=(()=>{
   }else return false
   return true
  }
- return {leave(){if(active())setMode(false)},sync,syncButtons,active,submit,open,shortcut,source,browse,monitorChanged(file){watchingFilm=!!group()?.result&&file===group().result+'.mp4'}}
-})()
+ return {addImage,refreshCards,enter,leave(){if(active())setMode(false);else ++request},sync,syncButtons,active,submit,open,shortcut,source,browse,monitorChanged(file){watchingFilm=!!group()?.result&&file===group().result+'.mp4'}}
+})(()=>sync(true))

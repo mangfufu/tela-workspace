@@ -6,7 +6,7 @@ import production as pro
 FILE='project.tela'
 ASSETS='素材'
 OUTPUTS='成片'
-JOB_FIELDS=('id','status','label','who','start','end','duration','outputName','params','outputSubdir','segment','assembly')
+JOB_FIELDS=('id','status','label','who','start','end','duration','outputName','params','outputSubdir','segment','assembly','workSeconds')
 PROJECT_FIELDS=('name','rev','draft','inactiveDraft','folders','media','hidden','locations','archived','segments','segmentArchive')
 
 def folder(project):

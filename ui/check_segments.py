@@ -21,6 +21,7 @@ def simulate(j,args):
 
 
 def check_export(desk):
+    import json
     import compare_export as compare
     first,second='c'*32+'.avi','d'*32+'.mkv'
     for file in (first,second):
@@ -31,6 +32,36 @@ def check_export(desk):
         assert seg.run('ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=codec_name,pix_fmt','-of','csv=p=0',path).strip()==b'hevc,yuv444p'
     compare.export(desk,dict(pid='local',original=first,output=second,layout='horizontal',
                   encoding=dict(codec='libx265',preset='ultrafast',pixel='yuv444p',crf=23)),verify)
+
+    # A fractional output rate plus an audio track previously padded a 15 s MP4
+    # well past the end of its 449 frames, depending on encoder throughput.
+    original, result = 'e'*32+'.mp4', 'f'*32+'.mp4'
+    seg.ff('-f','lavfi','-i','testsrc2=duration=17:size=160x96:rate=30',
+           '-f','lavfi','-i','sine=sample_rate=44100:duration=32','-c:v','libx264','-c:a','aac',s.IN/original)
+    seg.ff('-f','lavfi','-i','testsrc2=duration=15:size=160x96:rate=449/15','-c:v','libx264',s.IN/result)
+    for file in (original,result):
+        desk.uploaded('local','Test',dict(file=file,type='video',name=file))
+    def timing(path,seconds=15,frames=449):
+        info=json.loads(seg.run('ffprobe','-v','error','-show_entries',
+            'stream=codec_type,duration,nb_frames:format=duration','-of','json',path))
+        streams={v['codec_type']:v for v in info['streams']}
+        assert int(streams['video']['nb_frames'])==frames,info
+        for track in (streams['video'],streams['audio'],info['format']):
+            assert abs(float(track['duration'])-seconds)<.002,info
+    for layout in ('horizontal','vertical','wipe'):
+        compare.export(desk,dict(pid='local',original=original,output=result,layout=layout,start=1),timing)
+    # Only the source video is offset. Keep the short result audio and pad it.
+    silent,short='8'*32+'.mp4','9'*32+'.mp4'
+    seg.ff('-i',s.IN/original,'-c:v','copy','-an',s.IN/silent)
+    desk.uploaded('local','Test',dict(file=silent,type='video',name=silent))
+    seg.ff('-f','lavfi','-i','testsrc2=duration=4:size=160x96:rate=24',
+           '-f','lavfi','-i','sine=duration=0.25','-c:v','libx264','-c:a','aac',s.IN/short)
+    desk.uploaded('local','Test',dict(file=short,type='video',name=short))
+    def fallback(path):
+        timing(path,2,48)
+        samples=seg.run('ffmpeg','-v','error','-i',path,'-t','0.2','-f','s16le','-')
+        assert any(samples)
+    compare.export(desk,dict(pid='local',original=silent,output=short,layout='vertical',start=15),fallback)
 
 
 def check():
@@ -70,6 +101,8 @@ def check():
                 desk.uploaded('local','Test',dict(file=still,type='image',name='Still.png'))
                 return browser(desk)
             g=send('start',source=file,lengths=[96,192,72,120],options=dict(auto=True))
+            film=desk.documents.jobs['local'][g['result']]
+            assert film['workSeconds']==film['end']-film['start']
             assert desk.project['draft']['refs']==[]
             assert seg.edit(desk,dict(pid='local',rev=desk.project['rev'],act='probe',source=g['result']+'.mp4'),'Test')['frames']==480
             assert [r['start'] for r in g['parts']]==[0,84,276,348]
@@ -86,6 +119,11 @@ def check():
             send('select',index=1,version=0)
             for mode in ('direct','fade'):
                 send('merge',join=mode,options={'fps':'source','preset':'veryfast','crf':20})
+                jobs=desk.documents.jobs['local']
+                film=jobs[g['result']]
+                selected=[jobs[seg.current(r)['id']] for r in g['parts']]
+                expected=film['end']-film['start']+sum(j['end']-j['start'] for j in selected)
+                assert abs(film['workSeconds']-expected)<1e-6
                 import compare_export
                 assert compare_export.video_info(s.clip_path(g['result']+'.mp4'))[2]=='30/1'
                 assert seg.probe(s.clip_path(g['result']+'.mp4'))[:2]==(480,True)
@@ -158,6 +196,22 @@ def check():
             send('repair',index=1,gap=29)
             send('retry',index=0)
             assert 'bridge' not in images['parts'][1]
+            text_group=send('start',textOnly=True,lengths=[96,96],prompts=['A','B'],options=dict(carry='multi',overlap=39))
+            assert text_group['textOnly'] and desk.project['draft']['refs'][0]['file']==still
+            for i,row in enumerate(text_group['parts']):
+                argv=next(j['argv'] for j in s.history() if j['id']==seg.current(row)['id'])
+                assert '--ref' not in argv and ('--extend' in argv)==bool(i)
+            send('retry',index=0)
+            seg.validate_document(desk.project)
+            mixed=send('start',textOnly=True,clipImages=[[],[still],[]],lengths=[48]*3,options=dict(carry='multi',overlap=22))
+            for i,row in enumerate(mixed['parts']):
+                job=next(j for j in s.history() if j['id']==seg.current(row)['id'])
+                assert ('--ref' in job['argv'])==(i==1)
+                assert ('--extend' in job['argv'])==(i>0)
+            send('retry',index=1,images=[])
+            assert seg.current(mixed['parts'][1])['images']==[]
+            assert mixed['parts'][1]['versions'][0]['images']==[still]
+            seg.validate_document(desk.project)
             # Synthetic cast, same stable background. Never correct a missing overlap.
             pair=[s.DATA/(c+'.mp4') for c in ('808080','8c8583')]
             for path in pair:
@@ -222,22 +276,73 @@ def browser(desk):
                     const r=b.getBoundingClientRect()
                     return [b.id,r.left,r.top,r.width,r.height]
                 })""")
-                assert [b[0] for b in buttons]==['segmentsToggle','sgWatch','videoCompare','windowSettings']
+                assert [b[0] for b in buttons]==['segmentsToggle','sgWatch','videoCompare']
                 assert all(b[3]>0 and b[4]>0 for b in buttons),buttons
                 return buttons
             positions=toolbar()
-            assert controls.all_inner_texts()==(['Clips','Film','Compare','Windowing'] if lang=='en-US' else ['分段','成片','对比','分窗融合'])
+            if not desk.project.get('segments'):
+                page.click('#segmentsToggle')
+                assert page.locator('#sgFree').get_attribute('aria-pressed')=='true'
+                assert page.locator('#sgTotal').is_visible()
+                page.click('#segmentsToggle')
+            assert controls.all_inner_texts()==(['Edit clips','Preview result','Compare videos'] if lang=='en-US' else ['分段编辑','成片预览','视频对比'])
             assert page.locator('#sgWatch').is_disabled()
             assert page.locator('#videoCompare').is_disabled()
             page.evaluate('file=>viewMedia(file)',desk.project['draft']['view'])
             page.click('#segmentsToggle')
             page.wait_for_selector('#sgNext')
+            assert page.inner_text('#sgWatch')==('Preview source' if lang=='en-US' else '原片预览')
+            assert page.locator('#run').is_hidden() and page.locator('#sgStart').is_visible()
+            assert page.locator('#sgStage').inner_text()==('Editing clips' if lang=='en-US' else '编辑分段')
+            assert page.locator('#sgEncoding summary').is_visible()
+            assert page.locator('#sgCrf').is_hidden()
+            page.click('#sgEncoding summary')
+            page.wait_for_selector('#sgCrf:visible')
+            page.select_option('#sgCarry','off')
+            assert page.locator('#sgCrf').is_visible()
+            for mode in ('off','single','multi'):
+                page.select_option('#sgCarry',mode)
+                assert page.input_value('#sgCarry')==mode
+                assert not page.locator('#segmentsPanel small, #segmentsPanel [role=status]').count()
+            overlap=page.input_value('#sgOverlap')
+            page.fill('#sgOverlap','0.01')
+            page.press('#sgOverlap','Tab')
+            page.wait_for_selector('#segmentsPanel [role=status]')
+            page.fill('#sgOverlap',overlap)
+            page.press('#sgOverlap','Tab')
+            assert not page.locator('#segmentsPanel [role=status]').count()
+            page.click('#sgEncoding summary')
+            assert page.inner_text('#segmentsToggle')==('Exit clips' if lang=='en-US' else '退出分段')
+            assert not page.locator('#windowSettings').count()
+            assert page.inner_text('#sgSourceTitle')==('Clip source' if lang=='en-US' else '分段来源')
+            assert page.locator('#sgSources button').all_inner_texts()==(['Freeform','From video'] if lang=='en-US' else ['自由分段','视频分段'])
+            assert page.eval_on_selector('#sgSources','''el=>{
+                const original=el.style.width
+                el.style.width='220px'
+                const ok=el.scrollWidth<=el.clientWidth && [...el.children].every(b=>b.scrollWidth<=b.clientWidth && b.offsetTop===el.firstElementChild.offsetTop)
+                el.style.width=original
+                return ok
+            }''')
             assert toolbar()==positions
             assert page.locator('#videoCompare').is_disabled()
-            page.click('#windowSettings')
-            page.wait_for_selector('#shot-window-frames:focus')
-            assert page.locator('#stage').is_visible() and toolbar()==positions
+            assert page.is_visible('#genPanel #segmentsPanel') and page.is_hidden('#duration')
+            assert page.is_visible('#genPanel [data-key=dit]')
+            page.click('#shotTab')
+            assert page.is_hidden('#videoMode') and page.is_hidden('#segmentsPanel')
+            assert page.locator('#segmentsView').is_visible()
+            page.click('#genTab')
+            assert page.is_checked('#videoMode [value=segments]') and page.is_hidden('#windowPanel')
+            assert page.locator('#videoMode span').all_inner_texts()==(['Single video','Windowed','Segments'] if lang=='en-US' else ['单视频','分窗融合','分段拼接'])
             page.click('#segmentsToggle')
+            assert page.locator('#stage').is_visible() and toolbar()==positions
+            assert page.is_checked('#videoMode [value=single]') and page.is_visible('#duration')
+            page.check('#videoMode [value=window]')
+            page.fill('#shot-window-frames','85')
+            page.check('#videoMode [value=segments]')
+            page.wait_for_selector('#sgStrip article')
+            assert page.evaluate("()=>!d.pro['window-frames'] && segmentsUI.active()")
+            assert page.get_attribute('#genTab','aria-selected')=='true' and page.is_visible('#genPanel #sgSources')
+            assert page.is_hidden('#windowPanel') and page.is_hidden('#duration')
             assert page.locator('#sgStrip article').count()==3
             page.click('#sgNative')
             assert page.input_value('#sgTimeline')=='30' and float(page.input_value('#sgLength'))==5
@@ -288,6 +393,7 @@ def browser(desk):
             assert page.evaluate("()=>document.querySelector('#sgStrip article:last-of-type video').currentTime")<=20
             page.click('#sgPrev')
             if lang=='en-US':
+                page.click('#sgMain')
                 assert page.locator('#refs .sgSource').is_visible()
                 page.click('#sgAddRef')
                 page.wait_for_function("()=>d.refs.length===1&&d.refs[0].file===segmentsUI.source()")
@@ -302,6 +408,9 @@ def browser(desk):
                 continue
             page.click('#sgStart')
             page.wait_for_selector('#sgMerge:enabled',timeout=30000)
+            assert page.inner_text('#sgStage')=='待合成'
+            assert page.inner_text('#sgSourceTitle')=='新建分段'
+            assert page.locator('#sgWatch').is_disabled()
             page.wait_for_function('''()=>live.project.segments.parts.every(r=>document.querySelector('.take[data-id="'+r.versions[0].id+'"] [data-sequence]'))''')
             assert page.evaluate('''()=>{
                 const g=live.project.segments, old={status:g.status,index:g.index}
@@ -339,8 +448,10 @@ def browser(desk):
             assert page.locator('#videoPair').is_hidden() and toolbar()==positions
             assert page.locator('#sgWatch').get_attribute('aria-pressed')=='true'
             page.click('#segmentsToggle')
+            assert page.inner_text('#sgStage')=='已合成'
             assert page.locator('#sgStrip article').count()==3
-            assert page.locator('#sgHint').inner_text()=='留空时沿用主提示词'
+            assert page.get_attribute('#sgPrompt','placeholder')=='留空时沿用主提示词'
+            assert not page.locator('#segmentsPanel small, #sgHint').count()
             assert page.evaluate("()=>segmentsUI.source()===live.project.segments.source")
             assert page.locator('#sgPrompt').input_value()=='Test',page.evaluate("()=>[document.querySelector('#sgPrompt').value,live.project.segments.parts.map(x=>x.versions[x.selected]?.prompt)]")
             page.click('#sgWatch')
@@ -399,12 +510,100 @@ def browser(desk):
             page.evaluate("()=>set({mode:'ref',refs:[{type:'image',file:'"+'b'*32+".png'}]},true)")
             page.evaluate('flush()')
             page.click('#segmentsToggle')
-            page.click('#sgImages')
+            page.click('#sgFree')
             page.fill('#sgTotal','10')
             page.press('#sgTotal','Tab')
             assert page.locator('#sgStrip article').count()==2
             assert page.input_value('#sgCarry')=='multi'
             assert not page.locator('#sgAddRef').is_visible()
+            first=page.locator('article[data-index="0"] .sgPlaceholder')
+            second=page.locator('article[data-index="1"] .sgPlaceholder')
+            assert first.locator('img').count()==1 and first.locator('.sgCopy span').inner_text()=='Test'
+            assert first.locator('.sgCopy b').inner_text()==('Main prompt' if lang=='en-US' else '主提示词')
+            page.fill('#sgPrompt','A close-up')
+            assert first.locator('.sgCopy b').inner_text()==('Clip prompt' if lang=='en-US' else '本段提示词')
+            page.click('#sgMain')
+            page.fill('#prompt','Main edit')
+            assert first.locator('.sgCopy span').inner_text()=='A close-up'
+            assert second.locator('.sgCopy span').inner_text()=='Main edit'
+            page.fill('#prompt','Test')
+            page.click('#sgReturn')
+            page.fill('#sgPrompt','   ')
+            assert first.locator('.sgCopy span').inner_text()=='Test'
+            page.fill('#sgPrompt','')
+            page.evaluate("()=>set({refs:[...d.refs,...d.refs]},true)")
+            assert first.locator('img').count()==2 and page.locator('#sgPictures img').count()==2
+            assert first.evaluate('''el=>[...el.querySelectorAll('img')].every(img=>{
+                const r=img.getBoundingClientRect()
+                return r.width>0 && r.height>0 && r.bottom<=el.querySelector('.sgCopy').getBoundingClientRect().top+1
+            })''')
+            page.evaluate("()=>set({refs:d.refs.slice(0,1)},true)")
+            for use_image in (True,False):
+                if not use_image:page.evaluate("()=>set({refs:[]},true)")
+                page.select_option('#sgJump','0')
+                page.fill('#sgTotal','20')
+                page.press('#sgTotal','Tab')
+                assert page.locator('#sgStrip article').count()==3
+                assert page.locator('#sgJump option').count()==4
+                page.click('#sgNext')
+                assert page.locator('#sgStrip article').first.get_attribute('data-index')=='1'
+                page.click('#sgPrev')
+                page.select_option('#sgJump','3')
+                page.wait_for_selector('#sgStrip article.picked[data-index="3"]')
+                assert page.locator('#sgPrompt').bounding_box()['y']>=page.locator('#sgStrip').bounding_box()['y']+page.locator('#sgStrip').bounding_box()['height']
+                page.fill('#sgPrompt','four')
+                assert not page.locator('#sgHint, #segmentsPanel small').count()
+                assert not page.locator('#sgPrompt:placeholder-shown').count()
+                page.select_option('#sgJump','0')
+                page.select_option('#sgJump','3')
+                assert page.input_value('#sgPrompt')=='four'
+            assert page.locator('#sgStrip img').count()==0
+            page.click('#sgAppend')
+            assert page.input_value('#sgJump')=='4'
+            page.fill('#sgPrompt','five')
+            page.fill('#sgLength','3')
+            page.press('#sgLength','Tab')
+            assert float(page.input_value('#sgTotal'))==23
+            page.select_option('#sgJump','0')
+            page.click('article[data-index="1"] .sgPlaceholder')
+            page.fill('#sgPrompt','second clip')
+            with page.expect_file_chooser() as picker:
+                page.click('#sgAddImage')
+            picker.value.set_files(str(s.IN/('b'*32+'.png')))
+            page.wait_for_selector('#sgPictures img')
+            assert page.locator('#sgPictures img').count()==1
+            assert second.locator('img').count()==1 and second.locator('.sgCopy span').inner_text()=='second clip'
+            page.click('article[data-index="0"] .sgPlaceholder')
+            assert page.locator('#sgPictures img').count()==0 and not page.input_value('#sgPrompt')
+            page.click('article[data-index="1"] .sgPlaceholder')
+            assert page.locator('#sgPictures img').count()==1 and page.input_value('#sgPrompt')=='second clip'
+            page.click('#sgPictures [data-remove]')
+            page.fill('#sgTotal','20')
+            page.press('#sgTotal','Tab')
+            page.select_option('#sgJump','3')
+            page.click('#segmentsToggle')
+            page.click('#segmentsToggle')
+            assert page.input_value('#sgPrompt')=='four' and page.input_value('#sgJump')=='3'
+            if lang=='zh-CN':
+                page.evaluate("()=>set({refs:[{type:'image',file:'"+'b'*32+".png'}]},true)")
+                assert page.locator('#sgStrip .sgRefs').count()==2
+                page.click('#sgStart')
+                page.wait_for_function("()=>live.project.segments?.source==='' && !live.project.segments.textOnly && live.project.segments.status==='done'",timeout=30000)
+                page.select_option('#sgJump','0')
+                page.click('#sgNext')
+                page.wait_for_selector('#sgStrip article[data-index="3"] video')
+                page.click('#sgPrev')
+                page.wait_for_selector('#sgStrip article[data-index="0"] video')
+                page.evaluate("()=>set({refs:[]},true)")
+                page.click('#sgFree')
+                page.fill('#sgTotal','20')
+                page.press('#sgTotal','Tab')
+                page.click('#sgStart')
+                page.wait_for_function("()=>live.project.segments?.textOnly && live.project.segments.status==='done'",timeout=30000)
+                page.click('#sgPrev')
+                page.click('#sgNext')
+                page.wait_for_selector('#sgStrip article[data-index="3"] video')
+                assert len(desk.project['segments']['parts'])==4
             page.close()
         b.close()
         assert not errors,errors

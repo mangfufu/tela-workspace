@@ -35,7 +35,7 @@ GROUPS={
  ('video-preset','编码预设','p1|p2|p3|p4|p5|p6|p7|ultrafast|superfast|veryfast|faster|fast|medium|slow|slower|veryslow|placebo','引擎默认'),
  ('crf','视频 CRF','0:51:1','16'),('pix-fmt','像素格式','yuv420p|yuv444p','yuv420p'),
  ('metadata','文件元数据','sidecar|embed|none','独立 JSON')],
- '服务与诊断':[('resident','生成后','render|serve','保留模型'),('port','本机服务端口','1024:65535:1','8765')],
+ '服务与诊断':[('resident','生成后','render|serve','保留模型'),('start-free','首次请求时加载','off|on','关闭'),('idle-unload-seconds','空闲卸载（秒）','0:31536000:1','0'),('port','本机服务端口','1024:65535:1','8765')],
  '采样与引导':[
  ('negative','负面提示词','memo','CFG 大于 1 时生效'),('shift','自定义 Shift','shift','视频 / 音频，如 6/3'),
  ('knots','采样节点','csv','逗号分隔，步数 + 1 个值'),('guidance','引导策略','guidance','off / linear / apg / tcfg'),
@@ -67,7 +67,7 @@ GROUPS={
  '结构与放大':[
  ('controlnet','ControlNet','@control','未使用'),('control','引导画面','visual','姿态 / 深度 / 边缘'),
  ('power','引导强度','0:10:0.05','1'),('start','开始比例','0:1:0.01','0'),('end','结束比例','0:1:0.01','1'),
- ('latent','潜空间放大','@latent','未使用'),('taoSteps','精修步数','1|2','2'),('taoDenoise','精修强度','0.01:1:0.01','0.5'),('splitSigma','分割 Sigma','decimal','自动'),('latentScale','放大倍率','positive','沿用目标分辨率'),('split','两段步数','split','6+2'),('target','目标分辨率','size','1920x1088')],
+ ('sameSizeRefine','原尺寸精修','off|on','关闭'),('latentSampler','二阶段采样器','word','自动'),('latent','潜空间放大','@latent','未使用'),('taoSteps','精修步数','1|2','2'),('taoDenoise','精修强度','0.01:1:0.01','0.5'),('splitSigma','分割 Sigma','decimal','自动'),('latentScale','放大倍率','positive','沿用目标分辨率'),('split','两段步数','split','6+2'),('target','目标分辨率','size','1920x1088')],
  '创作工具':[
  ('tool','任务类型','still|image|ideogram|relay|seed|remake|refmod|wav|quantize|request','常规视频'),
  ('checkpoint','专用底模','@extra','H3 Image / Ideogram / Viggle'),
@@ -281,10 +281,18 @@ def inventory(s):
             if job.get('status')=='done' and job['params'].get('pro',{}).get('tool')=='refmod':
                 found['refmod'][job['id']+'.safetensors']=str(s.job_dir(job)/label_file(job))
     return found
+def pull_recipes(s):
+    if not compat.version_at_least(s,(0,5,26)):return {}
+    try:
+        data=json.loads((s.ENGINE/'presets/recipes.json').read_text('utf8'))['recipes']
+        return {name:dict(description=row.get('description',''),license=row.get('license',{}))
+                for name,row in data.items() if re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]*',name)}
+    except (AttributeError,OSError,ValueError,KeyError,TypeError):return {}
+
 def settings(s):
     weights=inventory(s)
-    return dict(checkpointFamilies={k:catalog.family(v) for k,v in weights['extra'].items()},windowDisablesCaches=compat.version_at_least(s,(0,5,24)),taoModels=[key for key,path in weights['latent'].items() if taomate(path)],imageNegativeSupported=compat.supports(s,'prompt-neg'),ideogramMask=compat.version_at_least(s,(0,5,24)),groups=compat.settings_groups(s,GROUPS),globalGroups=GLOBAL,weights=weights,root=str(s.MODELS),
-                previewSupported=compat.supports(s,'preview'),imagePreviewSupported=compat.supports(s,'preview'),sparkSupported=compat.supports(s,'spark'),
+    return dict(pullRecipes=pull_recipes(s),checkpointFamilies={k:catalog.family(v) for k,v in weights['extra'].items()},windowDisablesCaches=compat.version_at_least(s,(0,5,24)),taoModels=[key for key,path in weights['latent'].items() if taomate(path)],imageNegativeSupported=compat.supports(s,'prompt-neg'),ideogramMask=compat.version_at_least(s,(0,5,24)),groups=compat.settings_groups(s,GROUPS),globalGroups=GLOBAL,weights=weights,root=str(s.MODELS),
+                servePreview=compat.supports(s,'serve-preview'),previewSupported=compat.supports(s,'preview'),imagePreviewSupported=compat.supports(s,'preview'),sparkSupported=compat.supports(s,'spark'),
                 spectralSupported=compat.supports(s,'spectral'),spectralSpeed=compat.supports(s,'spectral-speed'),serveLoraSupported=compat.supports(s,'serve-lora'),
                 residentSupported=compat.supports(s,'resident'),detected=bool(getattr(s,'CAPS',None)))
 def extension(p):
@@ -518,7 +526,7 @@ def decorate(s,p,key,files,args,dst):
         need(x.get('diff-diffusion')!='on','Spectral 不能与差分扩散同时开启')
         need(not any(x.get(k) for k in ('canvas','mask')) and x.get('facefix')!='on','Spectral 不能与重绘或面部修复同时开启')
         need(not x.get('controlnet'),'Spectral 不能与 ControlNet 同时开启')
-        need(not x.get('latent'),'Spectral 不能与潜空间放大同时开启')
+        need(not x.get('latent') or x.get('sameSizeRefine')=='on','Spectral 不能与潜空间放大同时开启')
         need(not (x.get('keyframe-until') and float(x['keyframe-until'])>0),'Spectral 不能与约束结束比例同时开启')
         need(not (x.get('denoise') and float(x['denoise'])<1),'Spectral 需要完整去噪')
         mode_name,sep,tail=spectral.lower().partition(':')
@@ -542,7 +550,15 @@ def decorate(s,p,key,files,args,dst):
             file=weights[flag].get(name)
             need(file and (not sep or re.fullmatch(r'-?\d+(?:\.\d+)?(?::hold)?' if flag=='dial' else r'\d+(?:\.\d+)?(?::\d+)?',spec)),'请检查文件名和强度 '+name)
             args+=['--'+flag,file+sep+spec]
-    if x.get('latent'):
+    same=x.get('sameSizeRefine')=='on'
+    if same or x.get('latentSampler'):
+        need(compat.version_at_least(s,(0,5,26)),'二阶段采样设置需要 Tela 0.5.26+')
+    if same:
+        spec='none:denoise='+x.get('taoDenoise','0.5')
+        if x.get('taoSteps'):spec+=':steps='+x['taoSteps']
+        if x.get('latentSampler'):spec+=':sampler='+x['latentSampler']
+        put('latent-upscaler',spec)
+    elif x.get('latent'):
         if taomate(weight('latent')):
             need(compat.supports(s,'taoSteps'),'TaoMate-RefVSR requires Tela 0.5.24+')
             spec=':denoise='+x.get('taoDenoise','0.5')+':steps='+x.get('taoSteps','2')
@@ -551,6 +567,7 @@ def decorate(s,p,key,files,args,dst):
             spec=':'+x.get('split','6+2')+':size='+x.get('target','1920x1088')
         if x.get('latentScale'):spec=spec.split(':size=')[0].removesuffix(':x2')+':x'+x['latentScale']
         if x.get('splitSigma') and not taomate(weight('latent')):spec+=':split='+x['splitSigma']
+        if x.get('latentSampler'):spec+=':sampler='+x['latentSampler']
         put('latent-upscaler',weight('latent')+spec)
     if x.get('longFrames'):
         need(x.get('window-frames') and mode!='dub','长视频需要设置分窗帧数')
@@ -624,7 +641,7 @@ def decorate(s,p,key,files,args,dst):
             if 'cfg' in shot:s.number(shot['cfg'],0,3.4028234e38,'镜头 CFG')
         put('shots','@'+str(s.JOBS/(key+'.shots.json')))
     if compat.supports(s,'metadata'):put('metadata',e.get('metadata','sidecar'))
-    put('prompt','@'+str(s.JOBS/(key+'.txt')))
+    if not x.get('shots'):put('prompt','@'+str(s.JOBS/(key+'.txt')))
     return finish()
 def supporting(s,p,key):
     x=p.get('pro',{})

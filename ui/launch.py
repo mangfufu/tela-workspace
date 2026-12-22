@@ -4,7 +4,7 @@ import os
 import platform
 import tarfile
 import host
-from tela_versions import WINDOWS_X64, LINUX_X64
+from tela_versions import WINDOWS_X64, LINUX_X64, CUDA134
 from pathlib import Path
 import shutil
 import subprocess
@@ -103,6 +103,27 @@ def unpack_linux(archive, dest):
         path.symlink_to(name)
 
 
+def select_build(root):
+    global ARCHIVE,SHA256,URL
+    _,archive,digest=latest_compatible(LINUX_X64 if host.LINUX else WINDOWS_X64)
+    if VERSION!='v0.5.26':return
+    newer=CUDA134['linux' if host.LINUX else 'windows']
+    choice=os.environ.get('TELA_CUDA','').lower()
+    if not choice:
+        if (root/archive).is_file():choice='cu128'
+        elif (root/newer[0]).is_file():choice='cu134'
+        else:
+            try:
+                driver=subprocess.check_output(['nvidia-smi','--query-gpu=driver_version','--format=csv,noheader'],
+                    timeout=5,text=True,stderr=subprocess.DEVNULL,creationflags=host.NO_WINDOW)
+                if int(driver.split('.')[0])>=580:choice='cu134'
+            except (OSError,ValueError,subprocess.TimeoutExpired,subprocess.CalledProcessError):pass
+    selected=newer if choice=='cu134' else (archive,digest)
+    if ARCHIVE==selected[0]:return
+    ARCHIVE,SHA256=selected
+    URL=f'https://github.com/sfumato-ai/tela/releases/download/{VERSION}/{ARCHIVE}'
+
+
 def install(root):
     runtime = root / 'runtime'
     target = runtime / 'tela'
@@ -151,6 +172,7 @@ def engine(root):
         if (path / host.PROGRAM).is_file() and os.access(path / host.PROGRAM, os.X_OK):
             return path
     try:
+        select_build(root)
         return install(root)
     except (OSError, zipfile.BadZipFile, tarfile.TarError, RuntimeError) as exc:
         raise RuntimeError(f'{exc}\n{URL}\nSave {ARCHIVE} next to the launcher and retry.\n将 {ARCHIVE} 放在启动脚本旁边，然后重试。') from exc

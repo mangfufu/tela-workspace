@@ -43,6 +43,9 @@ def supports(s,key):
         return key in caps['flags'] if caps else version_at_least(s,(0,5,25))
     if key=='hf-cache':
         return 'hf-cache' in caps.get('features',()) if caps else version_at_least(s,(0,5,25))
+    if key in ('latentSampler','sameSizeRefine'):return version_at_least(s,(0,5,26))
+    if key in ('serve-preview','start-free','idle-unload-seconds'):
+        return version_at_least(s,(0,5,26)) and supports(s,'resident')
     if key=='preview-image':return supports(s,'preview')
     if key in ('taoSteps','taoDenoise','spectral-speed','liteca'):
         return version_at_least(s,(0,5,24))
@@ -82,7 +85,8 @@ def resident_pro(s,pro):
     active={k for k,v in pro.items() if v not in (None,'',[],{},False)}
     if version_at_least(s,(0,5,24)):
         if any(int(pro.get(k) or 0)>256 for k in ('feather','grow')) or pro.get('hessians')=='on':return False
-        if active & {'shots','plato-key','dwd-adapter','preset','rawRequest','nativeFrom','previewPath','latentCanvas'}:return False
+        if 'shots' in active and not supports(s,'serve-preview'):return False
+        if active & {'plato-key','dwd-adapter','preset','rawRequest','nativeFrom','previewPath','latentCanvas'}:return False
         if pro.get('tool') in ('refmod','wav','seed','relay'):return False
         if pro.get('tool') in ('quantize','request') or (pro.get('tool')=='ideogram' and pro.get('area')):return False
         return not pro.get('extraLoras') or supports(s,'serve-lora')
