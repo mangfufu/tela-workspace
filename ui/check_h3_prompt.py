@@ -39,33 +39,6 @@ def check_formats():
     p['refs']=[dict(type='video',file='v'),dict(type='audio',file='b'),dict(type='image',file='a')]
     with patch('segments.probe',return_value=(5,True,None)):
         assert '<Audio 2>抬头' in h3.compose(p,lambda *args:None)
-    p.update(mode='text',prompt=source)
-    result=format_prompt()
-    box=h3.PromptInbox()
-    box.control('p','first','A')
-    ticket=box.submit('p',result,5,{})
-    key=ticket['id']
-    assert not box.notice('other','first') and not box.notice('p','second')
-    def op(session,action,**extra):
-        return box.agent('p',session,'A',dict(action=action,id=key,**extra))
-    def reject(*args,**kw):
-        try:op(*args,**kw)
-        except ValueError:return
-        raise AssertionError('Invalid operation was accepted')
-    reject('second','take')
-    assert op('first','wait',seconds=0)['prompt']==result
-    reject('second','reply',text=result)
-    reject('first','reply',text=result.replace('02.125','02.999'))
-    assert op('first','reply',text=result)['delivered']
-    assert box.browser(dict(ticket,pid='p',act='poll'))['prompt']==result
-    reject('first','reply',text=result)
-    ticket=box.submit('p',result,5,{})
-    key=ticket['id']
-    token=box.browser(dict(ticket,pid='p',act='share'))['id']
-    assert box.agent('p','second','A',dict(action='take',id=token))['id']==key
-    reject('first','reply',text=result)
-    box.browser(dict(ticket,pid='p',act='cancel'))
-    reject('second','reply',text=result)
 
 def browser(page,server):
     p=page
@@ -80,6 +53,7 @@ def browser(page,server):
     preview()
     assert 'Morning light' in p.input_value('#h3Output')
     assert p.evaluate("document.activeElement.matches('.h3Shot>textarea')")
+    assert p.locator('.h3Foot button').count()==1
     p.fill('#h3Output','Manual version')
     p.fill('.h3Shot>textarea','Late afternoon')
     preview()
@@ -282,47 +256,14 @@ def browser(page,server):
     p.click('#entry [data-revert]')
     assert p.evaluate('d.frames')==120
     assert p.input_value('#prompt').startswith('@「')
-    # Real browser, HTTP MCP transport and a disposable agent session.
-    from http.client import HTTPConnection
-    from urllib.parse import urlparse
-    import json
-    def rpc(method,sid=None,**params):
-        conn=HTTPConnection('127.0.0.1',urlparse(server.URL).port,timeout=5)
-        headers={'Content-Type':'application/json'}
-        if sid:headers['Mcp-Session-Id']=sid
-        conn.request('POST','/mcp',json.dumps(dict(jsonrpc='2.0',id=1,method=method,params=params)),headers)
-        res=conn.getresponse()
-        result=json.loads(res.read())['result']
-        conn.close()
-        if not sid:return res.getheader('Mcp-Session-Id')
-        assert not result['isError'],result
-        return json.loads(result['content'][0]['text'])
-    a,b=[rpc('initialize',protocolVersion='2025-11-25',clientInfo={'name':'Same name'}) for _ in range(2)]
-    def call(session,tool='prompt',**args):
-        return rpc('tools/call',session,name='tela_'+tool,arguments=args)
-    live=call(a,'status')
-    call(a,'write',pid=live['pid'],rev=live['rev'],operation='edit',data=dict(changes=dict(prompt=p.input_value('#prompt'))))
-    assert not p.locator('#entry [data-optimize]').count()
+    # Preview edits stay local until Apply, and Revert restores the original.
     p.click('#entry [data-template]')
     p.fill('#h3Duration','7.5')
     preview()
     p.fill('#h3-summary','Keep the original framing.')
     before=p.input_value('#h3Output')
-    p.click('#h3Optimize')
-    p.locator('#h3Share').wait_for(timeout=4000)
-    assert p.locator('#h3Apply').is_disabled()
-    p.click('#h3Optimize')
-    assert p.input_value('#h3Output')==before and p.locator('#h3Apply').is_enabled()
-    p.click('#h3Optimize')
-    p.locator('#h3Share').wait_for(timeout=4000)
-    assert 'promptRequest' not in call(b,'status')
-    key=call(a,'status')['promptRequest']['id']
-    msg=call(a,action='take',id=key)
-    assert msg['seconds']==7.5
-    assert msg['prompt']==before
-    assert '转头' in msg['prompt']
-    assert call(a,action='reply',id=key,text=msg['prompt'].replace('转头','turns'))['delivered']
-    preview()
+    assert 'Keep the original framing.' in before and '转头' in before
+    p.fill('#h3Output',before.replace('转头','turns'))
     assert 'turns' in p.input_value('#h3Output') and 'turns' not in p.input_value('#prompt')
     p.click('#h3Apply')
     assert 'turns' in p.input_value('#prompt')
@@ -346,4 +287,4 @@ def browser(page,server):
 
 if __name__=='__main__':
     check_formats()
-    print('PASS H3 prompt formatting and session routing, handoff and cancellation')
+    print('PASS H3 prompt formatting and reference bindings')

@@ -9,7 +9,6 @@ from concurrent.futures import ThreadPoolExecutor
 from host import LOCAL_URL as BASE
 AGENT='MCP'
 endpoint=ContextVar('endpoint',default=None)
-stdio_session=secrets.token_hex(24)
 GET='live state history tasks current guide updates doctor preview'.split()
 POST='project-open project-info segments studio browse-output output-folder upscale-check upscale render check clear-history library bins edit project pause manual note cancel folder'.split()
 SCHEMA={'type':'object'}
@@ -38,8 +37,6 @@ tool('import','Import a local media file into the project. Use edit to add the r
      dict(**WRITE,path=STR,folder=STR,temporary=BOOL),['pid','rev','path'])
 tool('wait','Wait locally for a job or a segment group, returning only terminal state or timeout. Default 1800 seconds for Codex, 45 otherwise. Pass a larger seconds value when the client allows.',
      dict(id=STR,group=STR,seconds=INT,pid=STR))
-tool('prompt','Handle a user-requested H3 rewrite in this session. wait for the next click, take the id from promptRequest or a user handoff, then reply with id and text. Does not render or change the draft.',
-     dict(action=enum(['wait','take','reply']),id=STR,text=STR,seconds=INT),['action'])
 tool('tabs','List connected Workspace browser tabs. Reload the webpage once after a server update.',{})
 tool('ui','Operate the live webpage including settings, font size, dialogs and monitor. List first, then target any visible element by returned handle or CSS selector. See tela_help for examples. Steps execute in order. Browser-native dialogs may need user interaction.',
      dict(**WRITE,tab=STR,steps=dict(type='array',minItems=1,items=dict(type='object',
@@ -49,8 +46,7 @@ tool('ui','Operate the live webpage including settings, font size, dialogs and m
           muted=BOOL,loop=BOOL,play=BOOL,currentTime={'type':'number'},volume={'type':'number'},playbackRate={'type':'number'},blur=BOOL),
           required=['op'],additionalProperties=False))),['pid','rev','steps'])
 tool('help','Show the exact operation map and UI examples.',{})
-HELP="""For an H3 rewrite use tela_prompt(action='wait') before the user clicks, or take the id from status.promptRequest, then reply with id and text. The user applies the preview.
-Use status, read draft/assets, write edit {changes:{...}}, check {}, render {seedStep:0}, wait {id:...}. Never replace a changed draft. Full responses are opt-in. Fields use the same names as the web app.
+HELP="""Use status, read draft/assets, write edit {changes:{...}}, check {}, render {seedStep:0}, wait {id:...}. Never replace a changed draft. Full responses are opt-in. Fields use the same names as the web app.
 read live (path project, engine, events, projectDir, gpu, deletedProjects), state (files, studio.groups, plans, upscalers, sizes, folders), draft, projects, assets, history, tasks, current, log (id), segments, engine, guide, updates, doctor, preview.
 write operation data:
 project {act:new|switch|rename|delete|restore|purge,name,target}; project-info {target}; purge requires confirm:true plus original token,deletedAt,recycleFolder in data. project-open {path} absolute project directory, omit for native folder picker.
@@ -64,13 +60,13 @@ Font example: [{"op":"click","target":"#settings"},{"op":"click","target":"[data
 
 class Client:
     def __init__(self):
-        self.base,self.agent,self.session=endpoint.get() or (BASE,AGENT,stdio_session)
+        self.base,self.agent=endpoint.get() or (BASE,AGENT)
         self.http=urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with self.http.open(self.base,timeout=5) as response:
             self.token=re.search(rb'name="tela-local-ui" content="([a-f0-9]+)"',response.read())[1].decode()
 
     def api(self,name,data=None,path=None):
-        headers={'X-Local-UI':self.token,'X-Tela-Session':self.session,'X-Tela-Client':quote(self.agent),'Content-Type':'application/json'}
+        headers={'X-Local-UI':self.token,'X-Tela-Client':quote(self.agent),'Content-Type':'application/json'}
         if path:
             if path.suffix.lower() not in ('.jpg','.png','.webp','.jpeg','.mp4','.mov','.webm','.mkv','.avi','.m4v','.mp3','.wav','.m4a','.flac'):
                 raise ValueError('Unsupported media')
@@ -96,7 +92,7 @@ class Client:
 
 def summary(s):
     g=s['project'].get('segments') or {}
-    return dict(**({'promptRequest':s['promptRequest']} if 'promptRequest' in s else {}),pid=s['pid'],rev=s['project']['rev'],name=s['project']['name'],resident=s['resident'],
+    return dict(pid=s['pid'],rev=s['project']['rev'],name=s['project']['name'],resident=s['resident'],
         running={k:v for k,v in (s['running'] or {}).items() if k in ('stage','id','label','pid')},
         queue=[q['id'] for q in s['queue']],paused=s['paused'],
         segments={k:g[k] for k in ('id','status','index','result','error','task') if g.get(k) is not None})
@@ -105,8 +101,6 @@ def summary(s):
 def call(name,a,stop):
     if name=='tela_help':return HELP
     c=Client()
-    if name=='tela_prompt':
-        return c.api('prompt-agent',a)
     if name=='tela_tabs':return c.api('ui',dict(op='tabs'))
     if name=='tela_read':
         key=a['resource']
@@ -143,7 +137,6 @@ def call(name,a,stop):
         if not job and not group:raise ValueError('Specify id or group')
         deadline=time.monotonic()+min(3600,max(1,a.get('seconds',1800 if 'codex' in c.agent.lower() else 45)))
         while True:
-            if status.get('promptRequest'):return dict(waitPaused=True,**status)
             if group:
                 g=status['segments']
                 if g.get('id')!=group:raise ValueError('Group is not active in this project')
@@ -257,7 +250,7 @@ def http_request(h,url):
             for key,x in list(sessions.items()):
                 if not x['active'] and now-x['seen']>86400:del sessions[key]
             if len(sessions)>=256:return error(503,'Too many sessions')
-            sessions[sid]=dict(agent=agent,channel=secrets.token_hex(24),seen=now,active={})
+            sessions[sid]=dict(agent=agent,seen=now,active={})
         return h.send(dict(jsonrpc='2.0',**rpc_result(req,threading.Event())),headers={'Mcp-Session-Id':sid})
     if not sid:return error(400,'Initialize first')
     with session_lock:
@@ -272,7 +265,7 @@ def http_request(h,url):
             return h.send(b'',status=202)
         if ident in active:return error(400,'Duplicate request ID')
         stop=active[ident]=threading.Event()
-    token=endpoint.set((url,session['agent'],session['channel']))
+    token=endpoint.set((url,session['agent']))
     try:
         return h.send(dict(jsonrpc='2.0',**rpc_result(req,stop)))
     finally:

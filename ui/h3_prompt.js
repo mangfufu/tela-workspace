@@ -4,7 +4,7 @@ window.h3PromptUI=(()=>{
  const main=$('#prompt'),clip=$('#sgPrompt')
  const context=el=>el===clip?segmentsUI.promptContext():null
  const supported=()=>!isImagePage()&&['ref','text','frames'].includes(d.mode)&&!d.pro?.shots?.length&&!d.pro?.tool
- const local=T('H3 模板','H3 template'),ai=T('AI 优化','AI rewrite')
+ const local=T('H3 模板','H3 template')
  const popup=document.createElement('div')
  popup.id='h3Picker';popup.hidden=true
  popup.setAttribute('data-raw','')
@@ -677,12 +677,10 @@ window.h3PromptUI=(()=>{
     '<div><div class="h3Line"><label for="h3-'+key+'">'+title+'</label><span class="fill"></span><button hidden title="'+T('还原','Reset')+'" aria-label="'+T('还原','Reset ')+title+'">'+icon('reset')+'</button></div>'+
     '<textarea id="h3-'+key+'" data-section="'+key+'" spellcheck="false" readonly></textarea></div>').join('')+'</div>':'')+
    '<textarea id="h3Output" readonly spellcheck="false" placeholder="'+T('填写镜头内容后自动预览','Enter a shot description to preview the prompt')+'"></textarea></div></section>'+
-   '<div class="h3Foot"><span id="h3Alert" role="status"></span><span id="h3Agent" role="status"></span><button id="h3Share" hidden>'+T('复制请求','Copy request')+'</button>'+
-   '<span class="fill"></span><button id="h3Optimize" data-optimize>'+ai+'</button><button id="h3Apply" class="primary" disabled>'+T('应用','Apply')+'</button></div></section>')
+   '<div class="h3Foot"><span id="h3Alert" role="status"></span><span class="fill"></span><button id="h3Apply" class="primary" disabled>'+T('应用','Apply')+'</button></div></section>')
   const pane=$('#h3Edit'),output=$('#h3Output'),apply=$('#h3Apply'),restore=$('#h3Restore'),alert=$('#h3Alert'),rows=$('#h3Rows')
   const total=$('#h3Duration'),frameCount=()=>Math.round(total.valueAsNumber*clock.fps)
-  let revision=0,bindings={},request=null,manualFrames=clock.frames
-  const status=pane.querySelector('#h3Agent'),share=pane.querySelector('#h3Share'),optimize=$('#h3Optimize')
+  let revision=0,bindings={},manualFrames=clock.frames
   const endpoint='/api/h3-prompt'
   const split=$('#h3Split')
   if(split){
@@ -710,7 +708,7 @@ window.h3PromptUI=(()=>{
     split.onlostpointercapture=()=>{split.onpointermove=null}
    }
   }
-  let timer,edited='',saved=null,valid=false
+  let timer,edited=false,saved=null,valid=false
   const review=$('#h3Review')
   const sectionInputs=[...pane.querySelectorAll('[data-section]')]
   let defaults={}
@@ -748,23 +746,8 @@ window.h3PromptUI=(()=>{
     writeSection(field)
    }
   }
-  function cancel(){
-   if(request)api(endpoint,{...request,act:'cancel'}).catch(()=>{})
-   request=null
-   status.textContent='';share.hidden=true
-  }
-  dlg.addEventListener('close',()=>{revision++;clearTimeout(timer);cancel()},{once:true})
-  share.onclick=safe(async()=>{
-    if(!request)return
-    const current=request
-    const data=await api(endpoint,{...current,act:'share'})
-    if(current!==request)return
-    const command='tela_prompt(action="take", id="'+data.id+'")'
-    await navigator.clipboard.writeText(T('请优化工作台提示词并通过原请求回填。','Rewrite the Workspace prompt and reply to the request. ')+command)
-    say(T('已复制，发给当前 Agent','Copied. Paste into your current chat.'))
-  })
+  dlg.addEventListener('close',()=>{revision++;clearTimeout(timer)},{once:true})
   function ready(){
-   optimize.disabled=false;optimize.textContent=ai
    output.readOnly=!valid
    if(review)review.inert=false
    syncReview()
@@ -773,22 +756,22 @@ window.h3PromptUI=(()=>{
   }
   function remember(){
    if(!edited||!output.value.trim())return
-   saved={text:output.value,bindings,edited}
-   restore.textContent=edited==='ai'?T('恢复 AI 结果','Restore AI result'):T('恢复手动编辑','Restore edits')
+   saved={text:output.value,bindings}
+   restore.textContent=T('恢复手动编辑','Restore edits')
    restore.hidden=false
-   edited=''
+   edited=false
   }
   restore.onclick=()=>{
    const previous=saved
    restore.hidden=true;saved=null
    remember()
-   output.value=previous.text;bindings=previous.bindings;edited=previous.edited
+   output.value=previous.text;bindings=previous.bindings;edited=true
    shown=section='';output.scrollTop=0;ready()
   }
   function reset(delay=300){
-   revision++;clearTimeout(timer);cancel()
+   revision++;clearTimeout(timer)
    valid=false;ready();alert.textContent=''
-   timer=setTimeout(()=>format(false),delay)
+   timer=setTimeout(format,delay)
   }
   function timing(extend=false){
    const all=[...rows.children]
@@ -877,7 +860,7 @@ window.h3PromptUI=(()=>{
   $('#h3Shot').onclick=()=>{row('','').focus();reset();timing()}
   total.onchange=()=>{if(total.validity.valid)total.value=seconds(frameCount())}
   pane.oninput=e=>{
-   if(e.target===output){edited='manual';apply.disabled=!output.value.trim();syncReview();return}
+   if(e.target===output){edited=true;apply.disabled=!output.value.trim();syncReview();return}
    if(e.target.dataset.section){writeSection(e.target);return}
    if(e.target.closest('.h3Presets'))return
    track(e.target)
@@ -886,30 +869,26 @@ window.h3PromptUI=(()=>{
    timing(rows.contains(e.target)&&e.target.type==='number')
   }
   reset(0)
-  optimize.onclick=()=>format(true)
-  async function format(agent){
-   if(!dlg.open||!pane.isConnected)return
-   if(request){revision++;cancel();ready();if(!valid)reset(0);return}
-   if(!total.validity.valid){if(agent)total.reportValidity();return}
+  async function format(){
+   if(!dlg.open||!pane.isConnected||!total.validity.valid)return
    const count=frameCount(),duration=count/clock.fps
    const renderFrames=c?toFrames(duration):count
    if(!Number.isSafeInteger(count)||count<clock.min||count>2147483629||renderFrames<2){
-    alert.textContent=T('请检查时长','Check the duration');if(agent)total.focus();return
+    alert.textContent=T('请检查时长','Check the duration');return
    }
    let text='',previous=0,incomplete=false
    for(const line of rows.children){
     const start=line.querySelector('input[type=number]'),field=line.querySelector('textarea')
     if(start){
-     if(!start.validity.valid){if(agent)start.reportValidity();return}
+     if(!start.validity.valid)return
      const time=start.valueAsNumber
      if(time<=previous||time>=Math.min(duration,renderFrames/h3Fps)){
       alert.textContent=T('镜头开始时间要晚于上一镜，且早于视频结束','Shot must start after the preceding shot and before the end')
-      if(agent)start.focus();return
+      return
      }
      previous=time
     }
     if(!field.value.trim()){
-     if(agent){field.focus();return}
      if(!full&&rows.childElementCount===1){remember();output.value='';shown='';return}
      incomplete=true
     }
@@ -924,56 +903,22 @@ window.h3PromptUI=(()=>{
    }
    clearTimeout(timer)
    const version=++revision
-   restore.disabled=optimize.disabled=apply.disabled=output.readOnly=true;alert.textContent=''
+   restore.disabled=apply.disabled=output.readOnly=true;alert.textContent=''
    if(review)review.inert=true
-   if(agent)optimize.textContent=T('优化中…','Rewriting…')
    try{
-    // Send exactly the edited preview to the agent, retaining its asset bindings.
-    let previousBindings
-    if(agent&&full&&(edited||Object.keys(overrides).length)){
-     if(valid){
-      draft.prompt=output.value
-      previousBindings=bindings
-     }else{
-      const current=await api(endpoint,{pid,draft,...options})
-      if(revision!==version||!dlg.open||!pane.isConnected)return
-      draft.prompt=withEdits(current.prompt)
-      previousBindings=current.bindings
-     }
-    }
-    let data=await api(endpoint,{pid,draft,optimize:agent,...options})
-    if(agent){
-     const task={id:data.id,ticket:data.ticket,pid,claimed:false}
-     if(!dlg.open||!pane.isConnected||revision!==version){
-      api(endpoint,{...task,act:'cancel'}).catch(()=>{})
-      return
-     }
-     request=task
-     while(request===task&&dlg.open&&pane.isConnected){
-      status.textContent=task.claimed?T('正在优化','Rewriting'):T('等待接收','Waiting for pickup')
-      if(data.agent)status.textContent+='  '+data.agent
-      share.hidden=task.claimed
-      optimize.textContent=T('取消优化','Cancel rewrite')
-      optimize.disabled=false
-      data=await api(endpoint,{...task,act:'poll'})
-      if(request!==task)return
-      if(data.prompt){request=null;status.textContent='';share.hidden=true;break}
-      task.claimed=data.claimed
-     }
-    }
+    const data=await api(endpoint,{pid,draft,...options})
     if(!dlg.open||!pane.isConnected||revision!==version)return
-    if(collect&&!agent&&!data.prompt.startsWith('subject_definitions:'))throw Error(T('请重启工作台以启用新版模板','Restart Workspace to enable the new template'))
+    if(collect&&!data.prompt.startsWith('subject_definitions:'))throw Error(T('请重启工作台以启用新版模板','Restart Workspace to enable the new template'))
     remember()
-    bindings=previousBindings||data.bindings||{}
+    bindings=data.bindings||{}
     const top=output.scrollTop
-    const formatted=agent?data.prompt:previewOrder(data.prompt)
-    if(full&&!agent)defaults=unpack(formatted).data
-    output.value=agent||!full?formatted:withEdits(formatted)
-    output.scrollTop=agent?0:top
-    if(agent)shown=section=''
-    else follow()
+    const formatted=previewOrder(data.prompt)
+    if(full)defaults=unpack(formatted).data
+    output.value=full?withEdits(formatted):formatted
+    output.scrollTop=top
+    follow()
     valid=!incomplete
-   }catch(e){if(revision===version){cancel();alert.textContent=uiText(e.message)}}
+   }catch(e){if(revision===version)alert.textContent=uiText(e.message)}
    finally{if(revision===version)ready()}
   }
   apply.onclick=()=>{

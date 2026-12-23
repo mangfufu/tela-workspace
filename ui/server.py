@@ -499,8 +499,6 @@ class Handler(BaseHTTPRequestHandler):
             f=clip_path(name) if kind=='clip' else resolve_input(name)
             if f and f.is_file() and not f.is_symlink() and (f.suffix.lower() in set.union(*kinds.values()) or (kind=='clip' and f.suffix=='.safetensors')) and (kind!='clip' or f.resolve()==f):return self.stream(f)
         if self.headers.get('X-Local-UI')!=TOKEN:return self.send_error(403)
-        channel=self.headers.get('X-Tela-Session','')
-        prompts=pro.h3_prompt.inbox
         if not post:
             if path=='/api/preview-stream':return self.preview_stream()
             if path=='/api/preview':
@@ -532,7 +530,7 @@ class Handler(BaseHTTPRequestHandler):
             if desk and path=='/api/agent-status':
                 with lock:
                     group=desk.project.get('segments') or {}
-                    return self.send(dict(**prompts.notice(desk.db['current'],channel),pid=desk.db['current'],rev=desk.project['rev'],
+                    return self.send(dict(pid=desk.db['current'],rev=desk.project['rev'],
                         name=desk.project['name'],resident=runtime.loaded(),
                         running={k:active[k] for k in ('id','pid','label') if k in (active or {})},
                         queue=[j['id'] for j in desk.queue],paused=desk.db['paused'],
@@ -540,7 +538,7 @@ class Handler(BaseHTTPRequestHandler):
             if desk and path=='/api/live':
                 count=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('recent',[''])[0]
                 snap=desk.snapshot(int(count) if count.isdigit() and len(count)<10 else None)
-                return self.send({**snap,**prompts.notice(snap['pid'],channel)})
+                return self.send(snap)
             if path=='/api/guide':return self.send({'text':(HOME/'AGENTS.md').read_text(encoding='utf8').replace('{PROJECT_ROOT}',str(HOME))})
             if path=='/api/state':
                 if urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('rescan')==['1']:
@@ -585,32 +583,21 @@ class Handler(BaseHTTPRequestHandler):
                 if desk:
                     if folder:asset['folder']=folder
                     desk.uploaded(pid,who,asset,ref_only)
-                    if channel:prompts.control(pid,channel,who)
                 return self.send(asset)
             # Mode switches can carry both old and new UTF-8 prompt banks.
             check(0<n<(64*1024*1024 if path in ('/api/edit','/api/studio','/api/segments','/api/ui','/api/h3-prompt') else 300000),'请求大小无效')
             p=json.loads(self.rfile.read(n))
             if desk:
-                if path=='/api/prompt-agent':
-                    check(who!='手动','Missing agent identity')
-                    return self.send(prompts.agent(desk.db['current'],channel,who,p))
-                def controlled(data):
-                    if channel and who!='手动' and p.get('pid')==desk.db['current'] and (
-                        path in ('/api/edit','/api/studio','/api/segments','/api/render','/api/upscale') or
-                        (path=='/api/ui' and p.get('op')=='dispatch' and any(step.get('op') not in ('read','list','wait') for step in p.get('steps',[])))):
-                        prompts.control(p['pid'],channel,who)
-                    return self.send(data)
                 if path=='/api/h3-prompt':
                     desk.ensure(p,who)
                     check(who=='手动','请在工作台使用提示词工具')
-                    if p.get('act') in ('poll','cancel','share'):return self.send(prompts.browser(p))
                     return self.send(pro.h3_prompt.preview(sys.modules[__name__],p))
                 if path=='/api/events':
                     import agent_bridge
                     return agent_bridge.stream(self,desk,p)
                 if path=='/api/ui':
                     import agent_bridge
-                    return controlled(agent_bridge.route(p,who,desk.db['current'],desk.project['rev']))
+                    return self.send(agent_bridge.route(p,who,desk.db['current'],desk.project['rev']))
                 if path=='/api/project-open':return self.send(desk.documents.open(p,who))
                 if path=='/api/project-info':return self.send(desk.documents.info(p))
                 if path=='/api/compare-export':
@@ -618,19 +605,19 @@ class Handler(BaseHTTPRequestHandler):
                     return compare_export.export(desk,p,self.stream)
                 if path=='/api/segments':
                     import segments
-                    return controlled(segments.edit(desk,p,who))
+                    return self.send(segments.edit(desk,p,who))
                 if path=='/api/pull':return self.send(pull_recipe(p))
-                if path=='/api/studio':return controlled(pro.ops(desk,p,who))
+                if path=='/api/studio':return self.send(pro.ops(desk,p,who))
                 if path=='/api/browse-weight':return self.send(pick_output('选择超分模型',True))
                 if path=='/api/browse-output':return self.send(pick_output())
                 if path=='/api/output-folder':
                     target=checked_output(p['path'] or str(OUT),True)
                     return self.send(desk.set_output(p,who,target))
                 if path in ['/api/upscale-check','/api/upscale']:
-                    return controlled(desk.submit(p,who,path=='/api/upscale-check',upscale=True))
-                if path in ['/api/render','/api/check']:return controlled(desk.submit(p,who,path=='/api/check'))
+                    return self.send(desk.submit(p,who,path=='/api/upscale-check',upscale=True))
+                if path in ['/api/render','/api/check']:return self.send(desk.submit(p,who,path=='/api/check'))
                 if path in ['/api/copy-result','/api/clear-history','/api/library','/api/bins','/api/edit','/api/project','/api/pause','/api/manual','/api/note','/api/cancel']:
-                    return controlled(desk.action(path[5:],p,who))
+                    return self.send(desk.action(path[5:],p,who))
             if path=='/api/folder':return self.send(open_folder(p['id'],p.get('pid')))
             if path in ['/api/render','/api/check']:return self.send(execute(p,path=='/api/check'))
             if path=='/api/cancel':

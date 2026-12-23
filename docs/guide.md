@@ -109,8 +109,6 @@ Expand **Presets** below a picture or shot description. Combine composition, fra
 
 Place the cursor in a shot and click a name or picture number to insert it. Set **Video duration** in the upper right. The first shot starts at zero. Choose **Add shot** and enter a cut time. A cut at or beyond the end automatically leaves one second for the last shot. **Apply** saves the timing and prompt together. In a free sequence, this resizes just the current clip. For source video, move cuts on the timeline.
 
-Choose **AI rewrite** at the bottom of **H3 template** to send the current content to the MCP session controlling the workspace. If it stays on **Waiting for pickup**, choose **Copy request**, paste it in the current chat and keep the dialog open. Preview and apply the reply, or undo the change.
-
 Click the magnifier to enter **Inspect mode**. Scroll to zoom at the pointer, drag to pan, and double-click or click the zoom percentage to reset. These controls work during playback and in full screen. **Save as** saves a copy using the browser’s download settings if a file picker is unavailable.
 
 <a id="projects"></a>
