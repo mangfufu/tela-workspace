@@ -44,8 +44,9 @@ window.segmentsUI=((syncAssets)=>{
   input.disabled=locked
   input.value=r.pendingPrompt??(locked&&model.status!=='merging'&&!model.repairing&&model.index===focus?r.prompt||d.prompt:selected(r)?.prompt??r.prompt??'')
   promptPlaceholder(d.prompt)
+  window.h3PromptUI?.refresh()
   const list=$('#sgPictures')
-  list.innerHTML=images(r).map((file,i)=>'<div class="ref" data-file="'+esc(file)+'">'+thumb({file,type:'image'})+'<button data-remove="'+i+'" title="'+T('移除本段参考图','Remove clip image')+'"'+disabled(locked)+'>'+icon('x')+'</button></div>').join('')+
+  list.innerHTML=images(r).map((file,i)=>'<div class="ref" data-file="'+esc(file)+'" data-index="'+i+'">'+thumb({file,type:'image'})+'<button data-remove="'+i+'" title="'+T('移除本段参考图','Remove clip image')+'"'+disabled(locked)+'>'+icon('x')+'</button>'+(!locked&&window.h3PromptUI?.refCorner(i)||'')+'</div>').join('')+
    button('AddImage',icon('plus')+T('参考图','Image'),locked)
   $('#sgAddImage').onclick=()=>{
    const picker=document.createElement('input')
@@ -54,6 +55,7 @@ window.segmentsUI=((syncAssets)=>{
    picker.click()
   }
   list.onclick=e=>{
+   if(e.target.closest('.h3At'))return window.h3PromptUI?.refMention(+e.target.closest('.ref').dataset.index,true)
    const del=e.target.closest('[data-remove]')
    if(del&&!locked)return updateImages(r,images(r).filter((_,i)=>i!==+del.dataset.remove))
    const file=e.target.closest('[data-file]')?.dataset.file
@@ -526,6 +528,13 @@ window.segmentsUI=((syncAssets)=>{
   v.addEventListener('pause',()=>loopController.abort(),{signal,once:true})
   v.play().catch(()=>{})
  }
+ function resizeFreeClip(n){
+  const r=model.parts[focus],delta=n-(r.end-r.at)
+  r.end+=delta
+  for(const later of model.parts.slice(focus+1)){later.at+=delta;later.start+=delta;later.end+=delta}
+  model.seconds=total()/hz()
+  paint()
+ }
  function settings(){
   const encodingOpen=$('#sgEncoding')?.open??false
   const rows=model.parts,r=rows[focus],o=model.options,locked=busy(model),take=selected(r)
@@ -612,12 +621,7 @@ window.segmentsUI=((syncAssets)=>{
   })
   on('Length',b=>{
    const n=Math.round(+b.value*hz())
-   if(!model.source&&n>=5){
-    const delta=n-(r.end-r.at)
-    r.end+=delta
-    for(const later of rows.slice(focus+1)){later.at+=delta;later.start+=delta;later.end+=delta}
-    model.seconds=total()/hz();paint();return
-   }
+   if(!model.source&&n>=5)return resizeFreeClip(n)
    if(rows.length===1&&n>=5&&n<=total()-5){step=n;divide();return}
    if(focus===rows.length-1)change(focus,r.end-n)
    else change(focus+1,r.at+n)
@@ -698,5 +702,11 @@ window.segmentsUI=((syncAssets)=>{
   }else return false
   return true
  }
- return {addImage,refreshCards,enter,leave(){if(active())setMode(false);else ++request},sync,syncButtons,active,submit,open,shortcut,source,browse,monitorChanged(file){watchingFilm=!!group()?.result&&file===group().result+'.mp4'}}
+ function promptContext(){
+  if(!active()||editor.hidden||!model?.parts[focus])return null
+  const row=model.parts[focus]
+  return {row,files:images(row),seconds:sec(row.end-row.at),video:model.source,locked:busy(model),
+   fps:hz(),resize:editing&&!model.source&&!busy(model)?resizeFreeClip:null}
+ }
+ return {promptContext,addImage,refreshCards,enter,leave(){if(active())setMode(false);else ++request},sync,syncButtons,active,submit,open,shortcut,source,browse,monitorChanged(file){watchingFilm=!!group()?.result&&file===group().result+'.mp4'}}
 })(()=>sync(true))

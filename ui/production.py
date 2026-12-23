@@ -1,5 +1,5 @@
 """Structured Tela 0.5.22+ controls (including 0.5.24 features). No user-provided command strings."""
-import host
+import host, h3_prompt
 from pathlib import Path
 import compat, upscale, catalog
 import re, json, subprocess, copy, time, secrets, shutil
@@ -182,6 +182,9 @@ def render_engine(p,settings):
 def validate(o,glob=False):
     need(type(o)==dict and len(json.dumps({k:v for k,v in o.items() if k not in ('negative','shots')},ensure_ascii=False))<95000,'设置过长')
     for k,v in o.items():
+        if not glob and k=='mentions':
+            h3_prompt.validate(v)
+            continue
         if not glob and k=='renderOptions':
             need(type(v)==dict and set(v)<=RENDER_OVERRIDES,'原生参数无效')
             validate(v,True)
@@ -805,6 +808,7 @@ def ops(desk,p,who):
             files=s.scan()
             for v in tasks:
                 if v.get('mode') not in s.UPSCALERS and not v.get('prompt','').strip() and v.get('pro',{}).get('shots'):v['prompt']=v['pro']['shots'][0]['prompt']
+                h3_prompt.compose(v,s.media)
                 s.build(v,'probe',files,s.output_dir())
             step=p.get('seedStep',0) if a=='batch' else 0
             for v in tasks:desk.submit({'pid':pid,'seedStep':step},who,prepared=v)

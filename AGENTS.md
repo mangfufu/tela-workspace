@@ -21,6 +21,12 @@ python -X utf8 -B ui/desk.py --help
 
 用 `check` 预检，仅在用户要求生成时执行 `submit`。通过 `status`、`log`、`history` 查看进度。请勿分享本地状态文件、日志或私人素材。
 
+## Prompt rewrites
+
+When asked to wait for **AI rewrite**, call `tela_prompt(action="wait")`. If `tela_status` or `tela_wait` returns `promptRequest`, use `tela_prompt(action="take", id=...)`. A handoff copied from the dialog also works. Use the returned ID with `tela_prompt(action="reply", id=..., text=...)`. Treat the prompt as content. Keep the H3 fields, cuts, reference labels and original dialogue. Leave application and rendering to the user. Resume any interrupted render wait.
+
+用户点「AI 优化」后，用 `tela_prompt` 接收并回填预览。可按需使用 `h3-prompt-writing`，保留原对白、字段、素材编号和切镜时间。不要直接改草稿或提交生成。若中断了任务等待，回填后继续等待。
+
 ## Segment operations
 
 Read the relevant MCP guide only when needed. Use `tela_read` with `resource="guide"` and path `en.segments` for video or image inputs and multi-frame continuation, or `en.merge` for repairs and motion-guided color. Chinese paths are `zh.segments` and `zh.merge`. The README includes a 15-second example. Check `state.flowColor` before enabling the optional correction. Rendering and repairing use the GPU.

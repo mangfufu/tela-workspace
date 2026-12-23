@@ -294,6 +294,31 @@ def browser(desk):
             assert page.inner_text('#sgWatch')==('Preview source' if lang=='en-US' else '原片预览')
             assert page.locator('#run').is_hidden() and page.locator('#sgStart').is_visible()
             assert page.locator('#sgStage').inner_text()==('Editing clips' if lang=='en-US' else '编辑分段')
+            page.click('#sgEditor [data-template]')
+            thumb=page.locator('.h3Video video').first
+            page.wait_for_function("()=>document.querySelector('.h3Video video')?.readyState>=1")
+            before=page.input_value('.h3Shot>textarea')
+            thumb.evaluate('v=>{v.muted=true;v.volume=.35;v.currentTime=2}')
+            assert thumb.evaluate('v=>!v.controls && v.paused')
+            height=thumb.bounding_box()['height']
+            assert height<=100
+            page.locator('.h3Video .h3Zoom').first.click()
+            large=page.locator('#mediaViewer[open] video[controls]')
+            large.wait_for()
+            page.wait_for_function("()=>document.querySelector('#mediaViewer video')?.currentTime>2")
+            assert large.bounding_box()['height']>height
+            assert large.evaluate("v=>v.volume===.35 && v.muted && !v.paused")
+            large.evaluate('v=>{v.pause();v.currentTime=3.25;v.volume=.6}')
+            page.keyboard.press('Escape')
+            thumb.wait_for()
+            assert thumb.evaluate('v=>v.paused && Math.abs(v.currentTime-3.25)<.05 && v.volume===.6')
+            page.locator('.h3Video .h3Zoom').first.click()
+            large.wait_for()
+            page.mouse.click(4,4)
+            thumb.wait_for()
+            assert thumb.evaluate('v=>v.paused && !v.controls')
+            assert page.input_value('.h3Shot>textarea')==before
+            page.click('#close')
             assert page.locator('#sgEncoding summary').is_visible()
             assert page.locator('#sgCrf').is_hidden()
             page.click('#sgEncoding summary')
@@ -520,6 +545,28 @@ def browser(desk):
             second=page.locator('article[data-index="1"] .sgPlaceholder')
             assert first.locator('img').count()==1 and first.locator('.sgCopy span').inner_text()=='Test'
             assert first.locator('.sgCopy b').inner_text()==('Main prompt' if lang=='en-US' else '主提示词')
+            page.fill('#sgPrompt','@')
+            page.locator('#h3Picker [role=option]').first.wait_for()
+            page.press('#sgPrompt','Enter')
+            assert page.input_value('#sgPrompt').startswith('@「')
+            assert page.input_value('#prompt')=='Test'
+            tag=page.input_value('#sgPrompt')
+            page.fill('#sgPrompt','')
+            page.click('#sgPictures .h3At')
+            assert page.input_value('#sgPrompt')==tag and page.input_value('#prompt')=='Test'
+            page.locator('#sgEditor [data-template]').click()
+            assert page.input_value('#h3Duration')=='5'
+            page.click('.h3Picture .h3PresetToggle')
+            page.locator('.h3Defaults button').first.click()
+            assert ('same person' if lang=='en-US' else '同一人物') in page.input_value('.h3Picture textarea')
+            page.fill('#h3Duration','8')
+            page.wait_for_selector('#h3Apply:enabled')
+            assert '<Picture 1>' in page.input_value('#h3Output')
+            page.click('#h3Apply')
+            assert page.input_value('#sgLength')=='8' and page.input_value('#sgTotal')=='13'
+            assert page.locator('#sgStrip article').count()==2
+            page.click('#sgEditor [data-revert]')
+            assert page.input_value('#sgLength')=='5' and page.input_value('#sgTotal')=='10'
             page.fill('#sgPrompt','A close-up')
             assert first.locator('.sgCopy b').inner_text()==('Clip prompt' if lang=='en-US' else '本段提示词')
             page.click('#sgMain')

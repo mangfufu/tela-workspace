@@ -18,7 +18,8 @@ def check():
         s.VERSION='0.5.24'
         s.GPU='Test GPU'
         for name in ('loras/a.safetensors','loras/b.safetensors','diffusion_models/ideogram_4.6_int8_convrot.safetensors',
-                     'diffusion_models/h3_image.safetensors'):
+                     'diffusion_models/h3_image.safetensors',
+                     *(s.upscale.WEIGHTS[k] for k in ('sr-seed7','sr-seed-vae','sr-relay','sr-relay-vae'))):
             f=base/'models'/name
             f.parent.mkdir(exist_ok=True,parents=True)
             f.write_bytes(b'weight')
@@ -82,6 +83,17 @@ def check():
             p.route('**/api/updates',lambda r:r.fulfill(json={}))
             p.goto(s.URL)
             p.wait_for_function("()=>live?.pid==='general'")
+            import check_h3_prompt
+            check_h3_prompt.browser(p,s)
+            cfg_slider=p.locator('input[type=range][data-key=cfg]')
+            cfg_value=p.locator('input[type=number][data-key=cfg]')
+            assert cfg_slider.is_visible() and cfg_value.is_visible()
+            initial=cfg_value.input_value()
+            cfg_slider.fill('2.3')
+            assert cfg_value.input_value()=='2.3' and p.evaluate('d.cfg')==2.3
+            cfg_value.fill(initial)
+            cfg_value.press('Tab')
+            p.evaluate('()=>flush()')
             assert p.locator('#label').is_hidden()
             # The earlier Desk generated a picture. It belongs to history only.
             p.evaluate("()=>openTab('queue')")
@@ -260,11 +272,15 @@ def check():
             negative=p.locator('#negativePrompt')
             assert negative.is_visible() and negative.is_disabled()
             def guidance(value):
-                field=p.locator('input[data-key=cfg]')
-                field.fill(str(value))
-                field.press('Tab')
+                cfg_value.fill(str(value))
+                cfg_value.press('Tab')
                 p.evaluate('()=>flush()')
-            guidance(3)
+                assert p.evaluate('d.cfg')==value
+            guidance(12.35)
+            assert float(cfg_slider.get_attribute('max'))>=12.35
+            cfg_slider.fill('3')
+            p.evaluate('()=>flush()')
+            assert cfg_value.input_value()=='3' and negative.is_enabled()
             negative.fill('模糊, watermark')
             p.click('[data-still=ref]')
             assert negative.input_value()==''
@@ -371,6 +387,16 @@ def check():
             p.wait_for_selector('#picturePreviewToggle',state='hidden')
             assert not p.locator('#previewNotice').is_visible()
             p.click('#srOpen')
+            p.select_option('#srModel','seedvr2-7b')
+            p.locator('#srFields details:has(#srCfg) summary').click()
+            sr_cfg=p.locator('#srCfgRange')
+            assert sr_cfg.is_visible() and sr_cfg.get_attribute('min')=='1'
+            sr_cfg.fill('1.7')
+            p.evaluate('()=>flush()')
+            assert p.evaluate('d.upscaleCfg')==1.7
+            assert p.input_value('#srCfg')=='1.7'
+            p.select_option('#srModel','relayvsr')
+            assert sr_cfg.is_hidden()
             p.select_option('#srSelect',key+'.png')
             p.wait_for_function("()=>document.getElementById('srPicture').naturalWidth===16")
             assert p.locator('#srAudio').is_hidden()

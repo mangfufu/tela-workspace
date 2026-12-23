@@ -50,7 +50,7 @@ labels=dict(mode='模式',dit='主模型',lora='LoRA',size='分辨率',frames='�
 def describe(field,value,project):
     def filename(file):
         return next((a['name'] for a in project['media'] if a['file']==file),file or '无')
-    if field=='pro':return '、'.join(pro.FIELDS[k][1] if k in pro.FIELDS else dict(shots='分镜',extraLoras='LoRA',refs='参考').get(k,k) for k in value) or '默认'
+    if field=='pro':return '、'.join(pro.FIELDS[k][1] if k in pro.FIELDS else dict(shots='分镜',extraLoras='LoRA',refs='参考',mentions='提示词素材').get(k,k) for k in value) or '默认'
     if field=='prompt':return str(len(value))+' 字'
     if field=='promptSlots':return str(len(value))
     if field=='refs':return '、'.join(filename(m['file']) for m in value) or '无'
@@ -916,6 +916,7 @@ class Desk:
                 tool=p.get('pro',{}).get('tool')
                 if not p.get('prompt','').strip() and (tool in ('relay','seed','refmod','request','quantize') or p.get('pro',{}).get('shots')):
                     p['prompt']=p['pro']['shots'][0]['prompt'] if p['pro'].get('shots') else tool
+            prompt=pro.h3_prompt.compose(p,s.media) if not upscale else ''
             if isinstance(p.get('label'),str):p['label']=pro.clean_name(p['label'])
             if not upscale and p['seed']==-1:p['seed']=secrets.randbelow(2147483647)
             key=datetime.now().strftime('H3_%Y%m%d_%H%M%S_')+secrets.token_hex(3)
@@ -940,17 +941,18 @@ class Desk:
                 return dict(cmd=cmd,size=p['size'],source=p['source'])
             if dry:
                 preview=s.DATA/'command-preview.txt'
-                preview.write_text(p['prompt'],encoding='utf8')
+                preview.write_text(prompt,encoding='utf8')
                 if '--prompt' in args:args[args.index('--prompt')+1]='@'+str(preview)
                 pro.supporting(s,p,'command-preview')
                 args=[a.replace(key+'.shots.json','command-preview.shots.json').replace(key+'.neg.txt','command-preview.neg.txt') for a in args]
                 self.record(who,'检查命令',p.get('label') or p.get('size',''))
                 return dict(cmd=host.command_line(args))
             if not upscale:pro.supporting(s,p,key)
-            if not upscale:(s.JOBS/(key+'.txt')).write_text(p['prompt'],encoding='utf8')
+            if not upscale:(s.JOBS/(key+'.txt')).write_text(prompt,encoding='utf8')
             label=str(p.get('label','')).strip()[:80] or p['prompt'].strip().splitlines()[0][:42]
             label=pro.clean_name(label) or key
             j=dict(id=key,outputName=filename,who=who,params=p,pid=pid,outputDir=str(destination),label=label,start=time.time(),status='queued',started=False,cmd=cmd,argv=args)
+            if not upscale and prompt!=p['prompt']:j['enginePrompt']=prompt
             if segment:j.update(segment=segment,outputSubdir=sub)
             s.persist(j);self.queue.append(j)
             # Advance only a successfully queued render, under the same revision lock.

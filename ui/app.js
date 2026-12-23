@@ -64,6 +64,12 @@ const pad=n=>String(n).padStart(2,'0')
 function stamp(t){let f=Math.floor((t||0)*24);return [Math.floor(f/86400),Math.floor(f/1440)%60,Math.floor(f/24)%60,f%24].map(pad).join(':')}
 function elapsed(t){let n=Math.max(0,Math.floor(t));return pad(Math.floor(n/60))+':'+pad(n%60)}
 function range(e){e.style.setProperty('--pc',(e.value-e.min)/(e.max-e.min)*100+'%')}
+function syncCfgRange(el,value){
+ // The slider covers common values. A typed value or preset may exceed them.
+ if(!el.matches(':active'))el.max=Math.max(10,Math.ceil(value))
+ el.value=value
+ range(el)
+}
 const legacySlots=new Map()
 function promptMode(draft){
  const pro=draft.pro||{}
@@ -175,8 +181,6 @@ const notifyFinished=(()=>{
 })()
 async function apply(a,force){
  const changed=force||!live||live.pid!==a.pid||live.project.rev!==a.project.rev
- const switched=!live||live.pid!==a.pid
- const viewChanged=switched||a.project.draft.view!==d.view
  const done=live?.running&&a.running?.id!==live.running.id?live.running.id:''
  const stamp=JSON.stringify([a.pid,a.historyRev,a.running?.id,a.queue.map(j=>j.id),a.events.find(e=>e.job)?.at])
  const mStamp=JSON.stringify([a.pid,a.project.folders,a.project.hidden,a.project.locations,a.project.media.map(m=>[m.file,m.name,m.folder,m.diskPath])])
@@ -191,6 +195,10 @@ async function apply(a,force){
  const incoming=live?a.events.filter(e=>e.at>lastEvent&&isAgent(e.who)):[]
  lastEvent=Math.max(lastEvent,a.events[0]?.at||0)
  targetSeq=a.seq
+ // A page switch and its event notification can finish fetching tasks together.
+ // Compare with the currently applied draft so only the first response changes the monitor.
+ const switched=!live||live.pid!==a.pid
+ const viewChanged=switched||a.project.draft.view!==d.view
  live=a
  let completed=false
  if(changed)d={...a.project.draft}
@@ -805,12 +813,28 @@ function viewMedia(file){
  expandPrompt(false)
  preview(file,true)
 }
-function openMediaViewer(file){
+function openMediaViewer(file,inlineVideo=null){
  const asset=item(file)
  if(!asset)return
  const viewer=$('#mediaViewer'),surface=$('#viewerMedia')
- const media=document.createElement(asset.type==='image'?'img':asset.type)
- if(asset.type==='image')media.alt=asset.name
+ const media=inlineVideo||document.createElement(asset.type==='image'?'img':asset.type)
+ if(inlineVideo){
+  // Reuse the decoder and keep the video's time, volume and speed in the template.
+  const slot=media.parentElement
+  media.controls=true
+  function fit(){
+   if(media.videoHeight)media.style.width='min(92vw, calc((92dvh - 40px) * '+media.videoWidth/media.videoHeight+'))'
+  }
+  fit()
+  media.addEventListener('loadedmetadata',fit)
+  viewer.addEventListener('close',()=>{
+   media.pause()
+   media.removeEventListener('loadedmetadata',fit)
+   media.style.removeProperty('width')
+   slot.prepend(media)
+   media.controls=false
+  },{once:true})
+ }else if(asset.type==='image')media.alt=asset.name
  else{
   media.controls=true
   media.preload='metadata'
@@ -818,14 +842,15 @@ function openMediaViewer(file){
   applyPlayback(media)
   media.loop=false
  }
- media.src=url(asset)
+ if(!inlineVideo)media.src=url(asset)
  media.onerror=()=>{if(media.isConnected)say('浏览器暂时无法预览该文件')}
  surface.replaceChildren(media)
  $('#viewerName').textContent=asset.name
  const save=$('#viewerSave'),result=jobs.find(job=>resultFile(job)===file)
- save.href=media.src
+ save.href=url(asset)
  save.download=result?.outputName||asset.name||file
  if(!viewer.open)viewer.showModal()
+ if(inlineVideo)media.play().catch(()=>{}) // Native controls remain available if autoplay is blocked.
 }
 const mediaViewer=$('#mediaViewer')
 let viewerDownOutside=false
@@ -897,7 +922,8 @@ function refs(){
  function chip(slot,file,tip,isSource=false){
  let a=item(file)
  if(!a&&file)a={file,name:file,type:slot==='source'?'video':'image'}
- return a?'<div class="ref" draggable="true" '+(isSource?'data-source="'+esc(file)+'" ':'')+'data-slot="'+slot+'" data-file="'+file+'" title="'+esc(a.name)+'">'+thumb(a)+'<span>'+tip+'</span><button title="移除参考">'+icon('x')+'</button></div>':
+ const mention=typeof slot==='number'&&d.mode==='ref'?window.h3PromptUI?.refCorner(slot)||'':''
+ return a?'<div class="ref" draggable="true" '+(isSource?'data-source="'+esc(file)+'" ':'')+'data-slot="'+slot+'" data-file="'+file+'" title="'+esc(a.name)+'">'+thumb(a)+'<span>'+tip+'</span><button title="移除参考">'+icon('x')+'</button>'+mention+'</div>':
  '<button class="ref empty" title="'+tip+'" data-slot="'+slot+'">'+icon('plus')+(slot==='refs'?'':tip)+'</button>'
  }
  if(d.mode==='ref'){
@@ -1586,6 +1612,7 @@ function paint(){
  $('#forcedRow').hidden=d.mode!=='ref'
  fillControls()
  for(const el of $$('input[data-key]')){
+   if(el.type==='range'&&el.dataset.key==='cfg'){syncCfgRange(el,d.cfg);continue}
    if(document.activeElement===el&&(el.dataset.key==='vram'||el.type==='number'&&el.dataset.editing))continue
    if(el.type==='checkbox')el.checked=d[el.dataset.key]
    else el.value=inputValue(el)
@@ -1595,6 +1622,7 @@ function paint(){
  showFrameCount()
  if($('#prompt').value!==d.prompt)$('#prompt').value=d.prompt
  $('#chars').textContent=d.prompt.length+' 字'
+ window.h3PromptUI?.refresh()
  refreshShotPanel();drawLoras()
  refs();preview(monitorFile())
 }
@@ -2312,6 +2340,7 @@ $('#refs').onclick=e=>{
  let t=e.target.closest('[data-slot]');if(!t)return
  let slot=t.dataset.slot
  if(t.classList.contains('empty'))return browse(slot)
+ if(e.target.closest('.h3At'))return window.h3PromptUI?.refMention(+slot)
  if(e.target.closest('button')){
     if(d.mode==='ref'){
      const refs=d.refs.filter((_,i)=>i!==+slot),pro={...d.pro}
@@ -2634,7 +2663,7 @@ function srValidate(){
  return errors[0]||''
 }
 function srRow(f){
- const id=srId(f),auto=f.memory||f.automatic,slider=f.slider||f.memory
+ const id=srId(f),auto=f.memory||f.automatic,slider=f.slider||f.memory||f.key==='cfg'
  const hint=f.hint|| (f.memory?'手动输入以 GB 为单位，滑块随当前硬件调整':'')
  let body
  if(f.values)body='<select id="'+id+'">'+Object.entries(f.values).map(([k,t])=>'<option value="'+k+'">'+esc(t)+'</option>').join('')+'</select>'
@@ -2711,10 +2740,10 @@ function drawSuperControls(model){
   el.placeholder=automatic?'—':''
   if(slider){
    if(f.memory){slider.hidden=!max;if(max)slider.max=max}
-   slider.value=automatic?(max||slider.min):n
    slider.disabled=srBusy
    slider.classList.toggle('srDim',automatic)
-   range(slider)
+   if(f.key==='cfg')syncCfgRange(slider,n)
+   else{slider.value=automatic?(max||slider.min):n;range(slider)}
   }
  }
  for(const group of $$('#srFields details'))group.hidden=!group.querySelector('.srField:not([hidden])')

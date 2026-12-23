@@ -2,6 +2,18 @@
 const englishUI=!/^zh(?:-|$)/i.test(navigator.language||'en')
 document.documentElement.lang=englishUI?'en':'zh-CN'
 const englishLabels={
+ "请检查主体定义":"Check subject definitions",
+ "请检查参考图片":"Check reference pictures",
+ "素材标记无效":"Invalid asset mention",
+ "素材标记不完整":"Incomplete asset mention",
+ "请填写第一个镜头":"Enter the first shot",
+ "请使用普通视频模式":"Use a standard video mode",
+ "正在优化提示词":"A rewrite is in progress",
+ "优化请求已失效":"This rewrite request has expired",
+ "Agent 已接收":"The agent already received this request",
+ "优化结果的字段或素材编号有误，原文已保留":"Invalid fields or asset labels. Original text kept.",
+ "优化结果改变了切镜时间，原文已保留":"Cut times changed. Original text kept.",
+ "提示词素材":"Prompt assets",
  "关于":"About","访问 GitHub":"View on GitHub",
  "觉得好用就点个star吧~":"Like it? Give it a star!",
  '镜像下载':'Mirror','请先添加参考图':'Add a reference image first','请查看运行日志':'See the task log','引擎已退出，但没有生成有效文件':'The engine exited without producing a valid file',
@@ -1172,6 +1184,8 @@ function uiText(s){
  const busyMessage='项目未回收，请关闭正在使用以下文件或目录的程序后重试。'
  if(englishUI&&s.startsWith(busyMessage))return 'Project retained. Close apps using these items and retry. '+s.slice(busyMessage.length)
  if(!englishUI||!/[一-龥]/.test(s))return s
+ if(s.startsWith('请重新选择素材 @'))return 'Select this asset again '+s.slice(s.indexOf('@'))
+ if(/^请检查第 \d+ 个镜头的时间和内容$/.test(s))return 'Check the timing and description of shot '+s.split(' ')[1]
  if(s.endsWith('滑块'))return uiText(s.slice(0,-2))+' slider'
  if(s.startsWith('自动设置')&&s.length>4)return 'Auto '+uiText(s.slice(4))
  if(Object.hasOwn(englishLabels,s.trim()))return s.replace(s.trim(),englishLabels[s.trim()])

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-tone="graphite"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="tela-local-ui" content="__KEY__"><title>Tela Workspace</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/studio.css"><script defer src="/locale.js"></script><script defer src="/studio.js"></script><script defer src="/app.js"></script><script defer src="/wipe.js"></script><link rel="stylesheet" href="/segments.css"><script defer src="/segments.js"></script><script defer src="/agent_bridge.js"></script></head>
+<html lang="zh-CN" data-tone="graphite"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="tela-local-ui" content="__KEY__"><title>Tela Workspace</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/studio.css"><script defer src="/locale.js"></script><script defer src="/studio.js"></script><script defer src="/app.js"></script><script defer src="/wipe.js"></script><link rel="stylesheet" href="/segments.css"><script defer src="/segments.js"></script><script defer src="/h3_prompt.js"></script><script defer src="/agent_bridge.js"></script></head>
 <body>
 <header>
 <div class="brand"><svg viewBox="0 0 32 32" fill="currentColor"><path d="M2 4h29l-4 6H16L6 28H0l10-18H2zM19 13h7l-8 15h-7z"/></svg>Tela <b>Workspace</b></div>
@@ -134,7 +134,7 @@
 <label>种子<input type="number" data-key="seed" min="-1" max="4294967295"><select id="seedMode" aria-label="种子模式"><option value="fixed">固定</option><option value="inc">递增</option><option value="dec">递减</option><option value="random">随机</option></select></label></div><div class="group" id="advanced">
 
 
-<label>CFG<input type="number" data-key="cfg" min="0" step="any"></label>
+<label>CFG<input type="range" data-key="cfg" min="0" max="10" step="0.1"><input type="number" data-key="cfg" aria-label="CFG" min="0" step="any"></label>
 <label>Shift<select data-key="shift"></select></label>
 <label>时间步<input type="checkbox" data-key="schedule"></label>
 <label>Spark<input type="checkbox" data-key="spark"></label>

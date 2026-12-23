@@ -99,6 +99,18 @@ Video, Images and Upscale each show their own progress and results. Enable H3 li
 4. Check the command with the terminal icon. Click **Generate** or press **Ctrl+Enter**. While a render is running, the button reads **Add to queue**.
 5. Click media or a history entry to view it in the monitor. During generation, selections open in an overlay. Click outside or press Esc to close it.
 
+Type `@` in the main or clip prompt to pick an asset, or click `@` on a reference thumbnail. Open **H3 template** and describe the whole image under Picture. Select **Create subject** to name a person, setting or object and specify the features to keep. One picture can supply several subjects, and one subject can draw on multiple pictures. Type `@` in a shot to insert a subject or reference.
+
+Review references on the left, edit subjects in the middle and write shots on the right. Click a picture or video to enlarge it. Click outside or press Esc to return. The video pauses at the current position. **Prompt preview** updates as you edit. Drag the divider to resize the preview or double-click to reset it. In text-only mode the preview sits on the right.
+
+With references, edit **Summary** and **Retention** on the left of the preview and review the full prompt on the right.
+
+Expand **Presets** below a picture or shot description. Combine composition, framing, angle, movement, focus and a cut. Choose another option in the same group to replace it. **Save as preset** stores your text across projects in this browser. Pictures and shots have separate lists. Edit or delete entries under **My presets**.
+
+Place the cursor in a shot and click a name or picture number to insert it. Set **Video duration** in the upper right. The first shot starts at zero. Choose **Add shot** and enter a cut time. A cut at or beyond the end automatically leaves one second for the last shot. **Apply** saves the timing and prompt together. In a free sequence, this resizes just the current clip. For source video, move cuts on the timeline.
+
+Choose **AI rewrite** at the bottom of **H3 template** to send the current content to the MCP session controlling the workspace. If it stays on **Waiting for pickup**, choose **Copy request**, paste it in the current chat and keep the dialog open. Preview and apply the reply, or undo the change.
+
 Click the magnifier to enter **Inspect mode**. Scroll to zoom at the pointer, drag to pan, and double-click or click the zoom percentage to reset. These controls work during playback and in full screen. **Save as** saves a copy using the browser’s download settings if a file picker is unavailable.
 
 <a id="projects"></a>

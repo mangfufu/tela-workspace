@@ -651,7 +651,11 @@ def render(desk,pid,who,g,draft,i,prepared):
     image=secrets.token_hex(16)+'.png'
     parent=None
     try:
-        if ref:ref['file']=video
+        if ref:
+            ref['file']=video
+            for binding in d['pro'].get('mentions',{}).values():
+                if binding['file']==g['source'] and binding.get('slotId')==ref.get('slotId'):
+                    binding['file']=video
         if d['forceAudio'] and sum(r['type'] in ('audio','video') for r in d['refs'])>1:
             # Avoid ambiguous 'forced' selection with auxiliary video/audio.
             d['forceAudio']=False

@@ -293,7 +293,7 @@ def _write_serve_metadata(s,j,args,dst,log):
                 # Export file names, keeping any :weight:mode suffix intact.
                 v=v.replace('\\','/').rsplit('/',1)[-1]
             opts.append(f'{k}={v}')
-    payload=dict(tela_version=getattr(s,'VERSION','') or 'tela',prompt=p.get('prompt',''),
+    payload=dict(tela_version=getattr(s,'VERSION','') or 'tela',prompt=j.get('enginePrompt',p.get('prompt','')),
                  size=p.get('size',''),frames=p.get('frames',0),seed=p.get('seed',0),
                  cfg=p.get('cfg',1),options=opts)
     if '--prompt-neg' in args:payload['prompt_neg']=p.get('pro',{}).get('negative','')
@@ -422,7 +422,7 @@ def serve_plan(s,j,args,models=None):
         if opts.get('start-free')=='on':launch.append('--start-free')
         if int(opts.get('idle-unload-seconds') or 0):
             launch+=['--idle-unload-seconds',str(opts['idle-unload-seconds'])]
-    body={'prompt':j['params']['prompt'],'refs':[]}
+    body={'prompt':j.get('enginePrompt',j['params']['prompt']),'refs':[]}
     options=[]
     pairs=[]
     i=2
