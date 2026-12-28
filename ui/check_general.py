@@ -98,8 +98,8 @@ def check():
             # The earlier Desk generated a picture. It belongs to history only.
             p.evaluate("()=>openTab('queue')")
             assert p.evaluate("id=>historyJobs().some(j=>j.id===id&&j.status==='done')",key)
-            assert not p.locator('#feed .qitem').count()
-            assert p.locator('#feed .emptymsg').is_visible()
+            assert not p.locator('#queueList .qitem').count()
+            assert p.locator('#queueList .emptymsg').is_visible()
             p.evaluate("()=>setDock(false)")
             assert p.locator('#binProject span').inner_text()=='项目'
             for width in (950,1280,1920,2560):
@@ -129,6 +129,7 @@ def check():
               return true
             }''')
             assert p.evaluate("()=>!filteredHistory().some(j=>resultType(j)==='image') && !showing.endsWith('.png')")
+            p.click('#tools [data-tab="history"]')
             p.click('#historyFilter')
             p.click('#filterApply')
             p.click('#settings')
@@ -493,6 +494,67 @@ def check():
             p.reload()
             p.wait_for_selector('.imagePage #media:empty')
             assert p.evaluate('()=>!!d.view&&!showing')
+            # Clear only checked statuses, scoped to the page, project and active filters.
+            def history_job(n,status,params,owner='general',day='19'):
+                ident=f'H3_202612{day}_030000_{n:06d}'
+                with s.lock:
+                    s.persist(dict(id=ident,pid=owner,status=status,start=1,end=2,
+                                   params=params,outputDir=str(folder),label=status))
+                return ident
+            lost=history_job(1,'done',params)
+            failed=history_job(2,'error',params)
+            other=history_job(3,'error',params,pid)
+            queued=history_job(4,'queued',params)
+            cancelled=history_job(5,'cancelled',video)
+            interrupted=history_job(6,'interrupted',video)
+            unfiltered=history_job(7,'cancelled',video,day='20')
+            p.evaluate('()=>sync(true)')
+            def group(status):
+                return p.locator(f'#workspaceDialog[open] #historyGroups input[value="{status}"]')
+            def cleared():
+                return set(d.db['clearedHistory']['general'])
+            p.click('#pictureClear')
+            group('all').wait_for()
+            assert p.is_disabled('#doClear') and group('cancelled').is_disabled()
+            assert group('error').locator('..').locator('.count').inner_text()=='1'
+            group('all').check()
+            assert p.locator('#doClear').inner_text().endswith('(4)')
+            p.check('#recycleVideos')
+            group('done').uncheck()
+            assert not p.is_checked('#recycleVideos') and not p.is_visible('#recycleVideos')
+            assert group('all').evaluate('el=>el.indeterminate')
+            # Restored between opening and confirming: do not clear it as missing.
+            restored=folder/(lost+'.png')
+            Image.new('RGB',(4,4)).save(restored)
+            p.click('#doClear')
+            p.wait_for_function("id=>historyJobs().some(j=>j.id===id&&j.status==='done')",arg=lost)
+            assert cleared()=={key}
+            restored.unlink()
+            p.click('#pictureClear')
+            group('missing').check()
+            group('error').check()
+            p.click('#doClear')
+            p.wait_for_function('id=>!historyJobs().some(j=>j.id===id)',arg=lost)
+            assert cleared()=={key,lost,failed}
+            assert p.locator('#pictureStrip .pictureEntry').count()==2
+            p.click('#pictureClear')
+            group('done').check()
+            assert not p.is_checked('#recycleVideos')
+            p.click('#doClear')
+            p.wait_for_selector('#pictureStrip .pictureEntry',state='detached')
+            assert (folder/image).is_file() and (folder/scaled).is_file()
+            assert queued not in cleared() and not d.db['clearedHistory'].get(pid)
+            switch('video')
+            p.click('#tools [data-tab="history"]')
+            p.click('#historyFilter')
+            p.select_option('#dateFilter','2026-12-19')
+            p.click('#filterApply')
+            p.click('#clearHistory')
+            group('all').check()
+            assert p.locator('#doClear').inner_text().endswith('(2)')
+            p.click('#doClear')
+            p.wait_for_function("()=>!filteredHistory().length")
+            assert {cancelled,interrupted}<=cleared() and unfiltered not in cleared()
             assert not errors,errors
             b.close()
         srv.shutdown()

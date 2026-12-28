@@ -7,6 +7,7 @@ OPTIONAL=frozenset('prompt-neg metadata video-codec video-preset preview preview
 QUANTS={'dit-quant':'dit','text-quant':'text','attn':'attn','attn-dense':'attn-dense',
         'attn-sparse':'attn-sparse','vae-video-enc':'vae-video-enc','vae-video-dec':'vae-video-dec'}
 VERSION=re.compile(r'(?<![\w.])v?(\d+)\.(\d+)\.(\d+)(?![\w.\-+])')
+DEFAULT_START_FREE='on'
 
 def version_at_least(s,minimum):
     match=VERSION.search(getattr(s,'VERSION','') or '')
@@ -43,8 +44,11 @@ def supports(s,key):
         return key in caps['flags'] if caps else version_at_least(s,(0,5,25))
     if key=='hf-cache':
         return 'hf-cache' in caps.get('features',()) if caps else version_at_least(s,(0,5,25))
+    if key in ('latentChain','prefix-noise-aug','latentOutput','extendEnd','anchorEnd'):return version_at_least(s,(0,6,0))
     if key in ('latentSampler','sameSizeRefine'):return version_at_least(s,(0,5,26))
-    if key in ('serve-preview','start-free','idle-unload-seconds'):
+    if key=='start-free':
+        return supports(s,'resident') and (version_at_least(s,(0,5,26)) or bool(caps and key in caps['flags']))
+    if key in ('serve-preview','idle-unload-seconds'):
         return version_at_least(s,(0,5,26)) and supports(s,'resident')
     if key=='preview-image':return supports(s,'preview')
     if key in ('taoSteps','taoDenoise','spectral-speed','liteca'):

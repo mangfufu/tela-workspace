@@ -328,7 +328,7 @@ window.segmentsUI=((syncAssets)=>{
   const from=key?r.at-r.start:r.at,src=key?'/clip/'+key+'.mp4':model.source?url({file:model.source}):''
   const empty=!key&&!model.source
   const old=v?.parent&&selected(model.parts[i-1])?.id!==v.parent
-  const fix=i&&key&&selected(model.parts[i-1])&&!busy(model)?'<button data-join="'+i+'">'+(r.bridge?T('预览修复','Preview fix'):T('接缝','Join'))+'</button>':''
+  const fix=model.options.carry!=='latent'&&i&&key&&selected(model.parts[i-1])&&!busy(model)?'<button data-join="'+i+'">'+(r.bridge?T('预览修复','Preview fix'):T('接缝','Join'))+'</button>':''
   const status=isRunning?'<span id="sgProgress">'+T('生成中','Rendering')+'</span>':old?T('上段已变更','Previous take changed'):r.scene?T('转场','Scene cut'):key?'V'+(r.selected+1):empty?T('待生成','Pending'):T('原片','Source')
   return '<article data-index="'+i+'" class="'+(i===focus?'picked ':'')+(isRunning?'rendering':'')+'"><header><b>'+String(i+1).padStart(2,'0')+'</b>'+fix+'<span>'+Number(sec(r.end-r.at).toFixed(2))+' s</span><span class="fill"></span>'+status+'</header><div>'+(empty?'<div class="sgPlaceholder">'+placeholder(r)+'</div>':playSrc(src,from,from+r.end-r.at))+(isRunning?'<img id="sgPreview" hidden alt="">':'')+'</div></article>'
  }
@@ -445,7 +445,7 @@ window.segmentsUI=((syncAssets)=>{
     (editing&&!model.source?button('Append',icon('plus')+T('添加片段','Add clip')):'')+
     button('AddRef',T('加入参考','Add to references'))+
     button('Locate',T('定位当前段','Go to active clip'),!locked||model.status==='merging')+
-    (locked?(model.status==='merging'?T('合成中','Merging'):model.stop?button('Cancel',T('正在停止','Stopping'),true):button('Pause',model.pause?T('继续','Resume'):T('本段后暂停','Pause after clip'))+button('Cancel',T('停止','Stop'))):
+    (locked?(model.status==='merging'?(model.task?T('等待合成','Queued for merge')+button('Cancel',T('取消','Cancel')):T('合成中','Merging')):model.stop?button('Cancel',T('正在停止','Stopping'),true):button('Pause',model.pause?T('继续','Resume'):T('本段后暂停','Pause after clip'))+button('Cancel',T('停止','Stop'))):
      editing?button('Start',T('生成全部','Render all')):(!ready?button('Resume',T('继续生成','Resume')):'')+
      button('Merge',T('合成','Merge'),!ready))+'</footer>'
   for(const v of view.querySelectorAll('video'))clipPlayer(v)
@@ -545,9 +545,13 @@ window.segmentsUI=((syncAssets)=>{
   const enc=(k,label,values)=>row(label,'<select data-encoding="'+k+'">'+values.filter(v=>v!=='source'||model.source).map(v=>'<option value="'+v+'"'+(String(o[k]??defaults()[k])===v?' selected':'')+'>'+(v==='source'?T('原片','Source'):v)+'</option>').join('')+'</select>')
   const archive=[group(),...(live.project.segmentArchive||[])].filter(Boolean)
   const choices=archive.map(g=>'<option value="'+esc(g.id)+'"'+(g.id===model.id?' selected':'')+'>'+esc(g.source?item(g.source)?.name||g.source:freeLabel)+' ('+g.parts.length+') '+new Date(g.began*1000).toLocaleString(englishUI?'en-US':'zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})+'</option>').join('')
+  const latent=o.carry==='latent',advanced=!!cfg.studio?.latentChain
+  const carries=['off','single','multi']
+  if(advanced)carries.push('latent')
+  const overlap=5+17*Math.max(0,Math.floor((o.overlap*24/hz()-5)/17))
   const joins=['smart','direct','fade'].map((k,i)=>'<option value="'+k+'"'+(k===o.join?' selected':'')+'>'+[T('智能切点','Smart cut'),T('直接拼接','Direct'),T('叠化','Dissolve')][i]+'</option>').join('')
   const ready=rows.every(selected)
-  const stage=editing?T('编辑分段','Editing clips'):model.status==='merging'?T('正在合成','Merging'):locked?T('正在生成','Rendering'):model.status==='error'?T('任务失败','Failed'):model.result?T('已合成','Merged'):ready?T('待合成','Ready to merge'):T('未完成','Incomplete')
+  const stage=editing?T('编辑分段','Editing clips'):model.status==='merging'?(model.task?T('等待合成','Queued for merge'):T('正在合成','Merging')):locked?T('正在生成','Rendering'):model.status==='error'?T('任务失败','Failed'):model.result?T('已合成','Merged'):ready?T('待合成','Ready to merge'):T('未完成','Incomplete')
   const fallback=editing&&rows.length>1&&o.anchor&&o.carry==='multi'&&o.overlap*24/hz()<5
   panel.innerHTML=(model.error?'<p role="alert">'+esc(model.error)+'</p>':'')+
    '<div class="sgSummary"><b id="sgStage">'+stage+'</b><span class="fill"></span>'+T(rows.length+' 段','Clips '+rows.length)+'　'+sec(total())+' s</div>'+
@@ -562,24 +566,29 @@ window.segmentsUI=((syncAssets)=>{
    (editing?row(T('时长（秒）','Seconds'),num('Length',sec(r.end-r.at)))+
    '<div>'+button('Split',T('拆分','Split'),r.end-r.at<10)+button('Remove',T('移除切点','Remove cut'),rows.length<2)+'</div>':'')+
    (!editing?'<div>'+(take?'<select id="sgVersion">'+r.versions.map((v,i)=>'<option value="'+i+'"'+(i===r.selected?' selected':'')+'>V'+(i+1)+'</option>').join('')+'</select><a download href="/clip/'+esc(take.id)+'.mp4">'+icon('download')+'</a>':'')+button('Retry',take?T('重做本段','Redo clip'):T('生成本段','Render clip'))+'</div>':'')+
-   (editing?'<hr>'+row(T('衔接方式','Continuity'),'<select id="sgCarry">'+['off','single','multi'].map((k,i)=>'<option value="'+k+'"'+(o.carry===k?' selected':'')+'>'+[T('独立生成','Independent'),T('单帧锚定','First frame'),T('多帧续写','Multi-frame')][i]+'</option>').join('')+'</select>')+(model.source?box('scenes',T('识别转场','Detect cuts')):'')+box('overlap',T('重叠生成','Overlap'))+
-    (o.overlap?row(T('重叠秒数','Overlap (s)'),num('Overlap',sec(o.overlap))):'')+box('auto',T('自动合成','Auto merge')):'')+
+   (editing?'<hr>'+row(T('衔接方式','Continuity'),'<select id="sgCarry">'+carries.map((k,i)=>'<option value="'+k+'"'+(o.carry===k?' selected':'')+'>'+[T('独立生成','Independent'),T('单帧锚定','First frame'),T('多帧续写','Multi-frame'),T('潜空间续写','Latent continuation')][i]+'</option>').join('')+'</select>')+
+    (latent?row(T('重叠帧（24 fps）','Overlap (24 fps)'),'<input type="number" min="5" step="17" id="sgNativeOverlap" value="'+overlap+'">'):
+    (model.source?box('scenes',T('识别转场','Detect cuts')):'')+box('overlap',T('重叠生成','Overlap'))+
+    (o.overlap?row(T('重叠秒数','Overlap (s)'),num('Overlap',sec(o.overlap))):''))+
+    (advanced&&(latent||o.carry==='multi'&&!fallback)?row(T('前缀噪声','Prefix noise'),'<input type="number" id="sgNoise" min="0" max="0.5" step="0.01" value="'+(o.prefixNoise??0)+'">'):'')+
+    box('auto',T('自动合成','Auto merge')):'')+
+   (latent?'<p role="status">'+T('单次渲染 · 每段保留潜空间文件','Single-run rendering · saves latents per clip')+'</p>':'')+
    (fallback?'<p role="status">'+T('重叠不足，将使用单帧锚定','Insufficient overlap. Using first frame.')+'</p>':'')+
-   (!editing&&focus&&take&&selected(rows[focus-1])?'<hr><b>'+T('接缝 ','Join ')+focus+' → '+(focus+1)+'</b>'+
+   (!latent&&!editing&&focus&&take&&selected(rows[focus-1])?'<hr><b>'+T('接缝 ','Join ')+focus+' → '+(focus+1)+'</b>'+
     row(T('修复范围','Repair span'),'<select id="sgGap">'+[12,29,46,63].map(n=>'<option value="'+n+'"'+(n===(r.bridge?.gap??29)?' selected':'')+'>'+n+T(' 帧',' frames')+' ('+(n/24).toFixed(2)+' s)</option>').join('')+'</select>')+
     button('Repair',T('双向修复','Repair join'))+
     (r.bridge?'<video id="sgBridge" controls loop playsinline preload="metadata" style="width:100%;max-height:30vh" src="/clip/'+esc(r.bridge.id)+'.mp4"></video>'+
     row(T('合成时使用修复','Apply on merge'),'<input type="checkbox" id="sgUse"'+checked(r.bridge.enabled)+'>')+button('Restore',T('移除修复','Discard repair')):''):'')+
-   '<hr>'+row(T('合成方式','Join'),'<select id="sgJoin">'+joins+'</select>')+
-   (o.overlap||rows.some(part=>part.bridge)?row(T('颜色匹配','Color match'),'<input type="range" id="sgMatch" min="0" max="100" value="'+(o.match??0)+'"><output>'+(o.match??0)+'%</output>'):'')+
-   (rows.length>1?row(T('接缝校色','Seam correction'),'<input type="range" id="sgSeamMatch" min="0" max="100" value="'+(o.seamMatch??100)+'"><output>'+(o.seamMatch??100)+'%</output>'):'')+
-   (rows.length>1?box('flowColor',T('光流局部校色','Motion-guided color')):'')+
+   '<hr>'+row(T('合成方式','Join'),latent?T('连续解码','Continuous decode'):'<select id="sgJoin">'+joins+'</select>')+
+   (!latent&&(o.overlap||rows.some(part=>part.bridge))?row(T('颜色匹配','Color match'),'<input type="range" id="sgMatch" min="0" max="100" value="'+(o.match??0)+'"><output>'+(o.match??0)+'%</output>'):'')+
+   (!latent&&rows.length>1?row(T('接缝校色','Seam correction'),'<input type="range" id="sgSeamMatch" min="0" max="100" value="'+(o.seamMatch??100)+'"><output>'+(o.seamMatch??100)+'%</output>'):'')+
+   (!latent&&rows.length>1?box('flowColor',T('光流局部校色','Motion-guided color')):'')+
    '<details id="sgEncoding"'+(encodingOpen?' open':'')+'><summary>'+T('导出设置','Export settings')+'</summary>'+
    enc('fps',T('成片帧率','Output FPS'),['source','23.976','24','25','29.97','30','48','50','59.94','60','120'])+
    enc('codec',T('编码器','Encoder'),['libx264','libx265'])+
    enc('preset',T('编码预设','Preset'),['ultrafast','veryfast','fast','medium','slow','veryslow'])+
    row('CRF',num('Crf',o.crf??16))+enc('pixel',T('像素格式','Pixel format'),['yuv420p','yuv444p'])+'</details>'+
-   (!editing&&focus&&r.start<r.at?row(T('切点偏移（帧）','Offset (frames)'),'<input type="number" min="'+(r.start-r.at)+'" max="0" id="sgCut" placeholder="'+(r.cut??T('自动','Auto'))+'" value="'+(r.manual??'')+'">'):'')+
+   (!latent&&!editing&&focus&&r.start<r.at?row(T('切点偏移（帧）','Offset (frames)'),'<input type="number" min="'+(r.start-r.at)+'" max="0" id="sgCut" placeholder="'+(r.cut??T('自动','Auto'))+'" value="'+(r.manual??'')+'">'):'')+
    (model.result&&focus?button('Seam',T('循环预览接点','Loop join')):'')+'</fieldset>'
   const on=(id,fn,event='onclick')=>{const b=$('#sg'+id);if(b)b[event]=safe(()=>fn(b))}
   const current=model.source?'New':'Free'
@@ -589,7 +598,20 @@ window.segmentsUI=((syncAssets)=>{
   on('Free',freshFree)
   on('New',()=>monitorVideo()||model.source?fresh(model.source):say(T('请先在监视器打开视频','Open a video in the monitor first')))
   on('Total',b=>{const n=Math.round(b.valueAsNumber*hz());if(n>=5){model.seconds=n/hz();rows.at(-1).end=n;divide()}else settings()},'onchange')
-  on('Carry',b=>{o.carry=b.value;o.anchor=o.carry!=='off';if(o.carry==='multi'&&!o.overlap)o.overlap=Math.round(hz()*39/24);settings()},'onchange')
+  on('Carry',b=>{
+   o.carry=b.value;o.anchor=o.carry!=='off'
+   if(o.carry==='latent'){
+    o.join='latent'
+    o.overlap=Math.ceil((o.overlap*24/hz()<5?39:overlap)*hz()/24)
+   }else{
+    if(o.join==='latent')o.join='smart'
+    if(o.carry==='multi'&&!o.overlap)o.overlap=Math.round(hz()*39/24)
+    if(o.carry!=='multi')o.prefixNoise=0
+   }
+   settings()
+  },'onchange')
+  on('Noise',b=>{if(b.checkValidity()&&b.value)o.prefixNoise=+b.value;else settings()},'onchange')
+  on('NativeOverlap',b=>{if(b.checkValidity()&&b.value)o.overlap=Math.ceil(+b.value*hz()/24);settings()},'onchange')
   on('Match',b=>{o.match=+b.value;b.nextElementSibling.textContent=b.value+'%';range(b)},'oninput')
   if($('#sgMatch'))range($('#sgMatch'))
   on('SeamMatch',b=>{o.seamMatch=+b.value;b.nextElementSibling.textContent=b.value+'%';range(b)},'oninput')
@@ -608,7 +630,7 @@ window.segmentsUI=((syncAssets)=>{
    }
    rows.forEach((r,i)=>{r.at=r.start=bounds[i-1]||0;r.end=bounds[i]})
    o.timelineFps=String(rate)
-   o.overlap=Math.round(o.overlap*ratio)
+   o.overlap=latent?Math.ceil(overlap*rate/24):Math.round(o.overlap*ratio)
    step=Math.max(5,Math.round(step*ratio))
    paint()
   }

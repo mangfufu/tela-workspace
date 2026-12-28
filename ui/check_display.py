@@ -37,10 +37,10 @@ def check_monitor(browser,files):
             handle.focus()
             page.keyboard.press('Enter')
             assert page.locator(side).is_visible()
-        def history_height():return page.locator('.resultPanel').bounding_box()['height']
-        grip=page.locator('#historyGrip')
-        toggle=page.locator('#historyToggle')
-        initial=history_height()
+        def queue_height():return page.locator('.resultPanel').bounding_box()['height']
+        grip=page.locator('#queueGrip')
+        toggle=page.locator('#queueToggle')
+        initial=queue_height()
         assert abs(page.locator('.assetPanel').bounding_box()['height']-initial)<1
         box=grip.bounding_box()
         x,y=box['x']+box['width']/2,box['y']+box['height']/2
@@ -48,19 +48,19 @@ def check_monitor(browser,files):
         page.mouse.down()
         page.mouse.move(x,y-70,steps=8)
         page.mouse.up()
-        assert abs(history_height()-initial-70)<1
+        assert abs(queue_height()-initial-70)<1
         toggle.click()
-        assert page.locator('#reel').is_hidden() and history_height()==toggle.locator('..').bounding_box()['height']
+        assert page.locator('#queueList').is_hidden() and queue_height()==toggle.locator('..').bounding_box()['height']
         assert toggle.get_attribute('aria-expanded')=='false'
         page.reload()
         page.wait_for_selector('#media #browse')
-        assert page.locator('#reel').is_hidden()
+        assert page.locator('#queueList').is_hidden()
         toggle.click()
-        assert page.locator('#reel').is_visible() and abs(history_height()-initial-70)<1
+        assert page.locator('#queueList').is_visible() and abs(queue_height()-initial-70)<1
         grip.press('ArrowDown')
-        assert abs(history_height()-initial-46)<1
+        assert abs(queue_height()-initial-46)<1
         grip.dblclick()
-        assert abs(history_height()-initial)<1
+        assert abs(queue_height()-initial)<1
         page.evaluate('file=>viewMedia(file)',files[0])
         page.wait_for_function("()=>moving()?.readyState>=2")
         assert page.locator('.assetView + .mediaActions .add').first.is_visible()
@@ -196,6 +196,11 @@ def check_monitor(browser,files):
         page.click('#run')
         page.wait_for_function('()=>d.seed===4294967295 && live.queue.length===1')
         check_run('生成')
+        page.click('#queueList [data-task]')
+        assert page.locator('#taskPreview').is_visible() and not page.locator('dialog[open]').count()
+        assert page.locator('#taskPreview .taskPrompts p').first.inner_text()==draft['prompt']
+        assert page.locator('#taskPreview [data-file]').first.get_attribute('data-file')==files[0]
+        assert not page.locator('#reel .take').count()
         with s.lock:
             job=s.desk.queue.pop()
             assert job['params']['seed']==0
@@ -206,6 +211,9 @@ def check_monitor(browser,files):
             runtime.capture(io.BytesIO(b'\x1b_Gf=24,s=1,v=1;YWJj\x1b\\'),io.BytesIO(),job['id'])
         page.wait_for_function('()=>live.running?.preview===1 && live.running.previewEnabled')
         page.wait_for_selector('#sampleFrame')
+        assert page.locator('#taskPreview').is_visible()
+        page.click('#exitTask')
+        assert page.locator('#taskPreview').is_hidden()
         assert page.locator('#monitorModes button:visible').count()==3
         assert page.is_disabled('#videoCompare') and page.is_disabled('#sgWatch')
         assert page.is_disabled('#freeMemory')
@@ -227,6 +235,11 @@ def check_monitor(browser,files):
             page.wait_for_function('()=>previewIndex===4 && window.previewLoads===3',timeout=3000)
         title=page.title()
         page.evaluate('''()=>{
+            window.chimes=0
+            const start=AudioBufferSourceNode.prototype.start
+            AudioBufferSourceNode.prototype.start=function(...args){window.chimes++;return start.apply(this,args)}
+        }''')
+        page.evaluate('''()=>{
             Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>false})
         }''')
         with s.lock:
@@ -237,8 +250,10 @@ def check_monitor(browser,files):
             s.persist(job)
             s.desk.finished(job)
         page.wait_for_function("()=>showing===newestResult && !!newestResult && moving()?.readyState>=2")
+        page.wait_for_function('()=>window.chimes===1')
         assert page.title()=='（1）'+title
         page.evaluate('()=>sync(true)')
+        assert page.evaluate('window.chimes')==1
         assert page.title()=='（1）'+title
         page.evaluate('''()=>{
             const done={status:'done',end:live.clock}
@@ -249,11 +264,22 @@ def check_monitor(browser,files):
             notifyFinished(jobs,live.clock)
         }''')
         assert page.title()=='（3）'+title
+        page.wait_for_function('()=>window.chimes===2')
         page.evaluate('''()=>{
             delete document.hasFocus
             window.dispatchEvent(new Event('focus'))
         }''')
         assert page.title()==title
+        page.evaluate('''async()=>{
+            const group={id:'sequence',status:'rendering'}
+            const clip={status:'done',id:'clip',segment:{group:group.id},end:live.clock+1}
+            notifyFinished([clip],live.clock,group)
+            notifyFinished([{status:'done',id:'merged',assembly:group.id,end:live.clock+2}],live.clock,{...group,status:'merging'})
+            await navigator.locks.request('tw-completion-tone',()=>{})
+        }''')
+        assert page.evaluate('window.chimes')==2
+        page.evaluate("()=>notifyFinished([],live.clock,{id:'sequence',status:'done'})")
+        page.wait_for_function('()=>window.chimes===3')
         check_run('生成')
         page.evaluate("()=>openTab('queue')")
         done=page.locator('.completedJobs .qitem').filter(has=page.locator('[data-inspect="'+job['id']+'"]'))
@@ -290,7 +316,7 @@ def check_monitor(browser,files):
             page.click('#download')
         assert download.value.suggested_filename==job['outputName']
         assert download.value.path().read_bytes()==(s.IN/files[1]).read_bytes()
-        assert draft['view']==files[0] and page.locator('.takeTime').inner_text().endswith('01:21')
+        assert draft['view']==files[0] and page.locator('.takeTime').text_content().endswith('01:21')
         page.reload()
         page.wait_for_function('()=>!!live && !showing && !!newestResult')
         assert not page.locator('#media video,#media img').count()
@@ -300,6 +326,11 @@ def check_monitor(browser,files):
         page.wait_for_function("()=>showing!==newestResult && moving()?.readyState>=2")
         assert page.evaluate('moving().volume===.37')
         assert page.locator('#mediaViewer').is_hidden()
+        page.click('#tools [data-tab="history"]')
+        page.locator('#reel.filmstrip .takeView').first.hover()
+        page.wait_for_selector('#reel .takePicture video')
+        page.click('#historyLayout')
+        assert page.locator('#reel:not(.filmstrip) .takeTime').is_visible()
         page.locator('.takeView[data-show]').first.click()
         page.wait_for_function("()=>showing===newestResult && moving()?.readyState>=2")
         assert page.locator('#mediaViewer').is_hidden()
@@ -411,6 +442,12 @@ def test():
             p.click('#freeMemory')
             p.wait_for_function("()=>!releasingMemory && live.events[0]?.what==='释放显存'")
             assert p.is_enabled('#freeMemory')
+            tone=p.locator('header #toneToggle')
+            assert tone.get_attribute('aria-pressed')=='true'
+            assert tone.get_attribute('title')==('Mute completion sound' if lang.startswith('en') else '关闭生成完成提示音')
+            tone.click()
+            assert tone.get_attribute('aria-pressed')=='false'
+            assert not p.evaluate('completionTone.enabled()')
             p.click('#settings');inspect()
             assert p.locator('.studioNav button').count()==10
             p.click('[data-page="服务"]')
@@ -453,6 +490,25 @@ def test():
                 p.click('#opApply')
                 p.wait_for_function("()=>!document.querySelector('#opApply').disabled && !!document.querySelector('#applied').textContent")
                 assert p.locator('#workspaceDialog').is_visible()
+            p.click('[data-page="界面"]')
+            assert not p.is_checked('#completionTone')
+            assert p.inner_text('#tryTone').strip()==('Test sound' if lang.startswith('en') else '试听')
+            p.click('#tryTone')
+            p.check('#completionTone')
+            apply_settings()
+            assert tone.get_attribute('aria-pressed')=='true'
+            p.uncheck('#completionTone')
+            apply_settings()
+            assert tone.get_attribute('aria-pressed')=='false'
+            assert not p.evaluate('completionTone.enabled()')
+            p.evaluate("()=>completionTone.notify(live.clock)")
+            assert p.evaluate('localStorage.twLastTone===undefined')
+            p.click('#opClear')
+            assert p.is_checked('#completionTone')
+            apply_settings()
+            assert p.evaluate('completionTone.enabled()')
+            assert tone.get_attribute('aria-pressed')=='true'
+            p.click('[data-page="性能"]')
             scroll=p.locator('#opBody').evaluate('el=>{el.scrollTop=el.scrollHeight;return el.scrollTop}')
             apply_settings()
             assert p.locator('#opBody').evaluate('el=>el.scrollTop')==scroll

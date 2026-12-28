@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-tone="graphite"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="tela-local-ui" content="__KEY__"><title>Tela Workspace</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/studio.css"><script defer src="/locale.js"></script><script defer src="/studio.js"></script><script defer src="/app.js"></script><script defer src="/wipe.js"></script><link rel="stylesheet" href="/segments.css"><script defer src="/segments.js"></script><script defer src="/h3_prompt.js"></script><script defer src="/agent_bridge.js"></script></head>
+<html lang="zh-CN" data-tone="graphite"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="tela-local-ui" content="__KEY__"><title>Tela Workspace</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/studio.css"><script defer src="/locale.js"></script><script defer src="/latents.js"></script><script defer src="/studio.js"></script><script defer src="/app.js"></script><script defer src="/wipe.js"></script><link rel="stylesheet" href="/segments.css"><script defer src="/segments.js"></script><script defer src="/h3_prompt.js"></script><script defer src="/agent_bridge.js"></script></head>
 <body>
 <header>
 <div class="brand"><svg viewBox="0 0 32 32" fill="currentColor"><path d="M2 4h29l-4 6H16L6 28H0l10-18H2zM19 13h7l-8 15h-7z"/></svg>Tela <b>Workspace</b></div>
@@ -8,7 +8,9 @@
 <div id="pageSwitch" role="group" aria-label="切换页面"><button id="videoPage" aria-pressed="true">视频</button><button id="imagePage" aria-pressed="false">图片</button>
 <button id="srOpen" type="button" aria-controls="srPage" aria-pressed="false">超分高清</button></div>
 <nav><button id="catalog" title="模型库"><i data-i="cube"></i></button></nav>
-<div class="fill"></div><button id="ownership" title="Agent 协作"></button><button id="binProject" title="切换项目" aria-haspopup="dialog" aria-controls="workspaceDialog" aria-expanded="false"><i data-i="folder"></i><span class="cut"></span><i data-i="down"></i></button><div class="sep"></div><button id="settings" title="工作台设置"><i data-i="settings"></i></button>
+<div class="fill"></div><button id="ownership" title="Agent 协作"></button><button id="binProject" title="切换项目" aria-haspopup="dialog" aria-controls="workspaceDialog" aria-expanded="false"><i data-i="folder"></i><span class="cut"></span><i data-i="down"></i></button><div class="sep"></div>
+<button id="toneToggle" type="button" aria-label="生成完成提示音"></button>
+<button id="settings" title="工作台设置"><i data-i="settings"></i></button>
 </header>
 <main>
 <div id="imageWidth" class="pictureDivider" role="separator" aria-orientation="vertical" aria-label="预览宽度" tabindex="0"></div>
@@ -29,23 +31,24 @@
 <div id="grid" class="grid"></div>
 <button id="removed" title="回收站" aria-label="回收站" disabled><i data-i="trash"></i><span class="count">0</span></button>
 </section>
-<div id="historyGrip" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="reel" aria-label="调整生成记录高度" title="拖动调整高度，双击还原"></div>
+<div id="queueGrip" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="queueList" aria-label="调整任务队列高度" title="拖动调整高度，双击还原"></div>
 <section class="resultPanel">
-<div class="bar"><button type="button" id="historyToggle" aria-controls="reel" aria-expanded="true"><strong>生成记录</strong><span id="recordCount" class="count">0</span><i data-i="down"></i></button><div class="fill"></div><button id="historyFilter" title="筛选生成记录"><i data-i="sliders"></i></button><button id="clearHistory" title="清除生成记录"><i data-i="clearList"></i></button></div>
-<div id="reel" role="region" aria-label="当前项目生成记录"></div>
+<div class="bar"><button type="button" id="queueToggle" aria-controls="queueList" aria-expanded="true"><strong>任务队列</strong><span id="qcount" class="count">0</span><i data-i="down"></i></button><div class="fill"></div></div>
+<div id="queueList" role="region" aria-label="任务队列"></div>
 </section>
 </aside>
 <section class="middle">
 <div class="monitor">
-<div class="bar"><div id="monitorModes">
+<div class="bar"><div id="taskHeading" hidden><span class="cut"></span><span></span><div class="fill"></div><button id="exitTask" title="返回监视器"><i data-i="x"></i></button></div><div id="monitorModes">
 <button id="segmentsToggle" disabled aria-pressed="false">分段编辑</button>
 <button id="sgWatch" disabled aria-pressed="false">成片预览</button>
 <button id="videoCompare" disabled aria-pressed="false">视频对比</button>
 </div><div id="videoPair" hidden><select id="pairOriginal" aria-label="原片"></select><span>→</span><select id="pairOutput" aria-label="对比视频"></select></div><span id="livePreview" hidden><i data-i="activity"></i><span>实时预览</span></span><div class="fill"></div><span id="mediaName"></span><div class="fill"></div><button id="guide" title="构图辅助线"><i data-i="grid"></i></button><button id="fit" title="观察模式" aria-label="观察模式" aria-pressed="false"><i data-i="fit"></i></button><button id="focus" title="专注视图"><i data-i="focus"></i></button><button id="clearPicture" title="清除预览" aria-label="清除预览" disabled><i data-i="x"></i></button></div>
 <section id="segmentsView" hidden></section>
 <div id="stage"><p id="samplingStatus" class="emptymsg" role="status" hidden></p><img id="sampleFrame" alt="正在采样" hidden><div id="media"></div><div class="lines"></div><button id="zoomReset" title="重置视图" aria-label="重置视图" hidden>100%</button></div>
+<section id="taskPreview" aria-label="任务预览" hidden></section>
 <div class="transport"><span id="pos" class="mono">00:00:00:00</span><input type="range" id="seek" min="0" max="1000" value="0" aria-label="进度"><span id="len" class="mono"></span></div>
-<div class="player"><button id="pictureFilter" title="筛选生成记录"><i data-i="sliders"></i></button><div id="pictureProgress" class="monitorProgress" role="progressbar" aria-valuemin="0" aria-valuemax="100" hidden><span></span><code aria-hidden="true"></code><time></time></div><button id="pictureHistory" title="生成记录" aria-label="生成记录" aria-expanded="true"><span>生成记录</span><i data-i="right"></i></button><div class="leftsound"><span class="mono" id="dims"></span><div class="volumeCtrl"><button id="mute" title="静音"><i data-i="audio"></i></button><div class="volumeLevel"><input type="range" id="playerVolume" aria-label="预览音量" min="0" max="100" step="1" value="100"><output for="playerVolume">100%</output></div></div></div><div class="controls"><button id="back" title="上一帧"><i data-i="back"></i></button><button id="play" title="播放或暂停"><i data-i="play"></i></button><button id="next" title="下一帧"><i data-i="next"></i></button><button id="loop" title="循环"><i data-i="loop"></i></button></div><div class="actions"><button id="upscale" title="发送到超清" hidden><i data-i="upscale"></i></button><button id="paintCurrent" title="局部重绘"><i data-i="pencil"></i><span>局部重绘</span></button><button id="use" title="将预览素材加入参考"><i data-i="toRef"></i><span>加入参考</span></button><a id="download" download title="另存为" aria-label="另存为"><i data-i="download"></i></a><button id="fullscreen" title="全屏"><i data-i="expand"></i></button></div></div>
+<div class="player"><button id="pictureFilter" title="筛选生成记录"><i data-i="sliders"></i></button><button id="pictureClear" title="清除生成记录" aria-label="清除生成记录"><i data-i="clearList"></i></button><div id="pictureProgress" class="monitorProgress" role="progressbar" aria-valuemin="0" aria-valuemax="100" hidden><span></span><code aria-hidden="true"></code><time></time></div><button id="pictureHistory" title="生成记录" aria-label="生成记录" aria-expanded="true"><span>生成记录</span><i data-i="right"></i></button><div class="leftsound"><span class="mono" id="dims"></span><div class="volumeCtrl"><button id="mute" title="静音"><i data-i="audio"></i></button><div class="volumeLevel"><input type="range" id="playerVolume" aria-label="预览音量" min="0" max="100" step="1" value="100"><output for="playerVolume">100%</output></div></div></div><div class="controls"><button id="back" title="上一帧"><i data-i="back"></i></button><button id="play" title="播放或暂停"><i data-i="play"></i></button><button id="next" title="下一帧"><i data-i="next"></i></button><button id="loop" title="循环"><i data-i="loop"></i></button></div><div class="actions"><button id="upscale" title="发送到超清" hidden><i data-i="upscale"></i></button><button id="paintCurrent" title="局部重绘"><i data-i="pencil"></i><span>局部重绘</span></button><button id="use" title="将预览素材加入参考"><i data-i="toRef"></i><span>加入参考</span></button><a id="download" download title="另存为" aria-label="另存为"><i data-i="download"></i></a><button id="fullscreen" title="全屏"><i data-i="expand"></i></button></div></div>
 <div id="imageShelf" class="pictureDivider" role="separator" aria-orientation="horizontal" aria-label="历史记录高度" tabindex="0"></div>
 <div id="pictureStrip"></div>
 
@@ -185,7 +188,10 @@
 </section>
 <section class="dock">
 <div id="dockGrip" role="separator" aria-label="调整底部面板高度" aria-orientation="horizontal" tabindex="0" title="拖动调整高度，双击还原"></div>
-<div class="bar"><div id="tools" class="tabs"><button data-tab="events" title="操作记录"><i data-i="activity"></i><span>操作记录</span></button><button data-tab="queue" title="渲染队列"><i data-i="stack"></i><span>渲染队列</span><span id="qcount" class="count">0</span></button><button data-tab="log" title="运行日志"><i data-i="terminal"></i><span>日志</span></button></div><div id="latest"></div><div class="fill"></div><select id="logChoice" aria-label="查看任务日志" hidden></select><button id="freeMemory" title="释放显存" disabled><i data-i="memory"></i><span>释放显存</span></button><footer><span id="online"></span><span id="version"></span><i data-i="chip"></i><span id="device"></span><span id="usage"></span><meter id="meter" min="0" max="100" value="0"></meter><span id="memory"></span></footer><button id="follow" title="跟随 Agent 操作"><i data-i="focus"></i></button><button id="logCopy" title="复制日志" hidden><i data-i="ref"></i></button><button id="pause"></button><button id="docksize" title="展开或折叠"><i data-i="up"></i></button></div>
+<div class="bar"><div id="tools" class="tabs"><button data-tab="events" title="操作记录"><i data-i="activity"></i><span>操作记录</span></button><button data-tab="history" title="生成记录" aria-controls="reel"><i data-i="history"></i><span>生成记录</span><span id="recordCount" class="count">0</span></button><button data-tab="queue" title="任务队列" hidden><i data-i="stack"></i><span>任务队列</span><span id="dockCount" class="count">0</span></button><button data-tab="log" title="运行日志"><i data-i="terminal"></i><span>日志</span></button></div>
+<div id="historyTools" hidden><button id="historyLayout" aria-controls="reel"></button><button id="historyFilter" title="筛选生成记录"><i data-i="sliders"></i></button><button id="clearHistory" title="清除生成记录"><i data-i="clearList"></i></button></div>
+<div id="latest"></div><div class="fill"></div><select id="logChoice" aria-label="查看任务日志" hidden></select><button id="freeMemory" title="释放显存" disabled><i data-i="memory"></i><span>释放显存</span></button><footer><span id="online"></span><span id="version"></span><i data-i="chip"></i><span id="device"></span><span id="usage"></span><meter id="meter" min="0" max="100" value="0"></meter><span id="memory"></span></footer><button id="follow" title="跟随 Agent 操作"><i data-i="focus"></i></button><button id="logCopy" title="复制日志" hidden><i data-i="ref"></i></button><button id="pause"></button><button id="docksize" title="展开或折叠"><i data-i="up"></i></button></div>
+<div id="reel" role="region" aria-label="当前项目生成记录" hidden></div>
 <div id="feed" tabindex="0" aria-label="操作记录、队列与日志"></div></section>
 
 <input type="file" id="directory" multiple webkitdirectory hidden>

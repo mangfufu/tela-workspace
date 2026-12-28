@@ -268,6 +268,7 @@ def use_service(j,s=None,preview=None):
     p=j['params'];e=p.get('engine',{})
     pro=p.get('pro') or {}
     modes=('ref','text','frames','dub','extend') if compat.version_at_least(s,(0,5,24)) else ('ref','text')
+    if j.get('segment',{}).get('latent') or p['mode']=='decode':return False
     if e.get('resident')!='serve' or p['mode'] not in modes or not compat.resident_pro(s,pro):
         return False
     if pro.get('tool') in compat.IMAGE_TOOLS:return not preview
@@ -418,10 +419,11 @@ def serve_plan(s,j,args,models=None):
     port=int(opts.get('port',8765))
     launch=[args[0],'serve','--listen',f'127.0.0.1:{port}','--allow-local-paths']
     native_video=compat.supports(s,'serve-preview')
-    if native_video:
-        if opts.get('start-free')=='on':launch.append('--start-free')
-        if int(opts.get('idle-unload-seconds') or 0):
-            launch+=['--idle-unload-seconds',str(opts['idle-unload-seconds'])]
+    # Open the model with the first request's complete LoRA stack and sampler settings.
+    if compat.supports(s,'start-free') and (opts.get('start-free') or compat.DEFAULT_START_FREE)=='on':
+        launch.append('--start-free')
+    if compat.supports(s,'idle-unload-seconds') and int(opts.get('idle-unload-seconds') or 0):
+        launch+=['--idle-unload-seconds',str(opts['idle-unload-seconds'])]
     body={'prompt':j.get('enginePrompt',j['params']['prompt']),'refs':[]}
     options=[]
     pairs=[]
@@ -493,7 +495,7 @@ def serve_plan(s,j,args,models=None):
             i=v.lower().rindex('.safetensors')+len('.safetensors')
             if models is None:raise ValueError('Missing model resolver')
             options.append(k+'='+models.asset(folder,v[:i])+v[i:])
-        elif modern and k in ('guidance','slg','window-frames','window-rope','window-overlap','window-blend',
+        elif modern and k in ('guidance','slg','prefix-noise-aug','window-frames','window-rope','window-overlap','window-blend',
                 'ref-tokens','ref-vlm-drop','ref-mask','pins','keyframe-until','canvas','mask','facefix',
                 'denoise','diff-diffusion','control','dub','extend','remake'):
             options.append(k+'='+v)
@@ -632,7 +634,9 @@ def serve(s,j,args,dst,log):
         if models is None or models.primary!=s.MODELS:models=RequestModels(s)
     port,launch,body=serve_plan(s,j,args,models)
     env=env_for(s,j)
-    config=(launch,opts.get('cache'),opts.get('offline'),str(s.MODELS),env.get('TELA_STRICT_FASTPATH'))
+    # A startup-only preference must not evict an already running model.
+    service_args=[arg for arg in launch if arg!='--start-free']
+    config=(service_args,opts.get('cache'),opts.get('offline'),str(s.MODELS),env.get('TELA_STRICT_FASTPATH'))
     url=f'http://127.0.0.1:{port}'
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
     def request(path,payload=None,method='GET',file=None):
@@ -670,15 +674,18 @@ def serve(s,j,args,dst,log):
                 env=env,creationflags=host.NO_WINDOW)
         worker.request_models=models
         worker.auth=auth;worker.tela_port=port;signature=config
+        worker.weights_loaded='--start-free' not in launch
     s.process=worker
     worker.render_epoch=object()
-    worker.weights_loaded=True
     try:
         for _ in range(900):
             if j.get('cancel'):return 1
             if worker.poll() is not None:raise ValueError(startup_error(s.DATA/'resident.log'))
             try:
-                if request('/health').get('status')=='ok':break
+                state=request('/health')
+                if state.get('status')=='ok':
+                    worker.weights_loaded=state.get('vram_loaded',True)
+                    break
             except OSError:pass
             time.sleep(.5)
         else:raise ValueError('等待模型服务超时')
@@ -691,6 +698,7 @@ def serve(s,j,args,dst,log):
             except OSError:image_log=None
             try:result=request('/v1/images/'+endpoint,body,'POST')
             finally:image_log=None
+            worker.weights_loaded=True
             log.write(b'export png\n');log.flush()
             if j.get('cancel'):return 1
             raw=base64.b64decode(result['data'][0]['b64_json'],validate=True)
@@ -718,6 +726,7 @@ def serve(s,j,args,dst,log):
             if state['status'] in ('cancelled','canceled'):return 1
             if state['status']=='failed':raise ValueError(str(state.get('error')))
             if state['status']=='completed':
+                worker.weights_loaded=True
                 downloading=not j.get('cancel')
                 if downloading:request(route+'/content',file=dst)
                 try:request(route,method='DELETE')
@@ -745,6 +754,9 @@ def serve(s,j,args,dst,log):
         if worker is not None and worker.poll() is not None:stop_current()
         raise
     finally:
+        # A failed or cancelled first request can leave an empty server alive.
+        if worker is not None and not worker.weights_loaded:
+            worker.weights_loaded=(health(worker) or {}).get('vram_loaded',False)
         idle=int(opts.get('idle-unload-seconds') or 0)
         if worker is not None and idle and '--idle-unload-seconds' in launch:
             threading.Thread(target=monitor_idle,args=(worker,worker.render_epoch,idle),daemon=True).start()

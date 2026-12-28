@@ -156,3 +156,34 @@ html:lang(en) .opRow>span,html:lang(en) .srField>label{overflow-wrap:anywhere}
 .toolPanel [data-extension] input[type=number]{min-width:0}
 #spectralHint{display:block;line-height:1.5;color:var(--muted);padding:0 0 8px;white-space:normal}
 #spectralHint[hidden]{display:none}
+
+#avEditor{display:grid;gap:16px;min-width:0}
+.avToolbar,.avRow,.avSettings,.avFooter,.avRow label{display:flex;align-items:center;gap:8px}
+.avRow{padding:6px 0;flex-wrap:wrap}
+.avRow select{flex:1;min-width:min(230px,100%);max-width:100%}
+.avRow input{width:78px}
+.avRow button{min-width:32px}
+.avSettings{flex-wrap:wrap;gap:12px}
+.avSettings label:not([hidden]){display:grid;gap:5px;flex:1;min-width:100px}
+.avSettings input,.avSettings select{width:100%;min-width:0}
+.avFooter{justify-content:space-between}
+#avError{overflow-wrap:anywhere}
+#avSubmit{flex-shrink:0}
+
+#taskPreview{display:flex;min-width:0;overflow:hidden;background:var(--bank);container:task-preview/size}
+#taskPreview>div{overflow:auto;min-width:0;overscroll-behavior:contain}
+#taskPreview .taskRefs{flex:0 0 min(37%,28rem);display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr));align-content:start;gap:8px;padding:10px;border-right:1px solid var(--line)}
+#taskPreview .taskRefs:only-child{flex:auto;border:0}
+#taskPreview button{display:grid;grid-template-columns:minmax(0,1fr);padding:0 0 3px;gap:3px;color:var(--sub);font-size:.9rem}
+#taskPreview button .cut{max-width:100%}
+#taskPreview button span:first-child{display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center;aspect-ratio:4/3;width:100%;max-height:clamp(48px,100cqh - 48px,18rem);background:#121213;border-radius:2px;overflow:hidden}
+#taskPreview button :is(img,video){width:100%;height:100%;min-height:0;min-width:0;object-fit:contain;pointer-events:none}
+#taskPreview button:hover:not(:disabled) span:first-child{outline:1px solid var(--accent);outline-offset:-1px}
+#taskPreview .taskPrompts{flex:1;padding:12px 16px;user-select:text}
+#taskPreview .taskPrompts strong{color:var(--sub);font-size:.93rem}
+#taskPreview .taskPrompts p{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0 0;line-height:1.65}
+#taskPreview .taskPrompts div+div{margin-top:16px}
+@container task-preview (height < 160px){
+ #taskPreview .taskRefs{padding:6px;gap:5px;grid-template-columns:repeat(auto-fit,minmax(min(100%,6rem),1fr))}
+ #taskPreview .taskPrompts{padding:6px 12px}
+}

@@ -97,7 +97,8 @@ Video, Images and Upscale each show their own progress and results. Enable H3 li
 2. Choose a mode below the monitor and enter a prompt. Select the checkpoint and sampling options on the right. Enter the duration in seconds to see its frame count.
 3. To extend a video with multiple sources, choose the extension mode and click **Add continuation** under **Shot**. Set the start, frame count and mute option for each source.
 4. Check the command with the terminal icon. Click **Generate** or press **Ctrl+Enter**. While a render is running, the button reads **Add to queue**.
-5. Click media or a history entry to view it in the monitor. During generation, selections open in an overlay. Click outside or press Esc to close it.
+5. Select a job in the left **Task queue** to review its submitted references and prompt without changing your draft. **Render next** moves a waiting job to the front without interrupting the current render.
+6. Open **History** at the bottom to switch between filmstrip and list views. Hover for a muted preview or click to view the output. Filter and clear history here.
 
 Type `@` in the main or clip prompt to pick an asset, or click `@` on a reference thumbnail. Open **H3 template** and describe the whole image under Picture. Select **Create subject** to name a person, setting or object and specify the features to keep. One picture can supply several subjects, and one subject can draw on multiple pictures. Type `@` in a shot to insert a subject or reference.
 
@@ -163,7 +164,17 @@ The screenshots use a sample project. The comparison shows two resolutions of an
 
 ## Files and automation
 
-Click **Agent** to copy the MCP address. Connect a local client to `http://127.0.0.1:17861/mcp` using Streamable HTTP. Start with `tela_status` to get the project and revision. Use `tela_wait` for long jobs. Keep a workspace tab open for browser controls.
+Start the workspace. Click **Agent** to copy the HTTP or stdio configuration for your local client.
+
+- **Streamable HTTP** — Use the workspace URL. The default is `http://127.0.0.1:17861/mcp`.
+- **stdio** — Set the command to Python 3.10+ (`python` on Windows or `python3` on Linux). Set the arguments to `["-X","utf8","-B","/absolute/path/to/ui/tela_mcp.py","--agent","Studio"]`. Substitute the absolute script path and your client name. For a custom port, set `TELA_UI_PORT` in the client environment.
+- **CLI without MCP** — Use [`ui/desk.py`](../AGENTS.md#cli) from the workspace directory. For example, `python -X utf8 -B ui/desk.py wait --id JOB_ID` waits for a submitted job.
+
+Verify the connection with `tela_status`. It returns the current project, revision and queue. Keep a browser tab open for `tela_ui` controls.
+
+- **Read** — Call `tela_read` with `resource="draft"` and `paths=["prompt","refs"]` to get both fields together.
+- **Render** — For an authorized render, call `tela_write` with `pid`, `rev` and `operation="render"`. The workspace validates optional `data.changes` before updating the draft and queuing the job. Set `data.requestId` to a unique string per submission and reuse the same ID and parameters on retries.
+- **Wait** — Pass the job `id` or segment `group` to `tela_wait`. A timeout ends only the wait. Use the same ID to resume.
 
 For clip and merge options, call `tela_read` with `resource="guide"` and path `en.segments` or `en.merge`.
 

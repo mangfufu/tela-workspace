@@ -1,6 +1,6 @@
 """One local, shared workstation. Only validated Tela jobs are executable."""
 import host
-import project_files, agent_bridge
+import project_files, agent_bridge, agent_tasks
 import upscale as sr, production as pro, runtime
 import copy,hashlib,json,time,os,re,shutil,subprocess,secrets,threading
 from pathlib import Path
@@ -70,6 +70,10 @@ class Desk:
         self.session_started=time.time()
         self.documents=project_files.Documents(self)
         self.queue=[]
+        self.task_waiters=set()
+        self.task_changed=threading.Condition(s.lock)
+        self.request_jobs={}
+        self.decoding_chain=None
         self.changes={};self.replaying=False
         self.counter=0
         self.gpu={}
@@ -109,9 +113,11 @@ class Desk:
         self.sync_project_folder(self.db['current'],force=True)
         for j in sorted(s.history(),key=lambda entry:entry.get('start',0)):
             self.documents.observe(j)
+            if j.get('requestId'):self.request_jobs[(j.get('pid','local'),j['requestId'])]=j['id']
             if j['status']=='queued' and j.get('argv'):
                 try:
                     s.check(re.fullmatch(r'H3_[0-9a-f_]+',j['id']),'任务编号无效')
+                    s.check(not j.get('segment',{}).get('latent'),'请从分段记录继续潜空间任务')
                     j['argv']=s.build(j['params'],j['id'],s.scan(),s.job_dir(j))
                     j['argv'][-1]=str(s.job_dir(j)/pro.label_file(j))
                     j['cmd']=host.command_line(j['argv'])
@@ -293,6 +299,9 @@ class Desk:
                 fp=cur_p/fn
                 ext=fp.suffix.lower()
                 if ext not in ext_map or fp.is_symlink():continue
+                if ext=='.safetensors' and rel_dir.joinpath(fn).as_posix() not in known:
+                    try:self.s.latent_chain.inspect_file(fp)
+                    except (ValueError,OSError):continue
                 try:
                     st=fp.stat()
                     if not st.st_size:continue
@@ -322,6 +331,7 @@ class Desk:
             self.counter+=1
             self.save()
     def save(self):
+        self.notify_tasks()
         self.documents.save()
         t=self.path.with_suffix('.tmp')
         t.write_text(json.dumps(self.db,ensure_ascii=False),encoding='utf8')
@@ -357,35 +367,61 @@ class Desk:
                     job['cleared']=True
                 records.append(job)
             return records
+    def notify_tasks(self):
+        # Job/segment transitions only. GPU telemetry does not wake MCP clients.
+        with self.task_changed:
+            self.task_changed.notify_all()
+            for event in self.task_waiters:event.set()
+
+    def job_in_progress(self,key):
+        for j in (self.s.active,self.decoding_chain):
+            if j and j['id']==key:return j
+        return next((j for j in self.queue if j['id']==key),None)
+
+    def agent_status(self):
+        with self.s.lock:
+            group=self.project.get('segments') or {}
+            running=self.running_info() or {}
+            return dict(pid=self.db['current'],rev=self.project['rev'],name=self.project['name'],resident=runtime.loaded(),
+                running={k:running[k] for k in ('id','pid','label','stage') if k in running},
+                queue=[j['id'] for j in self.queue],paused=self.db['paused'],
+                segments=agent_tasks.group_summary(group))
+
+    def running_info(self):
+        s=self.s
+        a=s.active
+        running=self.decoding_chain
+        if a:
+            params=a.get('params') or {}
+            log=s.tail(a['id'])
+            stage='正在装载模型' if log else '准备中'
+            # A ready HTTP service can still be waiting for its first request.
+            if re.search(r'(?m)^(?:serve pid=\d+ reuse=[01]|ideogram pid=\d+ reuse=1)$',log):
+                stage=runtime.image_stage(a['id']) or '生成中'
+            for code,txt in [('text_encoder prefix','编码提示词'),('dit_stream','采样'),('decode video','解码'),('stages prompt','导出')]:
+                if code in log:stage=txt
+            if params.get('mode') in s.UPSCALERS:stage='超分 ×'+str(params.get('scale',2))
+            if params.get('mode')=='decode':stage='导出' if params.get('decodeFormat')=='safetensors' else '解码'
+            if stage not in ('导出','解码'):stage=pro.progress(log,a['start']) or stage
+            pct=re.findall(r'serve (\d+)%',log)
+            if pct:stage='生成中 '+pct[-1]+'%'
+            packet=runtime.frame
+            seq=packet[1] if packet and packet[0]==a['id'] else 0
+            argv=a.get('argv',[])
+            enabled='--preview' in argv and argv[argv.index('--preview')+1]!='off'
+            if a.get('cancel'):
+                stage='等待引擎结束' if s.process is not None and s.process is runtime.worker else '正在取消'
+                if pct:stage+=' '+pct[-1]+'%'
+            running=dict(cancelling=bool(a.get('cancel')),mode=params.get('mode',''),tool=(params.get('pro') or {}).get('tool',''),preview=seq,previewEnabled=enabled,id=a['id'],start=a['start'],stage=stage,log=log,who=a['who'],label=a['label'],pid=a['pid'])
+        return running
+
     def snapshot(self,event_limit=None):
         s=self.s
         self.last_poll=time.monotonic()
         with s.lock:
             pid=self.db['current']
             self.sync_project_folder(pid)
-            a=s.active
-            running=None
-            if a:
-                log=s.tail(a['id'])
-                stage='正在装载模型' if log else '准备中'
-                # HTTP serve emits its PID only after /health is ready. The
-                # Ideogram bridge starts loading on its first actual request.
-                if re.search(r'(?m)^(?:serve pid=\d+ reuse=[01]|ideogram pid=\d+ reuse=1)$',log):
-                    stage=runtime.image_stage(a['id']) or '生成中'
-                for code,txt in [('text_encoder prefix','编码提示词'),('dit_stream','采样'),('decode video','解码'),('stages prompt','导出')]:
-                    if code in log:stage=txt
-                if a.get('params',{}).get('mode') in s.UPSCALERS:stage='超分 ×'+str(a['params'].get('scale',2))
-                if stage not in ('导出','解码'):stage=pro.progress(log,a['start']) or stage
-                pct=re.findall(r'serve (\d+)%',log)
-                if pct:stage='生成中 '+pct[-1]+'%'
-                packet=runtime.frame
-                seq=packet[1] if packet and packet[0]==a['id'] else 0
-                argv=a.get('argv',[])
-                enabled='--preview' in argv and argv[argv.index('--preview')+1]!='off'
-                if a.get('cancel'):
-                    stage='等待引擎结束' if s.process is not None and s.process is runtime.worker else '正在取消'
-                    if pct:stage+=' '+pct[-1]+'%'
-                running=dict(cancelling=bool(a.get('cancel')),mode=a.get('params',{}).get('mode',''),tool=(a.get('params',{}).get('pro') or {}).get('tool',''),preview=seq,previewEnabled=enabled,id=a['id'],start=a['start'],stage=stage,log=log,who=a['who'],label=a['label'],pid=a['pid'])
+            running=self.running_info()
             events=(e for e in self.db['events'] if e['pid']==pid)
             if event_limit is not None:
                 from itertools import islice
@@ -399,7 +435,7 @@ class Desk:
                 deletedTimes={k:v['deletedAt'] for k,v in self.db['projects'].items() if v.get('deletedAt')},
                 archived=[k for k,v in self.db["projects"].items() if v.get("archived")],deletedProjects={k:v['name'] for k,v in self.db['projects'].items() if v.get('deletedAt')},
                 events=events,moreEvents=more,paused=self.db['paused'],
-                running=running,queue=[{k:j[k] for k in ('id','who','label','pid')} for j in self.queue],
+                running=running,queue=[dict(id=j['id'],who=j['who'],label=j['label'],pid=j['pid'],**({'mergeSlot':True} if 'mergeSlot' in j else {})) for j in self.queue],
                 gpu=self.gpu,seq=self.counter,clock=time.time(),sessionStarted=self.session_started,outputs=str(self.db.get('outputDir') or s.OUT),projectDir=str(self.project_dir(pid)),projectWarning=self.documents.warnings.get(pid,''),
                 generalOutput=str(self.general_root()),generalDefault=str(s.OUT.parent/'output'),
                 generalName=self.db.get('generalName','{model}_{date}_{seq}'),generalFolders=self.db.get('generalFolders','{category}/{day}'),
@@ -437,8 +473,16 @@ class Desk:
             return self.snapshot()
     def dispatch(self):
         s=self.s
-        if s.active or self.db['paused'] or not self.queue:return
+        if s.active or getattr(self,'decoding_chain',False) or self.db['paused'] or not self.queue:return
         j=self.queue.pop(0)
+        if 'mergeSlot' in j:
+            # The segment worker owns the inputs and the final job record.
+            self.decoding_chain=dict(id=j['id'],pid=j['pid'],who=j['who'],label=j['label'],
+                mergeSlot=True,mode='decode',start=time.time(),stage='连续解码',preview=0,previewEnabled=False,log='')
+            self.db['projects'][j['pid']]['segments']['task']=None
+            self.notify_tasks()
+            j['mergeSlot'].set()
+            return
         j.update(start=time.time(),status='running',started=True)
         s.active=j
         s.persist(j)
@@ -699,7 +743,7 @@ class Desk:
             project['deletedAt']=time.time()
             self.record(who,'删除项目',project['name'])
         else:raise ValueError('操作无效')
-    def action(self,path,p,who):
+    def action(self,path,p,who,*,validate_only=False):
         s=self.s
         with s.lock:
             self.ensure(p,who)
@@ -809,12 +853,15 @@ class Desk:
                         any(pro.target(j['params'],j['id'])==clip and j['status']=='done' and j.get('pid','local')==pid for j in self.history(True))
                     ),'请选择当前项目的图片或视频')
                 if 'refs' in patch:
-                    for ref in patch['refs']:s.media(ref['file'],s.option(ref['type'],s.kinds,'素材'))
+                    for ref in patch['refs']:s.media(ref['file'],s.option(ref['type'],('image','audio','video'),'素材'))
                 for k in ('view','source','first','last','upscaleSource'):
                     if patch.get(k):
                         kind=next((t for t,v in s.kinds.items() if Path(patch[k]).suffix in v),'')
                         s.check(kind,'素材类型无效')
-                        s.media(patch[k],kind)
+                        if kind=='latent':
+                            s.check(k=='source' and patch.get('mode',d['mode'])=='extend','潜空间文件仅用于续写和解码')
+                            s.latent_chain.resolve(s,patch[k])
+                        else:s.media(patch[k],kind)
                 same_revision=p.get('rev')==proj['rev']
                 if not same_revision:
                     s.check(all(p.get('base',{}).get(k)==d[k] or v==d[k] for k,v in patch.items()),'同一项刚被其他窗口修改，已保留本次输入')
@@ -823,6 +870,7 @@ class Desk:
                 # API clients can change modes without sending the browser's optimistic edits.
                 if 'promptSlots' not in patch and not self.replaying:
                     patch=pro.switch_prompt(d,patch)
+                if validate_only:return patch
                 changed=[k for k in patch if d[k]!=patch[k]]
                 if changed:
                     changes=[]
@@ -855,7 +903,12 @@ class Desk:
                 else:
                     j=next((j for j in self.queue if j['id']==p['id']),None)
                     s.check(j is not None,'任务已结束')
-                    self.queue.remove(j);j.update(status='cancelled',end=time.time());s.persist(j)
+                    self.queue.remove(j)
+                    if 'mergeSlot' in j:
+                        self.db['projects'][j['pid']]['segments'].update(stop=True,task=None)
+                        j['mergeSlot'].set()
+                    else:
+                        j.update(status='cancelled',end=time.time());s.persist(j)
                     self.record(who,'移出队列',j['label'],j['pid'])
             elif path=='note':
                 s.check(who!='手动','需要客户端名称')
@@ -874,7 +927,33 @@ class Desk:
                 asset['referenceOnly']=True
                 proj.setdefault('hidden',[]).insert(0,asset['file'])
             self.record(who,'载入参考' if reference_only else '导入素材',asset['name'],pid,file=asset['file'],folder=asset.get('folder',''))
-    def submit(self,p,who,dry=False,upscale=False,prepared=None,segment=None):
+    def agent_render(self,p,who):
+        """Retry an identified submission without replaying edits or advancing the seed."""
+        s=self.s
+        with s.lock:
+            self.ensure(p,who)
+            pid,rev=p['pid'],p['rev']
+            token=p.get('requestId')
+            receipt={}
+            if 'requestId' in p:
+                s.check(isinstance(token,str) and token.strip() and len(token)<=256,'Invalid requestId')
+                signature=hashlib.sha256(json.dumps(p,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+                key=self.request_jobs.get((pid,token))
+                if key:
+                    j=s.job_record(key)
+                    s.check(j and j.get('pid')==pid and j.get('requestHash')==signature,
+                            'requestId already used; check the existing job before resubmitting')
+                    return dict(j,duplicate=True,rev=self.project['rev'])
+                receipt=dict(requestId=token,requestHash=signature)
+            s.check(rev==self.project['rev'],'Stale project or revision. Call tela_status.')
+            edit=None
+            if 'changes' in p:
+                edit=dict(pid=pid,rev=rev,changes=p['changes'],compact=True)
+                edit['changes']=self.action('edit',edit,who,validate_only=True)
+            job=self.submit(p,who,edit=edit,receipt=receipt)
+            return dict(job,rev=self.project['rev'])
+
+    def submit(self,p,who,dry=False,upscale=False,prepared=None,segment=None,*,edit=None,receipt=None):
         s=self.s
         with s.lock:
             self.ensure(p,who)
@@ -899,6 +978,7 @@ class Desk:
             elif 'rev' in p:
                 s.check(p['rev']==self.project['rev'],'画面参数有更新，请检查后再提交')
                 p=copy.deepcopy(self.project['draft'])
+                if edit:p.update(copy.deepcopy(edit['changes']))
                 p.pop('upscaleSource',None)
                 p.pop('upscaleModel',None)
                 for k in sr.DEFAULTS:p.pop(k,None)
@@ -923,6 +1003,7 @@ class Desk:
             files={} if upscale else s.scan()
             destination,naming=self.output_plan(pid,p,key,files)
             if segment:
+                p['pro'].pop('latentOutput',None)
                 sub='分段/'+segment['group']
                 destination=destination/sub
                 s.check(destination.resolve()==destination,'分段目录无效')
@@ -935,7 +1016,13 @@ class Desk:
             if segment:
                 filename=f"{segment['index']+1:02}-V{segment['version']:02}-{key[-6:]}.mp4"
             args[-1]=str(destination/filename)
+            if segment and segment.get('latent'):
+                import latent_chain, segments
+                parent=segment.get('parent')
+                prior=segments.path_for(self,pid,parent) if parent else None
+                args=latent_chain.render_args(args,destination/filename,prior,segment['overlap'],segment['noise'],p.get('sound'))
             cmd=host.command_line(args)
+            if dry and p['mode']=='decode':return dict(cmd=cmd,size=p['size'],frames=p['frames'])
             if dry and upscale:
                 self.record(who,'检查超分',p['label']+' '+p['size'])
                 return dict(cmd=cmd,size=p['size'],source=p['source'])
@@ -947,18 +1034,23 @@ class Desk:
                 args=[a.replace(key+'.shots.json','command-preview.shots.json').replace(key+'.neg.txt','command-preview.neg.txt') for a in args]
                 self.record(who,'检查命令',p.get('label') or p.get('size',''))
                 return dict(cmd=host.command_line(args))
-            if not upscale:pro.supporting(s,p,key)
-            if not upscale:(s.JOBS/(key+'.txt')).write_text(prompt,encoding='utf8')
+            if not upscale and p['mode']!='decode':pro.supporting(s,p,key)
+            if not upscale and p['mode']!='decode':(s.JOBS/(key+'.txt')).write_text(prompt,encoding='utf8')
             label=str(p.get('label','')).strip()[:80] or p['prompt'].strip().splitlines()[0][:42]
             label=pro.clean_name(label) or key
             j=dict(id=key,outputName=filename,who=who,params=p,pid=pid,outputDir=str(destination),label=label,start=time.time(),status='queued',started=False,cmd=cmd,argv=args)
             if not upscale and prompt!=p['prompt']:j['enginePrompt']=prompt
             if segment:j.update(segment=segment,outputSubdir=sub)
+            # A combined edit/render shares the normal build and validation.
+            # A failed preflight must not replace the visible draft.
+            if edit:self.action('edit',edit,who)
+            if receipt:j.update(receipt)
             s.persist(j);self.queue.append(j)
+            if receipt:self.request_jobs[(pid,receipt['requestId'])]=key
             # Advance only a successfully queued render, under the same revision lock.
             if step and not upscale and '--seed' in args and self.project['draft']['seed']==p['seed']:
                 self.project['draft']['seed']=(p['seed']+step) % (1<<32)
                 self.project['rev']+=1
-            self.record(who,'加入队列',label+'  '+p['size']+('' if upscale else '  '+str(p['steps'])+' 步'),job=key)
+            self.record(who,'加入队列',label+'  '+p['size']+('' if upscale or p['mode']=='decode' else '  '+str(p['steps'])+' 步'),job=key)
             self.dispatch()
             return dict(j)

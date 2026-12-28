@@ -12,6 +12,9 @@ import segments
 def test():
     import tela_mcp as rpc
     with patch.object(rpc,'reply') as respond:
+        def on_reply(response):
+            assert response['id'] not in rpc.stops
+        respond.side_effect=on_reply
         for _ in range(2):
             stop=rpc.stops[7]=threading.Event()
             rpc.handle(dict(id=7,method='ping'),stop)
@@ -35,7 +38,9 @@ def test():
         def rpc(method,**params):
             child.stdin.write(json.dumps(dict(jsonrpc='2.0',id=1,method=method,params=params))+'\n')
             child.stdin.flush()
-            return json.loads(child.stdout.readline())['result']
+            response=json.loads(child.stdout.readline())
+            assert 'result' in response,response.get('error')
+            return response['result']
         def call(tool,**args):
             result=rpc('tools/call',name='tela_'+tool,arguments=args)
             assert not result['isError'],str(result)[:550]

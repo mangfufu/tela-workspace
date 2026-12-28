@@ -106,8 +106,8 @@ def unpack_linux(archive, dest):
 def select_build(root):
     global ARCHIVE,SHA256,URL
     _,archive,digest=latest_compatible(LINUX_X64 if host.LINUX else WINDOWS_X64)
-    if VERSION!='v0.5.26':return
-    newer=CUDA134['linux' if host.LINUX else 'windows']
+    if VERSION not in CUDA134:return
+    newer=CUDA134[VERSION]['linux' if host.LINUX else 'windows']
     choice=os.environ.get('TELA_CUDA','').lower()
     if not choice:
         if (root/archive).is_file():choice='cu128'

@@ -64,6 +64,96 @@ def check_export(desk):
     compare.export(desk,dict(pid='local',original=silent,output=short,layout='vertical',start=15),fallback)
 
 
+def check_continuation():
+    """Mock the GPU calls only. Keep real scheduling, MP4 previews and the final trim."""
+    import subprocess
+    run=subprocess.run
+    def cli(job,args,log,preview=False):
+        if args[1]=='decode':
+            assert Path(args[2]).is_file()
+            seg.ff('-f','lavfi','-i','color=gray:size=96x64:rate=24','-frames:v',job['params']['frames'],'-threads','1',args[-1])
+        else:
+            if job['segment']['index']:
+                assert args[args.index('--extend')+1].endswith('.safetensors:22:no-audio')
+                assert args[args.index('--prefix-noise-aug')+1]=='0.05'
+            Path(args[-1]).write_bytes(b'latent')
+        return 0
+    def decode(args,*pos,**kw):
+        if args[1]=='decode':
+            assert args[3].endswith('.safetensors:overlap=22')
+            seg.ff('-f','lavfi','-i','color=gray:size=96x64:rate=24','-frames:v',90,'-threads','1',args[-1])
+            return subprocess.CompletedProcess(args,0,stdout=b'')
+        return run(args,*pos,**kw)
+    with tempfile.TemporaryDirectory() as root,patch.object(Desk,'monitor',lambda self:None):
+        s.DATA=Path(root)
+        s.IN=s.DATA/'inputs'
+        s.JOBS=s.DATA/'jobs'
+        s.OUT=s.DATA/'output'
+        for folder in (s.IN,s.JOBS,s.OUT):folder.mkdir()
+        s.VERSION='0.6.1'
+        s.GPU='Demo'
+        desk=s.desk=Desk(s)
+        desk.project['draft'].update(prompt='Test',refs=[],forceAudio=False,sound=False)
+        files=s.scan()
+        for f in files.values():
+            if not f['installed']:f.update(installed=True,path=f['name'])
+        with patch.object(s,'run_cli',cli),patch.object(s.runtime,'release'),patch.object(s,'scan',lambda:files),patch.object(subprocess,'run',decode):
+            seg.edit(desk,dict(pid='local',rev=desk.project['rev'],act='start',textOnly=True,lengths=[39,38],
+                      options=dict(carry='latent',overlap=22,auto=True,prefixNoise=.05)),'Test')
+            for _ in range(200):
+                if not desk.segment_owner:break
+                time.sleep(.05)
+            g=desk.project['segments']
+            assert g['status']=='done',g.get('error') or g['status']
+            assert seg.probe(s.clip_path(g['result']+'.mp4'))[0]==77
+            print('PASS latent chain, preview files, continuous merge and trim')
+            def wait_for(test):
+                for _ in range(300):
+                    with s.lock:
+                        if test():return
+                    time.sleep(.01)
+                raise AssertionError((g['status'],g.get('error'),desk.queue))
+            def action(act):
+                seg.edit(desk,dict(pid='local',rev=desk.project['rev'],act=act,group=g['id']),'Test')
+            def pause(value):
+                desk.action('pause',dict(value=value),'Test')
+            pause(True)
+            action('merge')
+            wait_for(lambda:g.get('task'))
+            assert desk.snapshot()['queue'][0]['mergeSlot']
+            action('cancel')
+            wait_for(lambda:not desk.segment_owner)
+            assert not desk.queue and g['status']=='cancelled' and g['result']
+            events=[]
+            def ordinary(j,args):
+                with s.lock:
+                    assert not desk.decoding_chain
+                    events.append(j['label'])
+                    j.update(status='done',end=time.time())
+                    s.active=None
+                    desk.finished(j)
+            def add(label):
+                with s.lock:
+                    desk.queue.append(dict(id='H3_00000000_000000_'+label,pid='local',label=label,who='Test',argv=[],params={}))
+                    desk.dispatch()
+            def broken(*args):
+                assert desk.snapshot()['running']['mergeSlot'] and not s.active
+                events.append('merge')
+                add('cc')
+                raise ValueError('mock decode failure')
+            with patch.object(s,'run',ordinary),patch.object(seg,'merge_latents',broken):
+                add('aa')
+                action('merge')
+                wait_for(lambda:g.get('task'))
+                add('bb')
+                assert [j['label'] for j in desk.snapshot()['queue']]==['aa','分段合成','bb']
+                pause(False)
+                wait_for(lambda:not desk.segment_owner and not s.active and not desk.queue)
+                assert events==['aa','merge','bb','cc'],events
+                assert g['status']=='error' and g['error']=='mock decode failure' and not desk.decoding_chain
+            print('PASS queued merge, pause, cancellation, FIFO and failure recovery')
+
+
 def check():
     with tempfile.TemporaryDirectory() as root,patch.object(Desk,'monitor',lambda self:None):
         s.DATA=Path(root)
@@ -156,10 +246,10 @@ def check():
             desk.project['draft']['refs']=[dict(type='video',file=file)]
             seg.edit(desk,dict(req,act='start',source=other,lengths=[240,240]),'Test')
             assert desk.project['segments']['source']==other and desk.project['draft']['refs'][0]['file']==file
-            for _ in range(100):
-                if desk.queue:break
-                time.sleep(.05)
-            assert len(desk.queue)==1 and len(list(s.IN.glob('*.mp4')))==3
+            with desk.task_changed:
+                desk.task_changed.wait_for(lambda:desk.queue or not desk.segment_owner,timeout=30)
+            assert len(desk.queue)==1 and len(list(s.IN.glob('*.mp4')))==3,(
+                len(desk.queue),len(list(s.IN.glob('*.mp4'))),desk.project['segments']['status'],desk.project['segments'].get('error'))
             req['group']=desk.project['segments']['id']
             seg.edit(desk,dict(req,act='cancel'),'Test')
             seg.edit(desk,dict(req,act='cancel'),'Test')
@@ -484,6 +574,8 @@ def browser(desk):
             page.click('#segmentsToggle')
             page.click('#segmentsToggle')
             result=desk.project['segments']['result']
+            page.click('#tools [data-tab="history"]')
+            page.click('#historyLayout')
             page.locator(f'.take[data-id="{result}"] [data-show]').first.click()
             page.click('#segmentsToggle')
             page.wait_for_function("id=>document.querySelector('#sgStrip video')?.src.includes('/clip/'+id+'.mp4')",arg=result)
@@ -658,4 +750,6 @@ def browser(desk):
     print('PASS browser, both languages, custom cuts, render, merge and reopen')
 
 
-if __name__=='__main__':check()
+if __name__=='__main__':
+    check_continuation()
+    check()

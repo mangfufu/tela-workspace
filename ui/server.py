@@ -1,5 +1,5 @@
 """Single-user local Tela UI, Python 3.10+, no pip dependencies."""
-import host
+import host, latent_chain
 import struct, select, upscale, production as pro, runtime, compat, updates
 import json, mimetypes, os, re, secrets, shutil, socket, subprocess
 import sys, tempfile, threading, time, traceback, urllib.parse, webbrowser
@@ -29,7 +29,7 @@ KNOTS={'pikaref':(6,'1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0'),
        'flowref':(4,'1.0,0.968944,0.905660,0.705882,0.0'),
        'flowfl':(4,'1.0,0.967742,0.900000,0.666667,0.0'),
        'l8':(8,'1.0,0.976744,0.947368,0.909091,0.857143,0.782609,0.666667,0.461538,0.0')}
-kinds={'image':{'.png','.jpg','.jpeg','.webp'},'video':{'.mp4','.mov','.webm','.mkv','.avi','.m4v'},'audio':{'.mp3','.wav','.m4a','.flac'}}
+kinds={'latent':{'.safetensors'},'image':{'.png','.jpg','.jpeg','.webp'},'video':{'.mp4','.mov','.webm','.mkv','.avi','.m4v'},'audio':{'.mp3','.wav','.m4a','.flac'}}
 lock=threading.RLock()
 active=None
 process=None
@@ -162,6 +162,8 @@ def upscale_params(file,name,draft):
 
 def build(p,job,files,destination=None):
     dst=(destination or OUT)/pro.target(p,job)
+    if p.get('mode')=='decode':
+        return latent_chain.standalone(sys.modules[__name__],p,files,dst)
     tool=p.get('pro',{}).get('tool')
     if tool in ('relay','seed','refmod','quantize','request') and p.get('mode') not in UPSCALERS:
         return pro.decorate(sys.modules[__name__],p,job,files,[],dst)
@@ -235,10 +237,10 @@ def build(p,job,files,destination=None):
         if p.get('forceAudio'):
             check(sum(x['type'] in ('video','audio') for x in refs)==1,'沿用原声需要一条带声音的视频或音频参考')
         for ref in refs:
-            typ=option(ref['type'],kinds,'素材类型')
+            typ=option(ref['type'],('image','video','audio'),'素材类型')
             args+=['--ref',media(ref['file'],typ)]
     if mode in ('dub','extend'):
-        source=media(p.get('source'),'video')
+        source=latent_chain.extension_source(sys.modules[__name__],p.get('source')) if mode=='extend' else media(p.get('source'),'video')
         if mode=='dub':
             args+=['--dub',source]
             args[args.index('--audio')+1]='generate'
@@ -263,7 +265,9 @@ def persist(j):
     tmp=f.with_suffix('.tmp')
     tmp.write_text(json.dumps(j,ensure_ascii=False,indent=2),encoding='utf8')
     tmp.replace(f)
-    if desk:desk.documents.observe(j)
+    if desk:
+        desk.documents.observe(j)
+        desk.notify_tasks()
 def tail(key,limit=5200):
     fn=JOBS/(key+'.log')
     if not fn.is_file(): return ''
@@ -314,8 +318,32 @@ def pull_recipe(p):
         return dict(ok=result.returncode==0,log=result.stdout.decode('utf8','replace')[-3000:])
     finally:pull_lock.release()
 
+# Local opt-in only. No fallback rule is bundled with Workspace.
+failed_reference_engine=None
+
+def local_reference_error():
+    try:
+        rule=json.loads((DATA/'engine-retry.json').read_text(encoding='utf8'))
+        if isinstance(rule,dict) and rule.get('version') in VERSION.split():
+            match=rule.get('referenceError')
+            if isinstance(match,str) and match.strip():return match
+    except (OSError,ValueError):
+        pass
+    return None
+
+def run_cli(j,args,log,preview=False):
+    global process
+    with lock:
+        if j.get('cancel'):return 1
+        workdir=MODELS if '--upscaler' in args and MODELS.is_dir() else ENGINE
+        process=subprocess.Popen(args,cwd=workdir,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE if preview else log,
+            stderr=subprocess.STDOUT,env=runtime.env_for(sys.modules[__name__],j),creationflags=host.NO_WINDOW)
+    if preview:runtime.capture(process.stdout,log,j['id'])
+    return process.wait()
+
+
 def run(j,args):
-    global process,active
+    global process,active,failed_reference_engine
     key=j['id']
     try:
         with (JOBS/(key+'.log')).open('wb') as log:
@@ -324,21 +352,51 @@ def run(j,args):
                 folder=job_dir(j)
                 check(checked_output(str(folder),True)==folder,'输出目录已变更，请重新选择')
                 dst=folder/pro.label_file(j)
-                check(Path(args[-1])==dst and dst.parent==folder and not dst.exists(),'输出目标已存在或路径不匹配')
+                latent=j.get('segment',{}).get('latent')
+                raw=latent_chain.sidecar(dst) if latent else dst
+                check(Path(args[-1])==raw and dst.parent==folder and not dst.exists() and not raw.exists()
+                      and not raw.is_symlink() and not dst.is_symlink(),'输出目标已存在或路径不匹配')
                 if '--capture-hessians' in args:
                     (DATA/'hessians'/key).mkdir(parents=True,exist_ok=True)
                 runtime.clear_preview()
                 preview='--preview' in args and args[args.index('--preview')+1]!='off'
                 service=runtime.use_service(j,sys.modules[__name__],preview) and compat.supports(sys.modules[__name__],'resident')
-                if not service:
-                    # Resolve upscaler modifiers relative to the model library, even on a different drive.
-                    workdir=MODELS if '--upscaler' in args and MODELS.is_dir() else ENGINE
-                    process=subprocess.Popen(args,cwd=workdir,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE if preview else log,stderr=subprocess.STDOUT,
-                        env=runtime.env_for(sys.modules[__name__],j),creationflags=host.NO_WINDOW)
-            if service:rc=runtime.serve(sys.modules[__name__],j,args,dst,log)
+                if pro.latent_output(j['params']):
+                    service=False
+                    runtime.release()
+                engine_id=None
+                retry_error=local_reference_error() if service and '--ref' in args else None
+                if retry_error:
+                    # A failure while reading a video does not implicate image-only jobs.
+                    refs=tuple(sorted(r['type'] for r in j['params'].get('refs',[])))
+                    engine_id=(EXE,EXE.stat().st_mtime_ns if EXE.is_file() else None,VERSION,refs)
+                    if engine_id==failed_reference_engine:
+                        service=False
+                        runtime.release()
+                        log.write(b'Local rule: standalone render for reference input\n')
+                        log.flush()
+                if latent or (j['params'].get('mode')=='decode' and dst.suffix!='.safetensors'):runtime.release()
+            if service:
+                try:rc=runtime.serve(sys.modules[__name__],j,args,dst,log)
+                except ValueError as exc:
+                    if not retry_error or retry_error not in str(exc) or dst.exists() or j.get('cancel'):raise
+                    with lock:
+                        failed_reference_engine=engine_id
+                        runtime.release()
+                    log.write(b'Local rule: reference error, retrying once via CLI\n')
+                    log.flush()
+                    rc=run_cli(j,args,log,preview)
             else:
-                if preview:runtime.capture(process.stdout,log,key)
-                rc=process.wait()
+                rc=run_cli(j,args,log,preview)
+                if latent and not rc:
+                    decode=latent_chain.decode_args(EXE,args,[str(raw)],dst)
+                    rc=run_cli(j,decode,log)
+            if rc==0 and j['params'].get('mode')=='decode' and dst.is_file():
+                if dst.suffix=='.safetensors':
+                    j['params']['frames']=latent_chain.inspect_file(dst)['frames']
+                elif dst.suffix=='.mp4' and not j['params']['frames']:
+                    import segments
+                    j['params']['frames']=segments.probe(dst)[0]
             if rc==0 and not j.get('cancel') and j.get('params',{}).get('mode') in UPSCALERS and dst.suffix.lower()=='.mp4':
                 relay_audio(media(j['params']['source'],'video'),dst,log,j['params'].get('audio','copy'))
             j['status']='done' if rc==0 and dst.exists() and dst.stat().st_size else 'error'
@@ -369,19 +427,21 @@ def execute(p,dry=False):
         persist(active)
         threading.Thread(target=run,args=(active,args),daemon=True).start()
         return dict(active)
+def job_record(key):
+    if not re.fullmatch('H3_[0-9a-f_]+',key):return None
+    try:
+        f=JOBS/(key+'.json')
+        if f.is_symlink():return None
+        j=json.loads(f.read_text(encoding='utf8'))
+        if j.get('id')!=key:return None
+        if j['status']=='running' and (not active or active['id']!=key):j['status']='interrupted'
+        if j['status']=='done' and not (job_dir(j)/pro.label_file(j)).is_file():j['status']='missing'
+        return j
+    except (ValueError,OSError,KeyError):return None
+
 def history():
-    res=[]
     with lock:
-        for f in sorted(JOBS.glob('H3_*.json'),reverse=True):
-            if not re.fullmatch('H3_[0-9a-f_]+',f.stem):continue
-            try:
-                j=json.loads(f.read_text(encoding='utf8'))
-                if j.get('id')!=f.stem:continue
-                if j['status']=='running' and (not active or active['id']!=j['id']): j['status']='interrupted'
-                if j['status']=='done' and not (job_dir(j)/pro.label_file(j)).is_file():j['status']='missing'
-                res.append(j)
-            except (ValueError,OSError,KeyError):continue
-    return res
+        return [j for f in sorted(JOBS.glob('H3_*.json'),reverse=True) if (j:=job_record(f.stem))]
 @indexed
 def state():
     import flow_color
@@ -485,13 +545,13 @@ class Handler(BaseHTTPRequestHandler):
         path=urllib.parse.urlsplit(self.path).path
         if path in ('/mcp','/mcp/'):
             import tela_mcp
-            return tela_mcp.http_request(self,URL)
+            return tela_mcp.http_request(self,URL,desk)
         if self.command=='DELETE':return self.send_error(405)
         client=urllib.parse.unquote(self.headers.get('X-Tela-Client','')).strip()
         who='手动' if client in ('','manual') else client
         if who!='手动' or client=='手动':
             check(who not in ('手动','系统','Tela') and re.fullmatch(r'[\w .@+()-]{1,40}',who),'客户端名称无效')
-        if not post and path in ['/','/app.js','/h3_prompt.js','/locale.js','/wipe.js','/poster.js','/style.css','/studio.js','/studio.css','/segments.css','/segments.js','/agent_bridge.js']:
+        if not post and path in ['/','/app.js','/h3_prompt.js','/locale.js','/wipe.js','/poster.js','/style.css','/studio.js','/latents.js','/studio.css','/segments.css','/segments.js','/agent_bridge.js']:
             name=path[1:] or 'index.html'
             return self.send((HERE/name).read_bytes().replace(b'__KEY__',TOKEN.encode()),{'html':'text/html','css':'text/css','js':'application/javascript'}[name.split('.')[-1]])
         if not post and re.fullmatch('/(clip|input)/[a-zA-Z0-9_]+[.][a-z0-9]+',path):
@@ -515,6 +575,8 @@ class Handler(BaseHTTPRequestHandler):
                                 break
                     return self.send(frame[2],'image/jpeg')
                 return self.send(b'','image/jpeg',204)
+            if path=='/api/latents':
+                with lock:return self.send(latent_chain.choices(sys.modules[__name__]))
             if path=='/api/updates':
                 query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                 return self.send(updates.check(VERSION,refresh=query.get('refresh')==['1']))
@@ -528,13 +590,11 @@ class Handler(BaseHTTPRequestHandler):
                     if perf is not None:info={'perf':perf,**info}
                 return self.send(info)
             if desk and path=='/api/agent-status':
-                with lock:
-                    group=desk.project.get('segments') or {}
-                    return self.send(dict(pid=desk.db['current'],rev=desk.project['rev'],
-                        name=desk.project['name'],resident=runtime.loaded(),
-                        running={k:active[k] for k in ('id','pid','label') if k in (active or {})},
-                        queue=[j['id'] for j in desk.queue],paused=desk.db['paused'],
-                        segments={k:group[k] for k in ('id','index','status','result','task','error') if group.get(k) is not None}))
+                return self.send(desk.agent_status())
+            if desk and path=='/api/agent-config':
+                config=dict(command=sys.executable,args=['-X','utf8','-B',str(HERE/'tela_mcp.py')])
+                if self.server.server_port!=17861:config['env']={'TELA_UI_PORT':str(self.server.server_port)}
+                return self.send(config)
             if desk and path=='/api/live':
                 count=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('recent',[''])[0]
                 snap=desk.snapshot(int(count) if count.isdigit() and len(count)<10 else None)
@@ -554,6 +614,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith('/upload/'):
                 ext='.'+path.split('/')[-1].lower()
                 check(ext in set.union(*kinds.values()) and n>0,'请选择支持的非空图片、视频或音频')
+                if ext=='.safetensors':check(desk and compat.supports(sys.modules[__name__],'latentChain'),'潜空间文件需要 Tela 0.6.0+')
                 ref_only=self.headers.get('X-Reference-Only')=='1'
                 folder=''
                 if desk:
@@ -572,6 +633,9 @@ class Handler(BaseHTTPRequestHandler):
                         check(part,'上传中断')
                         fp.write(part)
                         rem-=len(part)
+                    if ext=='.safetensors':
+                        fp.flush()
+                        latent_chain.inspect_file(fp.name)
                 disk_path=''
                 display_name=Path(original).name[:180]
                 if desk:
@@ -588,6 +652,10 @@ class Handler(BaseHTTPRequestHandler):
             check(0<n<(64*1024*1024 if path in ('/api/edit','/api/studio','/api/segments','/api/ui','/api/h3-prompt') else 300000),'请求大小无效')
             p=json.loads(self.rfile.read(n))
             if desk:
+                if path=='/api/agent-wait':
+                    import agent_tasks
+                    return self.send(agent_tasks.wait(desk,p,self.connection))
+                if path=='/api/agent-render':return self.send(desk.agent_render(p,who))
                 if path=='/api/h3-prompt':
                     desk.ensure(p,who)
                     check(who=='手动','请在工作台使用提示词工具')
@@ -603,6 +671,8 @@ class Handler(BaseHTTPRequestHandler):
                 if path=='/api/compare-export':
                     import compare_export
                     return compare_export.export(desk,p,self.stream)
+                if path in ('/api/decode','/api/decode-check'):
+                    return self.send(latent_chain.decode_job(desk,p,who,path=='/api/decode-check'))
                 if path=='/api/segments':
                     import segments
                     return self.send(segments.edit(desk,p,who))

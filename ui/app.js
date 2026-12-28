@@ -1,6 +1,10 @@
 'use strict'
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)], key=$('meta[name=tela-local-ui]').content
 const icons={
+ priority:'M5 4h14M12 20V8m-5 5 5-5 5 5',
+ strip:'M2 5h5v14H2zM10 5h4v14h-4zM17 5h5v14h-5z',
+ bell:'M18 8a6 6 0 0 0-12 0c0 6-3 7-3 9h18c0-2-3-3-3-9M10 21a2.5 2.5 0 0 0 4 0',
+ bellOff:'M3 3l18 18M6.3 6.3A6 6 0 0 0 6 8c0 6-3 7-3 9h14M9.5 2.55A6 6 0 0 1 18 8c0 2.6.56 4.3 1.2 5.5M10 21a2.5 2.5 0 0 0 4 0',
 clearList:'M3 5h18M3 12h9M3 19h7M15 14l6 6m0-6-6 6',
 diagonal:'M4 14v6h6M4 20l6-6M14 4h6v6M20 4l-6 6',
 diagonalIn:'M4 14h6v6M10 14l-6 6M14 4v6h6M14 10l6-6',
@@ -152,30 +156,104 @@ async function act(path,values={}){
  await apply(a,true)
  return a
 }
-// Count each new result once, even when a background poll spans several jobs.
 function showFailure(j){
  const reason=j.error||uiText('请查看运行日志')
  say(uiText('渲染失败')+'  '+reason.slice(0,160))
 }
+const completionTone=(()=>{
+ const enabled=()=>localStorage.twCompletionTone!=='0'
+ let audio,chime
+ async function unlock(){
+  audio??=new AudioContext({latencyHint:'playback'})
+  if(audio.state!=='running')await audio.resume()
+ }
+ // Unlock on a gesture, without playing a sound or queuing missed notifications.
+ const arm=()=>{if(enabled())unlock().catch(()=>{})}
+ for(const event of ['pointerup','keydown'])document.addEventListener(event,arm,{capture:true,once:true})
+ function sync(){
+  const on=enabled(),button=$('#toneToggle')
+  button.innerHTML=icon(on?'bell':'bellOff')
+  button.title=uiText(on?'关闭生成完成提示音':'开启生成完成提示音')
+  button.setAttribute('aria-pressed',String(on))
+  const setting=$('#completionTone')
+  if(setting)setting.checked=on
+ }
+ function setEnabled(on){
+  localStorage.twCompletionTone=Number(on)
+  sync()
+  arm()
+ }
+ bind('toneToggle',()=>setEnabled(!enabled()))
+ window.addEventListener('storage',e=>{if(e.key==='twCompletionTone'||e.key===null)sync()})
+ sync()
+ function makeChime(){
+  const rate=audio.sampleRate,buffer=audio.createBuffer(1,Math.ceil(rate*1.4),rate)
+  const samples=buffer.getChannelData(0)
+  // The higher partials fade first, leaving a soft, rounded tail.
+  function strike(delay,hz,level,decay){
+   const start=Math.round(delay*rate)
+   for(let i=start;i<samples.length;i++){
+    const t=(i-start)/rate,phase=2*Math.PI*hz*t
+    const envelope=(1-Math.exp(-t/.003))*Math.exp(-t/decay)
+    const bell=Math.sin(phase)+.16*Math.exp(-t/.11)*Math.sin(2.003*phase)+.06*Math.exp(-t/.045)*Math.sin(2.76*phase)
+    samples[i]+=level*envelope*bell*Math.min(1,(samples.length-1-i)/(.025*rate))
+   }
+  }
+  strike(0,659.25,.095,.145)
+  strike(.32,523.25,.105,.19)
+  return buffer
+ }
+ function play(){
+  chime??=makeChime()
+  const source=audio.createBufferSource()
+  source.buffer=chime
+  source.connect(audio.destination)
+  source.start()
+ }
+ async function notify(end){
+  if(!enabled()||audio?.state!=='running')return
+  // All workspace tabs receive the same task updates.
+  const once=()=>{
+   if(Number(localStorage.twLastTone)>=end||!enabled())return
+   play()
+   localStorage.twLastTone=end
+  }
+  if(navigator.locks)await navigator.locks.request('tw-completion-tone',once)
+  else once()
+ }
+ return {enabled,setEnabled,notify,preview:async()=>{await unlock();play()}}
+})()
+// Count each new result once, even when one update spans several jobs.
 const notifyFinished=(()=>{
  const title=document.title,seen=new Set()
- let since=null,unread=0
+ let since=null,unread=0,sequence=null
  const focused=()=>!document.hidden&&document.hasFocus()
  function acknowledge(){
   if(unread&&focused()){unread=0;document.title=title}
  }
  window.addEventListener('focus',acknowledge)
  document.addEventListener('visibilitychange',acknowledge)
- return (tasks,now)=>{
+ return (tasks,now,group)=>{
   const initial=since===null
   if(initial)since=now
   const before=unread
+  let end=0
+  if(sequence&&sequence.id!==group?.id)sequence=null
   for(const job of tasks){
    if(!['done','error'].includes(job.status)||!(job.end>=since)||seen.has(job.id))continue
    if(job.status==='error'&&!initial&&!job.cleared&&(job.pid||'local')===live?.pid)showFailure(job)
    seen.add(job.id)
-   if(job.status==='done'&&!initial&&!job.cleared&&!focused())unread++
+   if(job.status!=='done'||initial||job.cleared)continue
+   if(!focused())unread++
+   if(group?.id&&(job.segment?.group===group.id||job.assembly===group.id)){
+    sequence={id:group.id,end:Math.max(sequence?.end||0,job.end)}
+   }else end=Math.max(end,job.end)
   }
+  if(sequence&&!['preparing','rendering','merging'].includes(group.status)){
+   if(['done','paused'].includes(group.status))end=Math.max(end,sequence.end)
+   sequence=null
+  }
+  if(end)completionTone.notify(end).catch(()=>{})
   if(unread!==before)document.title=(englishUI?'('+unread+') ':'（'+unread+'）')+title
  }
 })()
@@ -189,7 +267,7 @@ async function apply(a,force){
  if(update&&done)cfg=await api('/api/state')
  if(writing||Object.keys(pending).length||conflict||a.seq<(live?.seq||0))return
  if(a.seq<targetSeq&&!force)return
- if(incomingJobs!==jobs)notifyFinished(incomingJobs,a.clock)
+ notifyFinished(incomingJobs!==jobs?incomingJobs:[],a.clock,a.project.segments)
  if(incomingJobs!==jobs)restoreAssemblyTimes(incomingJobs)
  jobs=incomingJobs;jobStamp=stamp;mediaStamp=mStamp
  const incoming=live?a.events.filter(e=>e.at>lastEvent&&isAgent(e.who)):[]
@@ -349,6 +427,7 @@ function syncModelState(a){
  return text
 }
 function syncBar(){
+ syncTaskFocus()
  drawSampling(live.running)
  monitorProgress(live.running)
  const a=live,r=a.running,g=a.gpu
@@ -375,7 +454,7 @@ function syncBar(){
  $('#ownership').classList.toggle('connected',!!active)
  const evt=a.events[0]
  $('#latest').innerHTML=r?'<em>'+esc(r.stage)+'</em><time>'+elapsed(a.clock-r.start)+'</time><span>'+esc(r.label)+'</span>':evt?'<time>'+new Date(evt.at*1000).toTimeString().slice(0,8)+'</time><em>'+esc(evt.who)+'</em><span>'+esc(evt.what==='操作'?evt.detail:evt.what+'  '+evt.detail)+'</span>':''
- $('#qcount').textContent=a.queue.length+Number(!!r)
+ $('#qcount').textContent=$('#dockCount').textContent=a.queue.length+Number(!!r)
  $('#pause').innerHTML=icon(a.paused?'play':'pause');$('#pause').title=a.paused?'恢复队列':'暂停队列';$('#pause').setAttribute('aria-label',$('#pause').title)
  $('#usage').textContent=g.total?'GPU '+g.load+'%  '+g.temp+'°C':''
  $('#meter').hidden=!g.total
@@ -431,14 +510,52 @@ bind('follow',()=>{
 })
 followButton()
 bind('ownership',()=>{
- const command=location.origin+'/mcp'
+ const address=location.origin+'/mcp'
  const recent=[...new Set(live.events.map(e=>e.who).filter(isAgent))]
  modal('Agent 协作','<div class="row"><span>最近操作</span><div class="grow">'+esc(recent.join(', ')||'暂无')+'</div><button id="openFeed">操作记录</button></div>'+
-  '<p>MCP (Streamable HTTP)</p><pre>'+esc(command)+'</pre>'+
-  '<div class="row"><button id="copyAgent">复制地址</button><button id="copyGuide">复制接入说明</button></div>',true)
+  '<div class="row"><label for="agentFormat">MCP</label><select id="agentFormat">'+
+  ['url','serverUrl','httpUrl'].map(field=>'<option value="'+field+'">Streamable HTTP ('+field+')</option>').join('')+
+  '<option value="stdio">stdio</option></select></div>'+
+  '<pre id="agentConfig" aria-live="polite"></pre>'+
+  '<div class="row"><button id="copyAgent">复制地址</button><button id="copyConfig">复制配置</button><button id="copyGuide">复制接入说明</button><button id="retryConfig" hidden>重试</button></div>',true)
+ const format=$('#agentFormat'),preview=$('#agentConfig'),copy=$('#copyConfig'),guide=$('#copyGuide'),retry=$('#retryConfig')
+ let localConfig
+ async function showConfig(){
+  const field=format.value,stdio=field==='stdio'
+  $('#copyAgent').hidden=stdio
+  retry.hidden=true
+  let config={[field]:address}
+  if(stdio){
+   copy.disabled=guide.disabled=true
+   preview.textContent=uiText('正在读取配置…')
+   try{
+    localConfig??=api('/api/agent-config')
+    config=await localConfig
+   }
+   catch{
+    localConfig=null
+    if(format.value===field){
+     preview.textContent=uiText('无法读取配置')
+     retry.hidden=false
+    }
+    return
+   }
+   if(format.value!==field)return
+  }
+  preview.textContent=JSON.stringify({mcpServers:{'tela-workspace':config}},null,2)
+  copy.disabled=guide.disabled=false
+ }
+ format.onchange=showConfig
+ bind('retryConfig',showConfig)
+ showConfig()
  bind('openFeed',()=>{closeDlg();openTab('events')})
- bind('copyAgent',async()=>{await navigator.clipboard.writeText(command);say('已复制')})
- bind('copyGuide',async()=>{await navigator.clipboard.writeText('MCP (Streamable HTTP) '+command+'\n'+(document.documentElement.lang==='en'?'Start with tela_status. Only if needed, use tela_read with resource=guide for topics, then path=en.start or another topic.':'先用 tela_status。需要帮助时才用 tela_read 查询 resource=guide 获取目录，再按需指定 path=zh.start 等小节。'));say('已复制接入说明')})
+ bind('copyAgent',async()=>{await navigator.clipboard.writeText(address);say('已复制')})
+ bind('copyConfig',async()=>{await navigator.clipboard.writeText(preview.textContent);say('已复制')})
+ bind('copyGuide',async()=>{
+  const help=englishUI?'Call tela_status to check the project and queue. Use tela_wait with the job id or segment group. For help, call tela_read with resource=guide and path=en.start.':'直接调用 tela_status 查看项目和队列。用 tela_wait 等待任务 id 或分段组 group。需要帮助时用 tela_read 查询 resource=guide、path=zh.start。'
+  await navigator.clipboard.writeText('MCP ('+(format.value==='stdio'?'stdio':'Streamable HTTP')+')\n'+preview.textContent+'\n'+help)
+  say('已复制接入说明')
+ })
 })
 function renderLog(id,text){
  const feed=$('#feed')
@@ -464,6 +581,23 @@ async function readLog(id){
 }
 function drawFeed(){
  const a=live,r=a.running,feed=$('#feed')
+ const side=monitorPage()==='video',pause=$('#pause')
+ if(!side&&!reel.hidden)stopHistoryPreview()
+ if(side&&tab==='queue')tab='history'
+ if(!side&&tab==='history')tab='queue'
+ $('#tools [data-tab="queue"]').hidden=side
+ $('#tools [data-tab="history"]').hidden=!side
+ $('#historyTools').hidden=tab!=='history'
+ reel.hidden=tab!=='history'
+ feed.hidden=!reel.hidden
+ if(side){
+  if(feed.querySelector('.activeJobs'))feed.replaceChildren()
+  if(!pause.closest('.resultPanel'))$('.resultPanel .bar').append(pause)
+  drawQueue($('#queueList'),a,r?[r,...a.queue]:a.queue)
+ }else if(pause.closest('.resultPanel')){
+  $('#docksize').before(pause)
+  $('#queueList').replaceChildren()
+ }
  $$('#tools button').forEach(b=>b.classList.toggle('on',b.dataset.tab===tab))
  $('#logCopy').hidden=tab!=='log'
  $('#logChoice').hidden=tab!=='log'
@@ -489,6 +623,7 @@ function drawFeed(){
    return
  }
  delete feed.dataset.log;feed.lastRead=null
+ if(tab==='history')return
  if(tab==='queue'){
    drawQueue(feed,a,r?[r,...a.queue]:a.queue)
    return
@@ -510,17 +645,32 @@ function drawQueue(feed,a,active){
  }
  const [current,completed,empty]=feed.children
  function taskRow(j,i,done){
-  const id=esc(j.id),pid=j.pid||'local'
-  const failed=j.status==='error'
-  const reason=failed?j.error||uiText('请查看运行日志'):''
-  const detail=failed?'<button data-failure="'+id+'" title="'+esc(reason)+'">'+uiText('运行日志')+'</button>':''
-  const order=!done&&!j.start&&pid===a.pid?'<button data-up="'+id+'" title="上移">↑</button><button data-down="'+id+'" title="下移">↓</button>':''
-  const cancel=done?'':j.cancelling?'<button disabled title="'+(englishUI?'Waiting for the engine to finish. The result will be discarded.':'等待引擎结束当前任务，结果将丢弃。')+'">'+(englishUI?'Cancelling':'取消中')+'</button>':'<button class="danger" data-cancel="'+id+'">取消</button>'
-  const duration=done?renderTime(j):j.start?elapsed(a.clock-j.start):''
-  return '<div class="qitem"><span class="mono">'+(failed?'!':done?icon('check'):pad(i+1))+'</span><span>'+esc(j.who||'')+'</span><span>'+esc(a.projects[pid]||'')+'</span><span class="cut">'+esc(reason||j.label||j.outputName||j.id)+'</span><span>'+esc(done?uiText(stat[j.status]):j.stage||'等待')+'</span><time>'+duration+'</time>'+detail+order+'<button data-inspect="'+id+'" title="查看任务参数">'+icon('sliders')+'</button>'+cancel+'</div>'
+  const id=esc(j.id),pid=j.pid||'local',local=pid===a.pid
+  const running=!done&&!!j.start,waiting=!done&&!running
+  const failed=j.status==='error',reason=failed?j.error||uiText('请查看运行日志'):''
+  const name=reason||j.label||j.outputName||j.id
+  const label=!local&&feed.id==='queueList'?(a.projects[pid]||pid)+' / '+name:name
+  const origin=[j.who,local?'':a.projects[pid]].filter(Boolean).join('  ')
+  const control=(attr,label,svg,disabled=false)=>'<button data-'+attr+'="'+id+'" title="'+uiText(label)+'" aria-label="'+uiText(label)+'"'+(disabled?' disabled':'')+'>'+icon(svg)+'</button>'
+  const first=a.queue[0]?.id===j.id,last=a.queue.at(-1)?.id===j.id
+  const order=waiting&&local?
+   (cfg.studio.queueNext?control('priority','下一条渲染','priority',first):'')+
+   control('up','上移','up',first)+control('down','下移','down',last):''
+  const cancel=done||j.mergeSlot&&running?'':j.cancelling?'<button disabled>'+uiText('取消中')+'</button>':control('cancel','取消','x')
+  const detail=failed?control('failure','运行日志','terminal'):j.mergeSlot?'':control('inspect','查看任务参数','sliders')
+  const state=done?uiText(stat[j.status]):uiText(j.stage||'等待')
+  const number=failed?'!':done?icon('check'):pad(i+1)
+  const canView=local&&!j.mergeSlot
+  return '<div class="qitem" data-job="'+id+'">'+
+   '<button class="qMain" data-task="'+id+'" title="'+esc(name)+'"'+(canView?'':' disabled')+'>'+
+   '<span class="mono">'+number+'</span><span class="cut">'+esc(label)+'</span><span class="cut">'+esc(origin)+'</span>'+
+   '<span class="qState cut">'+esc(state)+'</span><time>'+(done?renderTime(j):'')+'</time></button>'+
+   '<div class="qControls">'+order+detail+cancel+'</div></div>'
  }
  const html=active.map((j,i)=>taskRow(j,i,false)).join('')
  if(current.rendered!==html){current.rendered=html;current.innerHTML=html}
+ if(active[0]?.start)current.querySelector('time').textContent=elapsed(a.clock-active[0].start)
+ for(const row of current.children)row.classList.toggle('current',row.dataset.job===taskFocus?.id)
  // Keep finished rows intact while the running timer ticks.
  const started=a.sessionStarted??(legacySessionStart??=a.events.find(e=>e.who==='系统'&&e.what==='工作台已连接')?.at??a.clock)
  const key=JSON.stringify([started,a.pid,a.projects[a.pid],active.map(j=>j.id)])
@@ -533,7 +683,7 @@ function drawQueue(feed,a,active){
  }
  empty.hidden=!!(active.length||completed.childElementCount)
 }
-function thumb(a){return a.type==='video'?'<video preload="metadata" muted src="'+url(a)+'#t=0.2"></video>':a.type==='image'?'<img loading="lazy" alt="" src="'+url(a)+'">':icon('audio')}
+function thumb(a){return a.type==='latent'?icon('stack'):a.type==='video'?'<video preload="metadata" muted src="'+url(a)+'#t=0.2"></video>':a.type==='image'?'<img loading="lazy" alt="" src="'+url(a)+'">':icon('audio')}
 const projectCategories=['角色','场景']
 function binLabel(path){
  const root=path.split('/')[0]
@@ -763,6 +913,40 @@ function player(){
  $('#len').textContent=stamp(v?.duration)
  $('#seek').value=v?.duration?v.currentTime/v.duration*1000:0;range($('#seek'))
 }
+// A queue selection belongs to this monitor only. Never write the job back to the draft.
+let taskFocus=null
+function closeTask(){
+ if(!taskFocus)return
+ taskFocus=null
+ $('.monitor').classList.remove('reviewing')
+ $('#taskHeading').hidden=$('#taskPreview').hidden=true
+ $('#taskPreview').replaceChildren()
+}
+function syncTaskFocus(){
+ if(!taskFocus)return
+ const {id,pid,page}=taskFocus
+ if(pid!==live.pid||page!==monitorPage())return closeTask()
+ const running=live.running?.id===id?live.running:null
+ if(!running&&!live.queue.some(j=>j.id===id))return closeTask()
+ const status=running?uiText(running.stage||'渲染中'):uiText(live.paused?'队列已暂停':'等待')
+ const label=$('#taskHeading span:nth-child(2)')
+ if(label.textContent!==status)label.textContent=status
+}
+function inspectTask(job){
+ if(taskFocus?.id===job.id)return $('#exitTask').click()
+ expandPrompt(false)
+ window.closePair?.()
+ window.segmentsUI?.leave()
+ moving()?.pause()
+ resetInspection()
+ taskFocus={id:job.id,pid:live.pid,page:monitorPage()}
+ $('#taskHeading span').textContent=job.label||job.outputName||job.id
+ $('#taskHeading').hidden=$('#taskPreview').hidden=false
+ $('.monitor').classList.add('reviewing')
+ drawTaskPreview(job)
+ syncBar()
+}
+bind('exitTask',()=>{closeTask();syncBar();window.syncPair?.()})
 // Follow completed outputs locally. A render must not edit the shared draft or its undo stack.
 let newestResult='',resultState,monitorKey=''
 // Only an explicit selection or a new completion can populate a fresh document.
@@ -802,11 +986,16 @@ function revealResult(){
  const card=[...reel.children].find(el=>el.classList.contains('current'))
  if(!card)return
  const bounds=reel.getBoundingClientRect(),rect=card.getBoundingClientRect()
- if(rect.top<bounds.top)reel.scrollTop+=rect.top-bounds.top
+ if(reel.classList.contains('filmstrip')){
+  if(rect.left<bounds.left)reel.scrollLeft+=rect.left-bounds.left
+  else if(rect.right>bounds.right)reel.scrollLeft+=rect.right-bounds.right
+ }else if(rect.top<bounds.top)reel.scrollTop+=rect.top-bounds.top
  else if(rect.bottom>bounds.bottom)reel.scrollTop+=rect.bottom-bounds.bottom
 }
 function viewMedia(file){
+ if(latentUI.isFile(file))return safe(()=>latentUI.open(file))()
  if(!item(file))return
+ if(taskFocus)$('#exitTask').click()
  if(window.segmentsUI?.active()&&!usesSamplingMonitor(live.running))window.segmentsUI.browse()
  if(usesSamplingMonitor(live.running))return openMediaViewer(file)
  if(!srPage.hidden)leaveSuper()
@@ -814,6 +1003,7 @@ function viewMedia(file){
  preview(file,true)
 }
 function openMediaViewer(file,inlineVideo=null){
+ if(latentUI.isFile(file))return safe(()=>latentUI.open(file))()
  const asset=item(file)
  if(!asset)return
  const viewer=$('#mediaViewer'),surface=$('#viewerMedia')
@@ -865,6 +1055,8 @@ mediaViewer.onclose=()=>{
 bind('viewerClose',()=>mediaViewer.close())
 bind('clearPicture',async()=>{preview('',true);await flush()})
 function preview(f,share=false){
+ if(share&&taskFocus)$('#exitTask').click()
+ if(latentUI.isFile(f)){if(share)safe(()=>latentUI.open(f))();return}
  if(isImagePage()&&f&&item(f)?.type!=='image'){
   if(share)say(uiText('图片监视器仅支持图片'))
   return
@@ -921,7 +1113,7 @@ function refs(){
  let html=''
  function chip(slot,file,tip,isSource=false){
  let a=item(file)
- if(!a&&file)a={file,name:file,type:slot==='source'?'video':'image'}
+ if(!a&&file)a=latentUI.isFile(file)?{file,name:latentUI.label(file),type:'latent'}:{file,name:file,type:slot==='source'?'video':'image'}
  const mention=typeof slot==='number'&&d.mode==='ref'?window.h3PromptUI?.refCorner(slot)||'':''
  return a?'<div class="ref" draggable="true" '+(isSource?'data-source="'+esc(file)+'" ':'')+'data-slot="'+slot+'" data-file="'+file+'" title="'+esc(a.name)+'">'+thumb(a)+'<span>'+tip+'</span><button title="移除参考">'+icon('x')+'</button>'+mention+'</div>':
  '<button class="ref empty" title="'+tip+'" data-slot="'+slot+'">'+icon('plus')+(slot==='refs'?'':tip)+'</button>'
@@ -945,12 +1137,17 @@ function refs(){
   html=parts.join('')+chip('refs','','添加参考')
  }
  if(d.mode==='frames')html=chip('first',d.first,'首帧')+chip('last',d.last,'尾帧')
- if(['dub','extend'].includes(d.mode))html=chip('source',d.source,'源视频')
+ if(['dub','extend'].includes(d.mode))html=chip('source',d.source,latentUI.isFile(d.source)?(englishUI?'Latent':'潜空间'):'源视频')
+ if(d.mode==='extend'&&cfg.studio?.latentChain)html+='<button class="ref empty" id="avSource">'+icon('stack')+(englishUI?'Latents':'潜空间')+'</button>'
  if($('#refs').dataset.html!==html){$('#refs').innerHTML=html;$('#refs').dataset.html=html}
  window.segmentsUI?.refreshCards()
 }
 function add(a,slot=''){
  if(!a)return
+ if(a.type==='latent'){
+  if(!isImagePage()&&d.mode==='extend')return set({source:a.file},true)
+  return say(englishUI?'Select video continuation or decode latents':'请使用视频续写或潜空间解码')
+ }
  if(window.segmentsUI?.addImage(a))return
  if(isImagePage()){
   if(a.type!=='image')return say('请选择图片')
@@ -971,15 +1168,19 @@ function add(a,slot=''){
 }
 const mediaAccept=$('#files').accept,imageAccept='.png,.jpg,.jpeg,.webp'
 let uploadTarget=null
+function acceptedMedia(slot){
+ if(slot&&(isImagePage()||d.mode==='frames'))return imageAccept
+ return mediaAccept+(cfg.studio?.latentChain&&(!slot||d.mode==='extend')?',.safetensors':'')
+}
 function browse(slot='',target=null){
  uploadSlot=slot;uploadTarget=target
  const picker=$('#files')
- picker.accept=slot&&(isImagePage()||d.mode==='frames')?imageAccept:mediaAccept
+ picker.accept=acceptedMedia(slot)
  picker.value='';picker.click()
 }
 async function upload(files,slot,target=selectedBin,imagesOnly=false){
  if(slot||target.startsWith('/'))target=''
- const types=(imagesOnly||(isImagePage()||d.mode==='frames')&&slot?imageAccept:mediaAccept).split(',')
+ const types=(imagesOnly?imageAccept:acceptedMedia(slot)).split(',')
  const valid=files.filter(f=>types.includes('.'+f.name.split('.').pop().toLowerCase())&&f.size>0)
  if(d.mode==='frames'&&slot&&valid.length>(slot==='first'?2:1))return say('请按首尾帧顺序选择图片')
  if(!valid.length&&d.mode==='frames'&&slot)return say('首尾帧需要图片')
@@ -992,13 +1193,14 @@ async function upload(files,slot,target=selectedBin,imagesOnly=false){
    const relative=(f.webkitRelativePath||f.binPath||'').split('/').slice(0,-1).join('/')
    const folder=slot?'':[target,relative].filter(Boolean).join('/')
    if(live.pid!==pid)throw Error('项目已切换')
+   await latentUI.validate(f)
    say('导入 '+f.name)
    added.push(await api('/upload/'+f.name.split('.').pop().toLowerCase(),{folder,referenceOnly:!!slot},f))
  }
  filter='all';$('#search').value='';await sync(true)
  if(!added.length||pid!==live.pid)return
  if(!slot)selectBin(binFor(added[0]))
- if(!isImagePage())preview(added[0].file,true)
+ if(!isImagePage()&&added[0].type!=='latent')preview(added[0].file,true)
  if(slot)for(let a of added) {
   add(a,slot)
   if(d.mode==='frames'&&slot==='first'&&added.length>1){slot='last';continue}
@@ -1029,6 +1231,7 @@ function changeMode(mode){
  const models=matchingModels(mode)
  if(!models.length)return say($('#modes [data-mode='+mode+']').title)
  const patch={mode}
+ if(mode==='dub'&&latentUI.isFile(d.source))patch.source=''
  if(mode==='frames'&&d.mode==='ref'){
   for(const key of ['first','last'])if(!d[key]&&d.pro[key])patch[key]=d.pro[key]
  }
@@ -1915,6 +2118,61 @@ function library(scope='plans'){
  $('#query').oninput=draw;draw()
 }
 const reel=$('#reel')
+function historyLayout(list){
+ const button=$('#historyLayout')
+ reel.classList.toggle('filmstrip',!list)
+ button.innerHTML=icon(list?'strip':'list')
+ button.title=uiText(list?'切换为横排':'切换为竖列')
+ button.setAttribute('aria-label',button.title)
+}
+historyLayout(localStorage.twHistoryLayout==='list')
+bind('historyLayout',()=>{
+ const list=reel.classList.contains('filmstrip')
+ historyLayout(list)
+ localStorage.twHistoryLayout=list?'list':'strip'
+ revealResult()
+})
+reel.addEventListener('wheel',e=>{
+ if(!reel.classList.contains('filmstrip')||!e.deltaY||e.deltaX||e.ctrlKey||e.shiftKey||reel.scrollWidth<=reel.clientWidth)return
+ e.preventDefault()
+ reel.scrollLeft+=e.deltaY*(e.deltaMode===1?16:1)
+},{passive:false})
+// Only the hovered clip plays. Other cards keep their single-frame posters.
+let hoverTimer,hoverVideo
+function stopHistoryPreview(){
+ clearTimeout(hoverTimer)
+ if(!hoverVideo)return
+ hoverVideo.pause()
+ hoverVideo.removeAttribute('src')
+ hoverVideo.load()
+ hoverVideo.remove()
+ hoverVideo=null
+}
+reel.addEventListener('pointerover',e=>{
+ const target=e.target.closest('.takeView[data-show]')
+ if(!target||target.contains(e.relatedTarget)||e.pointerType==='touch'||!target.querySelector('canvas'))return
+ stopHistoryPreview()
+ hoverTimer=setTimeout(()=>{
+  if(!target.isConnected||!target.matches(':hover')||!target.offsetWidth)return
+  const v=hoverVideo=document.createElement('video')
+  v.muted=true;v.playsInline=true;v.loop=true
+  target.querySelector('.takePicture').append(v)
+  v.src='/clip/'+target.dataset.show+'.mp4'
+  v.play().catch(()=>{if(v===hoverVideo)stopHistoryPreview()})
+ },400)
+})
+reel.addEventListener('pointerout',e=>{
+ const target=e.target.closest('.takeView')
+ if(target&&!target.contains(e.relatedTarget))stopHistoryPreview()
+})
+function openResult(job){
+ const file=resultFile(job)
+ if(!resultType(job)){
+  const a=document.createElement('a');a.href='/clip/'+file;a.download=cleanLabel(job.outputName||file);a.click();return
+ }
+ if(!srPage.hidden||isImagePage()&&resultType(job)!=='image')return openMediaViewer(file)
+ return viewMedia(file)
+}
 const finished=j=>!['running','queued'].includes(j.status)
 const historyJobs=()=>jobs.filter(j=>(j.pid||'local')===live.pid&&!j.cleared)
 // Decode a single frame for visible clips. Keep the filmstrip light even for long projects.
@@ -2008,7 +2266,7 @@ function reelCard(j,kept){
  const date=new Date(j.start*1000)
  const when=pad(date.getMonth()+1)+'/'+pad(date.getDate())+' '+date.toTimeString().slice(0,8)
  const name=esc(j.segment?(englishUI?'Clip ':'片段 ')+pad(j.segment.index+1)+'  V'+j.segment.version:j.label||when),info=name
- const clip=done&&resultExt(j)==='.png'?'<img alt="" src="/clip/'+id+'.png">':done&&resultExt(j)!=='.mp4'?'<span class="takeStatus">'+(resultType(j)==='audio'?'WAV':'RefMod')+'</span>':done?'<canvas aria-hidden="true" data-src="/clip/'+id+'.mp4"></canvas>':
+ const clip=done&&resultExt(j)==='.png'?'<img alt="" src="/clip/'+id+'.png">':done&&resultExt(j)!=='.mp4'?'<span class="takeStatus">'+(resultType(j)==='audio'?'WAV':p.mode==='decode'||latentOutput(p)||p.pro?.tool==='request'?'Latent':'RefMod')+'</span>':done?'<canvas aria-hidden="true" data-src="/clip/'+id+'.mp4"></canvas>':
    '<span class="takeStatus">'+icon(finished(j)?'video':'activity')+esc(stat[j.status]||j.status)+'</span>'
  const action=(key,label,i)=>'<button data-'+key+'="'+id+'" aria-label="'+label+'" title="'+label+'">'+icon(i)+'</button>'
  const length=done&&resultExt(j)==='.mp4'?'<span class="takeDuration" hidden></span>':''
@@ -2028,7 +2286,7 @@ function historyModel(j){
  return p.pro?.checkpoint||((isUpscale(p)||j.assembly)?(j.assembly?'分段合成':p.mode):cfg.files[p.dit]?.name||p.dit||p.pro?.tool||'')
 }
 const historyScope=()=>live.pid+(isImagePage()?'/image':'/video')
-const pageJobs=()=>historyJobs().filter(j=>(resultExt(j)==='.png')===isImagePage())
+const pageJobs=()=>historyJobs().filter(j=>finished(j)&&(resultExt(j)==='.png')===isImagePage())
 function filteredHistory(){
  const f=historyFilters.get(historyScope())||{}
  for(const id of ['historyFilter','pictureFilter'])$('#'+id).classList.toggle('on',!!(f.date||f.model))
@@ -2048,11 +2306,12 @@ function drawReel(){
  const visible=filteredHistory().sort((x,y)=>(y.end||y.start)-(x.end||x.start))
  if(document.body.classList.contains('imagePage'))pictureStrip(visible)
  $('#recordCount').textContent=visible.length
- $('#clearHistory').disabled=!visible.some(finished)
+ $('#pictureClear').disabled=$('#clearHistory').disabled=!visible.some(finished)
  const kept=new Set(pool.map(m=>m.file))
  const signature=JSON.stringify([live.pid,...visible.map(j=>[j.id,j.status,kept.has(resultFile(j))])])
  if(reel.signature!==signature){
-  const scroll=reel.project===live.pid?reel.scrollTop:0
+  stopHistoryPreview()
+  const scroll=reel.project===live.pid?[reel.scrollLeft,reel.scrollTop]:[0,0]
   reel.project=live.pid;reel.signature=signature
   const previous=new Map([...reel.children].map(el=>[el.dataset.id,el]))
   const cards=visible.map(j=>{
@@ -2072,23 +2331,20 @@ function drawReel(){
    const canvas=old.querySelector('canvas')
    if(canvas){pendingPosters.delete(canvas);posters.unobserve(canvas)}
   }
-  reel.scrollTop=scroll
+  reel.scrollTo(...scroll)
   for(const v of reel.querySelectorAll('canvas[data-src]'))posters.observe(v)
  }
  for(const take of reel.children){
   take.classList.toggle('current',!!take.dataset.id&&showing.startsWith(take.dataset.id+'.'))
-  if(take.dataset.id&&take.dataset.id===live.running?.id){
-   const t=take.querySelector('.takeTime'),value=renderTime({...live.running,status:'running'})
-   if(t.textContent!==value)t.textContent=value
-  }
  }
 }
 reel.onkeydown=e=>{
- if(!['ArrowUp','ArrowDown'].includes(e.key))return
+ const keys=reel.classList.contains('filmstrip')?['ArrowLeft','ArrowRight']:['ArrowUp','ArrowDown']
+ if(!keys.includes(e.key))return
  const card=e.target.closest('.take')
  if(!card)return
  e.preventDefault();e.stopPropagation()
- const next=e.key==='ArrowUp'?card.previousElementSibling:card.nextElementSibling
+ const next=e.key===keys[0]?card.previousElementSibling:card.nextElementSibling
  next?.querySelector('.takeView').focus()
 }
 reel.onclick=safe(async e=>{
@@ -2099,14 +2355,12 @@ reel.onclick=safe(async e=>{
  const file=resultFile(j)
  if(b.dataset.dismiss&&finished(j))return confirmHistoryClear(j)
  if(b.dataset.sequence)return window.segmentsUI.open(j.assembly||j.segment.group,j.segment?.index)
- if(b.dataset.show&&!resultType(j)){
-  const a=document.createElement('a');a.href='/clip/'+file;a.download=cleanLabel(j.outputName||file);a.click();return
- }
- if(b.dataset.show)return viewMedia(file)
+ if(b.dataset.show){stopHistoryPreview();return openResult(j)}
  if(b.dataset.keep){
   await act('library',{act:'restore',file})
   selectBin(binFor(item(file)));preview(file,true)
  }else if(b.dataset.load){
+  if(j.params.mode==='decode')return latentUI.open('',false,j.params)
   if(!srPage.hidden)leaveSuper()
   if(!d.prompt||askUI('用这条记录替换当前草稿？')){
    lastFinish=''
@@ -2119,32 +2373,74 @@ reel.onclick=safe(async e=>{
   opBind('retryJob',async()=>{await studioAction('retry',{id:j.id});closeDlg();openTab('queue')})
  }
 })
-bind('clearHistory',()=>confirmHistoryClear())
-function confirmHistoryClear(job){
- const pid=live.pid,entries=job?[job]:filteredHistory().filter(finished)
- const ids=entries.map(j=>j.id),clips=entries.filter(j=>!j.segment&&j.status==='done').map(j=>j.id)
- if(!ids.length)return
+const clearStatuses=['done','missing','error','cancelled','interrupted']
+async function chooseHistoryClear(){
+ const scope=historyScope(),filter=historyFilters.get(scope)
+ const visible=new Set(filteredHistory().filter(finished).map(j=>j.id))
+ // The user may have moved outputs since the last render event.
+ const current=await api('/api/history')
+ if(dlg.open||scope!==historyScope()||filter!==historyFilters.get(scope))return
+ const entries=current.filter(j=>(j.pid||'local')===live.pid&&visible.has(j.id)&&clearStatuses.includes(j.status))
+ if(!entries.length)return say('没有可清除的记录')
+ confirmHistoryClear(null,entries)
+}
+bind('clearHistory',chooseHistoryClear)
+bind('pictureClear',chooseHistoryClear)
+function historyGroupOptions(entries){
+ const row=(key,label,count)=>'<label><input type="checkbox" value="'+key+'" '+(count?'':'disabled')+'>'+uiText(label)+'<span class="count">'+count+'</span></label>'
+ const filter=historyFilters.get(historyScope())
+ const scope=filter?.date||filter?.model?'当前筛选结果':isImagePage()?'图片':'视频'
+ return '<span data-raw>'+esc(live.project.name)+'</span> / '+uiText(scope)+
+  '<div id="historyGroups">'+row('all','全选',entries.length)+clearStatuses.map(key=>
+   row(key,key==='missing'?'失效（文件缺失）':stat[key],entries.filter(j=>j.status===key).length)).join('')+'</div>'
+}
+function confirmHistoryClear(job,entries=[job]){
+ const pid=live.pid,scope=historyScope()
  const title=job?'删除这条生成记录':'清除生成记录'
- const question=job?'删除「'+esc(job.label||job.id)+'」的记录？':'清除「'+esc(live.project.name)+'」中已结束的 '+ids.length+' 条记录？'
- const option=clips.length?'<label class="recycleOption"><input id="recycleVideos" type="checkbox" aria-describedby="clearInfo">同时回收本地输出文件'+(job?'':'（'+clips.length+' 个）')+'</label>':''
- modal(title,'<div class="clearNote">'+question+'</div>'+option+'<p id="clearInfo"></p>'+
+ const question=job?'删除「'+esc(job.label||job.id)+'」的记录？':historyGroupOptions(entries)
+ modal(title,'<div class="clearNote">'+question+'</div>'+
+  '<label class="recycleOption" hidden><input id="recycleVideos" type="checkbox" aria-describedby="clearInfo">同时回收本地输出文件<span id="recycleCount"></span></label><p id="clearInfo"></p>'+
   '<div class="row"><div class="fill"></div><button id="keepHistory">取消</button><button id="doClear"></button></div>',true)
  const check=$('#recycleVideos'),button=$('#doClear')
- function update(){
-  const recycle=!!check?.checked
+ const all=$('#historyGroups input[value="all"]'),groups=$$('#historyGroups input:enabled:not([value="all"])')
+ let selected=[],clips=[]
+ function update(event){
+  if(all){
+   if(event?.target===all)for(const box of groups)box.checked=all.checked
+   const statuses=new Set(groups.filter(box=>box.checked).map(box=>box.value))
+   all.checked=statuses.size===groups.length
+   all.indeterminate=!!statuses.size&&!all.checked
+   selected=entries.filter(j=>statuses.has(j.status))
+   if(event?.target!==check)check.checked=false
+  }else selected=entries
+  clips=selected.filter(j=>!j.segment&&j.status==='done').map(j=>j.id)
+  check.parentElement.hidden=!clips.length
+  $('#recycleCount').textContent=job?'':'('+clips.length+')'
+  const recycle=check.checked
+  button.disabled=!selected.length
   button.classList.toggle('danger',recycle)
-  button.textContent=recycle?'删除记录并回收文件':job?'仅删除这条记录':'仅清除记录'
+  button.textContent=uiText(recycle?'删除记录并回收文件':job?'仅删除这条记录':'仅清除记录')+(job?'':' ('+selected.length+')')
   $('#clearInfo').textContent=recycle?'输出文件将移入回收站，并从素材库移除。草稿或队列正在引用的文件及其记录会保留。':
    '只移除记录，保留本地文件。'
  }
- if(check)check.onchange=update
+ if(all)$('#historyGroups').onchange=update
+ check.onchange=update
  update()
- $('#keepHistory').focus()
+ const focusTarget=all||$('#keepHistory')
+ focusTarget.focus()
  bind('keepHistory',closeDlg)
  bind('doClear',async()=>{
-  const recycleIds=check?.checked?clips:[]
+  const ids=selected.map(j=>j.id),recycleIds=check.checked?clips:[]
   closeDlg()
-  if(live.pid!==pid)return say('项目已切换，未清除记录')
+  // A restored file must not be silently cleared as missing.
+  if(selected.some(j=>j.status==='missing')){
+   const missing=new Set((await api('/api/history')).filter(j=>j.status==='missing').map(j=>j.id))
+   if(selected.some(j=>j.status==='missing'&&!missing.has(j.id))){
+    await sync(true)
+    return say('任务状态已变化，请刷新生成记录')
+   }
+  }
+  if(live.pid!==pid||historyScope()!==scope)return say('项目已切换，未清除记录')
   const {clearResult:result}=await act('clear-history',{pid,ids,recycleIds})
   if(!recycleIds.length)return say(job?'已删除这条记录，文件已保留':'生成记录已清除，文件已保留')
   if(!result)return say('请刷新工作台并检查文件状态')
@@ -2205,6 +2501,7 @@ bind('settings',workspaceSettings)
 bind('pause',()=>act('pause',{value:!live.paused}))
 const grip=$('#dockGrip'),body=document.body, minDock=134
 function setDock(open){
+ if(!open)stopHistoryPreview()
  body.classList.toggle('more',open)
  $('#docksize').innerHTML=icon(open?'down':'up')
  $('#docksize').setAttribute('aria-expanded',String(open))
@@ -2225,6 +2522,13 @@ function resizeDock(h){
  setDock(h>76)
 }
 function openTab(name){
+ if(name!=='history')stopHistoryPreview()
+ if(name==='queue'&&monitorPage()==='video'){
+  if(body.matches('.noLeft,.focus'))$('#openLeftPanel').click()
+  if($('#queueList').hidden)$('#queueToggle').click()
+  $('#queueList').scrollTop=0
+  return
+ }
  tab=name;localStorage.twTab=name
  if(!body.classList.contains('more'))setDock(true)
  drawFeed()
@@ -2244,23 +2548,30 @@ grip.onkeydown=e=>{
  resizeDock(e.key==='Home'?0:e.key==='End'?innerHeight:$('.dock').offsetHeight+(e.key==='ArrowUp'?40:-40))
 }
 window.addEventListener('resize',fitDock)
-if(['log','events','queue'].includes(localStorage.twTab))tab=localStorage.twTab
-if(localStorage.twTab==='history')localStorage.twTab=tab
+if(['log','events','queue','history'].includes(localStorage.twTab))tab=localStorage.twTab
 setDock(localStorage.twDockOpen==='1')
 bind('docksize',()=>setDock(!body.classList.contains('more')))
 $('#logChoice').onchange=()=>drawFeed()
 bind('logCopy',async()=>{if(logText){await navigator.clipboard.writeText(logText);say('已复制完整日志')}})
-$('#feed').onclick=safe(async e=>{
+$('#queueList').onclick=$('#feed').onclick=safe(async e=>{
+ const next=e.target.closest('[data-priority]')?.dataset.priority
+ if(next)return studioAction('order',{id:next,position:'next'})
  const failure=e.target.closest('[data-failure]')?.dataset.failure
  if(failure){openTab('log');$('#logChoice').value=failure;drawFeed();return}
  const move=e.target.closest('[data-up],[data-down]')?.dataset
  if(move)return studioAction('order',{id:move.up||move.down,delta:move.up?-1:1})
  const cancel=e.target.closest('[data-cancel]')?.dataset.cancel
  if(cancel&&askUI('取消这项渲染任务？'))return act('cancel',{id:cancel})
- const id=e.target.closest('[data-inspect]')?.dataset.inspect
+ const task=e.target.closest('[data-task]')?.dataset.task
+ const id=task||e.target.closest('[data-inspect]')?.dataset.inspect
  if(!id)return
  const job=jobs.find(j=>j.id===id)
  if(!job)return say('任务不存在')
+ if(task&&(job.pid||'local')===live.pid){
+  if(job.status==='done')return openResult(job)
+  if(!finished(job)&&srPage.hidden)return inspectTask(job)
+  if(job.status==='error'){openTab('log');$('#logChoice').value=id;drawFeed();return}
+ }
  const p=job.params
  if(isUpscale(p)){
   modal(job.label,'<div class="row">'+esc(cfg.upscalers[p.mode].name)+' ×'+esc(String(p.scale??2))+'  '+esc(p.size)+'  '+esc(p.frames)+' 帧</div><div class="row">'+esc(item(p.source)?.name||p.source)+'</div>'+superInfo(p)+'<button id="showLog">运行日志</button>',true)
@@ -2335,6 +2646,7 @@ $('#grid').onkeydown=e=>{
  }
 }
 $('#refs').onclick=e=>{
+ if(e.target.closest('#avSource'))return safe(()=>latentUI.open(latentUI.isFile(d.source)?d.source:'',true))()
  const src=e.target.closest('button.sgSource')
  if(src)return openMediaViewer(src.dataset.source)
  let t=e.target.closest('[data-slot]');if(!t)return
@@ -2999,6 +3311,7 @@ async function submit(dry){
 bind('cmd',()=>submit(true));bind('run',()=>submit(false))
 document.onkeydown=e=>{
  if(dlg.open||mediaViewer.open||$('#maskEditor').open||runShortcut(e))return
+ if(e.key==='Escape'&&taskFocus&&!document.fullscreenElement)return $('#exitTask').click()
  if(!srPage.hidden){
   if(e.key==='Escape'&&!document.fullscreenElement)leaveSuper()
   return
@@ -3028,8 +3341,8 @@ for(const [close,open,hiddenClass] of [
   $('#'+close).focus({preventScroll:true})
  })
 }
-const resetVideoHistory=(()=>{
- const sidebar=$('#librarySidebar'),panel=$('.resultPanel'),grip=$('#historyGrip'),toggle=$('#historyToggle')
+const resetQueuePanel=(()=>{
+ const sidebar=$('#librarySidebar'),panel=$('.resultPanel'),grip=$('#queueGrip'),toggle=$('#queueToggle')
  let fraction=Number(localStorage.twHistoryShare)||.5
  let open=localStorage.twHistoryOpen!=='0'
  function bounds(){
@@ -3047,9 +3360,9 @@ const resetVideoHistory=(()=>{
  function show(expanded){
   open=expanded
   sidebar.classList.toggle('historyClosed',!open)
-  reel.hidden=!open
+  $('#queueList').hidden=!open
   toggle.setAttribute('aria-expanded',String(open))
-  toggle.title=uiText(open?'收起生成记录':'展开生成记录')
+  toggle.title=uiText(open?'收起任务队列':'展开任务队列')
   localStorage.twHistoryOpen=open?'1':'0'
   fit()
  }
@@ -3094,7 +3407,7 @@ const resetVideoHistory=(()=>{
 })()
 function sizing(){
  const b=document.body
- function reset(){resetVideoHistory();delete localStorage.twDockHeight;openTab('queue');expandPrompt(false);b.classList.remove('noRight','noLeft','focus');$('#focus').classList.remove('on');for(const k of ['left','right','bottom']){b.style.removeProperty('--'+k);localStorage.removeItem('tw-'+k)}}
+ function reset(){resetQueuePanel();delete localStorage.twDockHeight;openTab(monitorPage()==='video'?'history':'queue');expandPrompt(false);b.classList.remove('noRight','noLeft','focus');$('#focus').classList.remove('on');for(const k of ['left','right','bottom']){b.style.removeProperty('--'+k);localStorage.removeItem('tw-'+k)}}
  function fit(){
   for(let k of ['left','right','bottom']){
    let val=Number(localStorage.getItem('tw-'+k))

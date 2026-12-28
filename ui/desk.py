@@ -26,7 +26,7 @@ def request(path,p=None,file=None,temporary=False):
 def main():
     global token,agent,folder
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('action',choices=['status','assets','removed','remove','restore','edit','prompt','import','ref','check','submit','note','pause','resume','cancel','new','switch','history','events','mkdir','move','preview','log','use','stage','studio','features','segments'])
+    ap.add_argument('action',choices=['status','assets','removed','remove','restore','edit','prompt','import','ref','check','submit','wait','note','pause','resume','cancel','new','switch','history','events','mkdir','move','preview','log','use','stage','studio','features','segments'])
     ap.add_argument('value',nargs='?')
     ap.add_argument('--agent',default=agent,help='Display name in the shared activity feed')
     ap.add_argument('--folder',default='',help='Project-relative asset folder')
@@ -35,10 +35,36 @@ def main():
     ap.add_argument('--rev',type=int)
     ap.add_argument('--temporary',action='store_true',help='仅作为临时输入导入')
     ap.add_argument('--upscale',metavar='FILE',help='检查或提交当前模型的视频超分')
+    wait=ap.add_argument_group('wait')
+    target=wait.add_mutually_exclusive_group()
+    target.add_argument('--id',metavar='JOB_ID',help='Wait for a render')
+    target.add_argument('--group',metavar='GROUP_ID',help='Wait for a segment group')
+    wait.add_argument('--seconds',type=int,help='Wait timeout in seconds (default 1800, maximum 3600). Rendering continues on timeout.')
     a=ap.parse_args()
     agent=a.agent.strip()
     folder=a.folder
     if not agent:ap.error('需要 Agent 名称')
+    if a.action=='wait':
+        import agent_tasks,tela_mcp
+        if a.value is not None or not (a.id or a.group):ap.error('wait 需要 --id 任务编号 或 --group 分段编号')
+        if a.seconds is not None and a.seconds<1:ap.error('--seconds 须为正整数')
+        args={'id':a.id} if a.id else {'group':a.group}
+        args['seconds']=a.seconds or 1800
+        if a.project:args['pid']=a.project
+        stop=agent_tasks.RequestStop()
+        context=tela_mcp.endpoint.set((URL,agent))
+        try:
+            result=tela_mcp.call('tela_wait',args,stop)
+        except KeyboardInterrupt:
+            stop.set()
+            raise SystemExit(130)
+        except (ValueError,OSError) as exc:
+            raise SystemExit(str(exc))
+        finally:
+            tela_mcp.endpoint.reset(context)
+        print(json.dumps(result,ensure_ascii=False,indent=2))
+        return
+    if any(x is not None for x in (a.id,a.group,a.seconds)):ap.error('--id、--group 和 --seconds 仅适用于 wait')
     if a.action in ('ref','import','mkdir','move','preview','use','switch','new','cancel','restore','remove') and not a.value:
         ap.error('请提供操作对象')
     with opener.open(URL,timeout=3) as r:

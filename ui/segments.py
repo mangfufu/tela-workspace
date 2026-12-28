@@ -4,10 +4,10 @@ from datetime import datetime
 from fractions import Fraction
 import math
 import production as pro
-import flow_color
+import flow_color, compat, latent_chain
 
 FPS = 24
-OPTIONS = dict(flowColor=False,carry='single',match=0,seamMatch=100,timelineFps='24',overlap=12, anchor=True, scenes=True, follow=True, auto=False, join='smart',fps='24',codec='libx264',crf=16,preset='fast',pixel='yuv420p')
+OPTIONS = dict(prefixNoise=0,flowColor=False,carry='single',match=0,seamMatch=100,timelineFps='24',overlap=12, anchor=True, scenes=True, follow=True, auto=False, join='smart',fps='24',codec='libx264',crf=16,preset='fast',pixel='yuv420p')
 BUSY = ('preparing', 'rendering', 'merging')
 
 
@@ -391,9 +391,14 @@ def plan(src, frames, lengths, options, prompts):
     require(isinstance(prompts,list) and all(isinstance(v,str) and '\0' not in v for v in prompts),'提示词无效')
     require(src or options.get('fps')!='source','文字或图片分段请选择数值帧率')
     opt = {**OPTIONS, **{k:options[k] for k in OPTIONS if k in options}}
-    require(type(opt['overlap'])==int and 0<=opt['overlap'] and opt['join'] in ('smart','direct','fade')
+    require(type(opt['overlap'])==int and 0<=opt['overlap'] and opt['join'] in ('smart','direct','fade','latent')
             and all(type(opt[k])==bool for k in ('anchor','scenes','follow','auto','flowColor')),'分段设置无效')
-    require(opt['carry'] in ('single','multi','off') and type(opt['match'])==int and 0<=opt['match']<=100,'衔接设置无效')
+    require(type(opt['prefixNoise']) in (float,int) and 0<=opt['prefixNoise']<=0.5,'前缀噪声范围为 0 到 0.5')
+    if opt['carry']=='latent':
+        require(len(lengths)<=64,'Tela 连续解码最多支持 64 段')
+        opt.update(anchor=True,join='latent',scenes=False,flowColor=False,match=0,seamMatch=0)
+    else:require(opt['join']!='latent','连续解码需要潜空间续写')
+    require(opt['carry'] in ('single','multi','off','latent') and type(opt['match'])==int and 0<=opt['match']<=100,'衔接设置无效')
     require(type(opt['seamMatch'])==int and 0<=opt['seamMatch']<=100,'接缝校色强度无效')
     encoding(opt)
     timeline(opt)
@@ -403,6 +408,9 @@ def plan(src, frames, lengths, options, prompts):
         parts.append(dict(at=at,start=at-overlap,end=at+n,prompt=prompts[i] if i<len(prompts) else '',
                           versions=[],selected=-1))
         at+=n
+    if opt['carry']=='latent':
+        for part,(origin,_,_) in zip(parts,latent_chain.layout(parts,timeline(opt),opt['overlap'])):
+            part['start']=round(origin*timeline(opt)/FPS)
     return dict(id=secrets.token_hex(6),source=src,options=opt,parts=parts,status='idle',index=0)
 
 
@@ -492,7 +500,7 @@ def edit(desk, p, who):
         require(p.get('group')==group.get('id'),'分段方案已变更')
         if op=='cancel' and group.get('stop'):return desk.snapshot()
         if op in ('pause','cancel','resume') and getattr(desk,'segment_owner',None)==pid:
-            require(group['status']!='merging','正在合成')
+            require(group['status']!='merging' or (op=='cancel' and group.get('task')),'正在合成')
             if op=='cancel':
                 group['stop']=True
                 key = group.get('task')
@@ -515,6 +523,10 @@ def edit(desk, p, who):
         if op in ('start','retry','resume','repair'):
             model=s.scan().get(draft.get('dit'),{})
             require(model.get('installed') and model.get('kind') in ('dit','extra'),'请先选择已安装的主模型')
+        latent=(p.get('options',{}) if op=='start' else group.get('options',{})).get('carry')=='latent'
+        if latent and op in ('start','resume','retry','repair','merge'):
+            require(compat.supports(s,'latentChain'),'潜空间续写需要 Tela 0.6.0+')
+            require(op!='repair','连续解码不使用双向修复')
         if op=='start':
             require(draft.get('prompt','').strip() or (len(p.get('prompts',[]))==len(p['lengths']) and
                     all(v.strip() for v in p['prompts'])),'请输入提示词')
@@ -531,6 +543,8 @@ def edit(desk, p, who):
                 bind_video(draft,file)
                 frames,sound,_ = probe(src,timeline(p.get('options',{})))
             new = plan(file,frames,p['lengths'],p.get('options',{}),p.get('prompts',[]))
+            if new['options']['prefixNoise']:
+                require(compat.supports(s,'prefix-noise-aug'),'前缀噪声需要 Tela 0.6.0+')
             if 'clipImages' in p:
                 pictures=p['clipImages']
                 require(isinstance(pictures,list) and len(pictures)==len(new['parts']),'片段和图片组数量不一致')
@@ -565,7 +579,7 @@ def edit(desk, p, who):
         if op=='merge':
             require(all(current(r) for r in rows),'请先完成所有片段')
             mode = p.get('join',group['options']['join'])
-            require(mode in ('smart','direct','fade'),'合成方式无效')
+            require(mode=='latent' if latent else mode in ('smart','direct','fade'),'合成方式无效')
             settings={**group['options'],**p.get('options',{})}
             strength=settings.get('match',0)
             require(type(strength)==int and 0<=strength<=100,'颜色匹配强度无效')
@@ -580,6 +594,8 @@ def edit(desk, p, who):
                     for c,r in zip(manual,rows)),'接点超出范围')
             chosen=p.get('bridges',[r['bridge']['id'] for r in rows if r.get('bridge',{}).get('enabled')])
             require(isinstance(chosen,list) and all(any(r.get('bridge',{}).get('id')==key for r in rows) for key in chosen),'修复版本已更改')
+            if latent:
+                require(not (flow or strength or seam or chosen or any(v is not None for v in manual)),'连续解码不使用切点、修复或校色')
             group['options'].update(encoding(settings),join=mode,match=strength,seamMatch=seam,flowColor=flow)
             for r,c in zip(rows,manual):
                 r['manual']=c
@@ -624,6 +640,10 @@ def prepare(s,g,i,video):
     src = s.media(g['source'],'video') if g['source'] else None
     at = row['at']
     hz=timeline(opts)
+    if opts['carry']=='latent':
+        origin,count,_=latent_chain.layout(g['parts'],hz,opts['overlap'])[i]
+        if src:clip(src,s.IN/video,origin,count,True)
+        return video,row['start'],count,False
     is_cut = bool(src and i and opts['scenes'] and scene(src,at,hz))
     start = at if is_cut else row['start']
     n = row['end']-start
@@ -648,6 +668,7 @@ def render(desk,pid,who,g,draft,i,prepared):
     ref = next((r for r in d['refs'] if r['file']==g['source']),None)
     tail=secrets.token_hex(16)+'.mp4'
     d['pro'].pop('extendSources',None)
+    d['pro'].pop('prefix-noise-aug',None)
     image=secrets.token_hex(16)+'.png'
     parent=None
     try:
@@ -667,12 +688,17 @@ def render(desk,pid,who,g,draft,i,prepared):
         if i:
             d['pro'].pop('first',None)
             prev = g['parts'][i-1]
-            if not is_cut and opts['anchor'] and opts.get('carry')!='off' and current(prev):
+            if opts['carry']=='latent':
+                require(current(prev),'请先生成上一段')
+                parent=current(prev)['id']
+                latent_chain.checked(path_for(desk,pid,parent))
+            elif not is_cut and opts['anchor'] and opts.get('carry')!='off' and current(prev):
                 parent=current(prev)['id']
                 path = path_for(desk,pid,parent)
                 pos = min(at-1,start)-prev['start']
                 room=math.floor((at-start)*FPS/timeline(opts))
                 if opts.get('carry')=='multi' and room>=5:
+                    if opts.get('prefixNoise'):d['pro']['prefix-noise-aug']=str(opts['prefixNoise'])
                     frames=5+17*((room-5)//17)
                     guide(path,s.IN/tail,round(pos*FPS/timeline(opts)),frames)
                     d['pro']['extendSources']=[dict(file=tail,frames=frames,at=0,silent=True)]
@@ -706,15 +732,17 @@ def queue_clip(desk,pid,who,g,d,i,repair=False):
         if g['stop']:return
         require(pid==desk.db['current'],'项目已切换，请返回原项目继续')
         info=dict(group=g['id'],index=i,version=len(row['versions'])+1,repair=repair)
+        opt=g['options']
+        if opt['carry']=='latent':
+            overlap=latent_chain.layout(g['parts'],timeline(opt),opt['overlap'])[i][2]
+            info.update(latent=True,overlap=overlap,noise=opt['prefixNoise'],
+                        parent=current(g['parts'][i-1])['id'] if i else None)
         desk.submit(dict(pid=pid),who,prepared=d,dry=True,segment=info)
         j=desk.submit(dict(pid=pid),who,prepared=d,segment=info)
         g.update(task=j['id'],status='rendering')
         desk.record(who,'分段生成',d['label'],pid,job=j['id'])
-    while True:
-        with s.lock:
-            if not (s.active and s.active['id']==j['id']) and not any(x['id']==j['id'] for x in desk.queue):break
-        time.sleep(.25)
-    with s.lock:
+    with desk.task_changed:
+        desk.task_changed.wait_for(lambda:not desk.job_in_progress(j['id']))
         if g['stop']:return
         record=desk.documents.jobs[pid][j['id']]
         require(record['status']=='done',f'第 {i+1} 段未完成，请查看运行日志')
@@ -778,9 +806,46 @@ def assembly_seconds(began,end,rows,jobs):
     return seconds
 
 
+def merge_latents(desk,pid,g,paths,rows,src,tmp):
+    import runtime, host
+    s=desk.s
+    opts=g['options']
+    spans=latent_chain.layout(rows,timeline(opts),opts['overlap'])
+    inputs=[]
+    for i,(path,(_,_,carry)) in enumerate(zip(paths,spans)):
+        if i:
+            require(current(rows[i]).get('parent')==current(rows[i-1])['id'],f'第 {i+1} 段衔接已改变，请重做本段')
+        inputs.append(str(latent_chain.checked(path))+(f':overlap={carry}' if i else ''))
+    # Recover the selected decoders from the catalog, never a saved command line.
+    params=desk.documents.jobs[pid][current(rows[0])['id']]['params']
+    opts_engine=desk.db.get('engine',{})
+    files=s.scan()
+    flags=[]
+    for flag,model in [('--video-vae-decode',opts_engine.get('decoder') or params.get('video')),('--audio-vae',params.get('audio'))]:
+        if model:
+            require(files.get(model,{}).get('installed'),'缺少解码器 '+str(model))
+            flags.extend([flag,files[model]['path']])
+    for key in ('device','ram-budget','spill-dir'):
+        if opts_engine.get(key):flags+=['--'+key,opts_engine[key]]
+    flags+=['--vram-budget',opts_engine.get('vram') or pro.budget(params['vram'])]
+    raw=tmp.with_suffix('.decode.mp4')
+    require(not raw.exists() and not raw.is_symlink(),'解码输出已存在')
+    cmd=latent_chain.decode_args(s.EXE,flags,inputs,raw,final=True)
+    with s.lock:runtime.release()
+    try:
+        result=subprocess.run(cmd,cwd=s.ENGINE,env=runtime.env_for(s,dict(params=dict(engine=opts_engine))),
+            stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,creationflags=host.NO_WINDOW)
+        require(not result.returncode,result.stdout.decode('utf8','replace')[-430:] or '连续解码失败')
+        # A single trim removes H3 tail padding. No per-clip MP4 enters this join.
+        assemble([raw],[dict(start=0,at=0,end=rows[-1]['end'])],src,g['audio'],'direct',tmp,opts)
+    finally:raw.unlink(missing_ok=True)
+
+
 def merge(desk,pid,who,g,draft):
     s=desk.s
     key=datetime.now().strftime('H3_%Y%m%d_%H%M%S_')+secrets.token_hex(3)
+    latent=g['options']['carry']=='latent'
+    waited=0
     with s.lock:
         g.update(status='merging',task=None)
         desk.record(who,'合成片段',pid=pid)
@@ -792,7 +857,21 @@ def merge(desk,pid,who,g,draft):
         rows=copy.deepcopy(g['parts'])
     try:
         bridges={i:(path_for(desk,pid,r['bridge']['id']),r['bridge']) for i,r in enumerate(rows) if r.get('bridge',{}).get('enabled')}
-        assemble(paths,rows,src,g['audio'],g['options']['join'],tmp,g['options'],bridges)
+        if latent:
+            ready=threading.Event()
+            with s.lock:
+                queued=time.monotonic()
+                g['task']=key
+                desk.queue.append(dict(id=key,pid=pid,who=who,label='分段合成',mergeSlot=ready))
+                desk.dispatch()
+                if not ready.is_set():desk.record(who,'合成排队',pid=pid)
+            ready.wait()
+            with s.lock:
+                require(not g['stop'],'合成已取消')
+                waited=time.monotonic()-queued
+                desk.record(who,'连续解码',pid=pid)
+            merge_latents(desk,pid,g,paths,rows,src,tmp)
+        else:assemble(paths,rows,src,g['audio'],g['options']['join'],tmp,g['options'],bridges)
         with s.lock:
             params=dict(mode='ref',size=g['size'],frames=rows[-1]['end'],prompt='',label='分段合成',
                         engine={'name':desk.db.get('engine',{}).get('name','')})
@@ -802,10 +881,19 @@ def merge(desk,pid,who,g,draft):
             end=time.time()
             s.persist(dict(id=key,pid=pid,params=params,who=who,label='分段合成',outputName=name,
                            outputDir=str(dest),start=g['began'],end=end,status='done',assembly=g['id'],
-                           workSeconds=assembly_seconds(g['began'],end,rows,desk.documents.jobs[pid])))
+                           workSeconds=max(0,assembly_seconds(g['began'],end,rows,desk.documents.jobs[pid])-waited)))
             g.update(parts=rows,result=key)
             desk.record(who,'合成完成',name,pid,job=key)
-    finally:tmp.unlink(missing_ok=True)
+    finally:
+        if latent:
+            with s.lock:
+                if desk.decoding_chain and desk.decoding_chain['id']==key:
+                    desk.decoding_chain=None
+                else:
+                    desk.queue[:]=[j for j in desk.queue if j['id']!=key]
+                desk.notify_tasks()
+                desk.dispatch()
+        tmp.unlink(missing_ok=True)
 
 
 def worker(desk,pid,who,g,draft,indices,op):

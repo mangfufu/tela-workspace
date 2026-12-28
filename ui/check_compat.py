@@ -114,13 +114,17 @@ def test_0526():
     from types import SimpleNamespace
     from PIL import Image
     env=SimpleNamespace(VERSION='0.5.26',MODELS=Path.cwd())
-    opts={'resident':'serve','preview':'linear','idle-unload-seconds':'30','start-free':'on'}
+    opts={'resident':'serve','preview':'linear','idle-unload-seconds':'30'}
     j=dict(params=dict(engine=opts,prompt='sample',mode='text',pro={}))
     args=['tela','render','--preview','linear:fps=6','-o','out.mp4']
     assert runtime.use_service(j,env,True)
     _,launch,body=runtime.serve_plan(env,j,args)
     assert '--start-free' in launch and launch[launch.index('--idle-unload-seconds')+1]=='30'
     assert body['preview']=='linear:fps=6'
+    opts['start-free']='off'
+    assert runtime.serve_plan(env,j,args)[1]==[v for v in launch if v!='--start-free']
+    opts['start-free']='on'
+    assert runtime.serve_plan(env,j,args)[1]==launch
     assert runtime.serve_plan(env,j,[*args[:3],'off',*args[-2:]])[1]==launch
     j['params']['pro']['shots']=[dict(prompt='test',frames=22)]
     _,_,body=runtime.serve_plan(env,j,args[:-2]+['--shots','@film.json']+args[-2:])
@@ -131,6 +135,9 @@ def test_0526():
     j['params']['pro']={}
     env.VERSION='0.5.25'
     assert not runtime.use_service(j,env,True) and not compat.supports(env,'idle-unload-seconds')
+    assert '--start-free' not in runtime.serve_plan(env,j,args)[1]
+    env.CAPS=compat.parse_help('tela render --frames\ntela serve --start-free')
+    assert '--start-free' in runtime.serve_plan(env,j,args)[1]
     png=io.BytesIO()
     Image.new('RGB',(16,16),'blue').save(png,'PNG')
     runtime.publish_png('demo',1,png.getvalue())
@@ -242,7 +249,51 @@ def test_missing_output():
             assert job['status']=='error' and reason in job['error'],job
             assert any(row['id']==key and row['error']==job['error'] for row in s.history())
 
+def test_061():
+    import segments,latent_chain
+    from types import SimpleNamespace
+    for v,enabled in [('0.5.26',False),('0.6.0',True),('0.6.1',True)]:
+        env=SimpleNamespace(VERSION=v)
+        for flag in ('prefix-noise-aug','latentChain'):
+            assert compat.supports(env,flag)==enabled
+    for hz,n in [(24,90),(30,113),(23.976,90)]:
+        opts=dict(carry='latent',timelineFps=str(hz),overlap=round(1.625*hz),prefixNoise=.05)
+        g=segments.plan('',n*4,[n]*4,opts,[])
+        assert g['options']['join']=='latent' and not g['options']['seamMatch']
+        pos=0
+        for start,count,overlap in latent_chain.layout(g['parts'],hz,opts['overlap']):
+            assert start==pos-overlap and count%17==5
+            assert not pos or overlap%17==5
+            pos=start+count
+        assert n*4*24/hz<=pos<n*4*24/hz+17
+    with tempfile.TemporaryDirectory() as tmp,patch.object(s,'JOBS',Path(tmp)),patch.object(s,'desk',None),patch.object(s,'failed_reference_engine',None),patch.object(s,'VERSION','sfumato tela 0.6.1 (abi v5)'):
+        prev=Path(tmp).resolve()/'first.mp4'
+        latent_chain.sidecar(prev).write_bytes(b'latent')
+        dst=prev.with_name('next.mp4')
+        args=latent_chain.render_args(['tela','render','--frames','56','-o',str(dst)],dst,prev,22,.05,False)
+        assert args[args.index('--extend')+1].endswith('.safetensors:22:no-audio')
+        assert args[-4:]==['--decode','off','-o',str(dst.with_suffix('.safetensors'))]
+        cmd=latent_chain.decode_args('tela',args,[args[-1]],dst)
+        assert cmd[1]=='decode' and '--frames' not in cmd and '--extend' not in cmd
+        with patch.object(s,'DATA',Path(tmp)):
+            assert s.local_reference_error() is None
+            (Path(tmp)/'engine-retry.json').write_text(json.dumps(dict(version='0.6.1',referenceError='sample conflict')))
+            assert s.local_reference_error()=='sample conflict'
+        for i,(message,retry) in enumerate([('memory guard',False),('sample conflict',True),('cached',True),('image only',False)]):
+            key=f'H3_061_{i}'
+            refs=[dict(type='image')] if message=='image only' else [dict(type='image'),dict(type='video')]
+            job=dict(id=key,status='running',params={'mode':'ref','refs':refs},outputName=key+'.mp4',outputDir=tmp)
+            dest=Path(tmp)/job['outputName']
+            def render(*args):
+                dest.write_bytes(b'video')
+                return 0
+            with patch.object(s,'DATA',Path(tmp)),patch.object(s.runtime,'serve',side_effect=ValueError(message)) as serve,patch.object(s.runtime,'use_service',return_value=True),patch.object(s.compat,'supports',return_value=True),patch.object(s.runtime,'release') as release,patch.object(s,'run_cli',side_effect=render) as fallback:
+                s.run(job,['tela','render','--ref','picture',*(['--ref','clip.mp4'] if len(refs)>1 else []),'-o',str(dest)])
+                assert serve.called==(message!='cached')
+                assert (job['status']=='done')==retry and fallback.call_count==release.call_count==int(retry),job
+
 def test():
+    test_061()
     test_missing_output()
     test_serve_port()
     test_model_index()
@@ -515,15 +566,19 @@ def test():
                 if '/v1/models/' in req.full_url:
                     return Response(json.dumps({'id':req.full_url.rsplit('/',1)[1]}).encode())
                 if req.method=='POST':
+                    if json.loads(req.data)['prompt']=='reject-first':
+                        assert not runtime.loaded()
+                        raise ValueError('invalid first request')
                     posts.append(json.loads(req.data))
                     return Response(b'{"id":"abc"}')
-                if req.full_url.endswith('/health'):return Response(b'{"status":"ok"}')
+                if req.full_url.endswith('/health'):
+                    return Response(json.dumps({'status':'ok','vram_loaded':bool(posts)}).encode())
                 if req.full_url.endswith('/content'):return Response(b'video')
                 return Response(b'{"status":"completed"}')
             proc=Mock(pid=42)
             proc.poll.return_value=None
             log=io.BytesIO()
-            with (patch.object(s,'DATA',Path(root)),patch.object(s,'process',None),
+            with (patch.object(s,'DATA',Path(root)),patch.object(s,'process',None),patch.object(s,'VERSION','0.6.1'),
                   patch.object(runtime,'worker',None),patch.object(runtime,'signature',None),
                   patch('socket.socket'),patch('subprocess.Popen',return_value=proc) as launch,
                   patch('urllib.request.build_opener',return_value=Mock(open=reply))):
@@ -533,16 +588,27 @@ def test():
                         params=dict(job_a['params'],dit='sing',lora=top_lora,loraMode='fold',pro=x,
                                     steps=120,cfg=21,strength=2.25,vram='15500mb',spectral=False,
                                     engine={'resident':'serve','preview':'off','metadata':'none','port':'8765'})
+                        if i==1:params['engine']['start-free']='off'
                         argv=s.build(params,'shared',shared_files)
                         assert argv[argv.index('--vram-budget')+1]=='15500mb'
+                        if i==0:
+                            first=dict(id='bad',params=params,enginePrompt='reject-first')
+                            with patch.object(runtime,'health',return_value={'vram_loaded':False}) as health:
+                                try:runtime.serve(s,first,argv,Path(root)/'bad.mp4',log)
+                                except ValueError as e:assert str(e)=='invalid first request'
+                                else:raise AssertionError('expected rejection')
+                                health.assert_called_once_with(proc)
+                                assert not runtime.loaded() and runtime.worker is proc
                         assert runtime.serve(s,dict(id=str(i),params=params),argv,Path(root)/f'result{i}.mp4',log)==0
+                        assert runtime.loaded()
+                        assert '--start-free' in launch.call_args.args[0] and launch_loras(launch.call_args.args[0])==['none']
                         assert stack(posts[-1])[1].endswith(':2.25:fold')
                         if adapter:
                             alias=stack(posts[-1])[-1].split(':')[0]
                             folder=Path(launch.call_args.kwargs['env']['COMFYUI_MODELS'])
                             assert (folder/'loras'/alias).samefile(shared_files[adapter]['path'])
                     assert len(stack(posts[-1]))==2 and len(posts)==3
-                    assert launch.call_count==1 and log.getvalue().count(b'reuse=1')==2
+                    assert launch.call_count==1 and log.getvalue().count(b'reuse=1')==3
                     with patch.object(s,'VERSION','0.5.26'):
                         other=Path(root)/'alternate.safetensors'
                         other.write_bytes(b'fixture')
@@ -653,6 +719,6 @@ def test():
         assert s.pro.valid_output_filename(n1,'.mp4') and not s.pro.valid_output_filename('../evil.mp4','.mp4')
         draft.update(mode='ref',dit='flnv',pro={'shots':[dict(frames=120,prompt='Studio')]})
         assert files['flnv']['path'] in build()
-    print('PASS: local discovery, NVFP4, custom weights, Tela 0.5.26, 0.5.25, 0.5.24, 0.5.23, legacy CLI and preview modes')
+    print('PASS: local discovery, NVFP4, custom weights, Tela 0.6.1, 0.5.26, 0.5.25, 0.5.24, 0.5.23, legacy CLI and preview modes')
 
 if __name__=='__main__':test()

@@ -35,7 +35,7 @@ GROUPS={
  ('video-preset','编码预设','p1|p2|p3|p4|p5|p6|p7|ultrafast|superfast|veryfast|faster|fast|medium|slow|slower|veryslow|placebo','引擎默认'),
  ('crf','视频 CRF','0:51:1','16'),('pix-fmt','像素格式','yuv420p|yuv444p','yuv420p'),
  ('metadata','文件元数据','sidecar|embed|none','独立 JSON')],
- '服务与诊断':[('resident','生成后','render|serve','保留模型'),('start-free','首次请求时加载','off|on','关闭'),('idle-unload-seconds','空闲卸载（秒）','0:31536000:1','0'),('port','本机服务端口','1024:65535:1','8765')],
+ '服务与诊断':[('resident','生成后','render|serve','保留模型'),('start-free','首次请求时加载','off|on',compat.DEFAULT_START_FREE),('idle-unload-seconds','空闲卸载（秒）','0:31536000:1','0'),('port','本机服务端口','1024:65535:1','8765')],
  '采样与引导':[
  ('negative','负面提示词','memo','CFG 大于 1 时生效'),('shift','自定义 Shift','shift','视频 / 音频，如 6/3'),
  ('knots','采样节点','csv','逗号分隔，步数 + 1 个值'),('guidance','引导策略','guidance','off / linear / apg / tcfg'),
@@ -52,9 +52,10 @@ GROUPS={
  ('ref-vlm-drop','跳过视觉编码','on|off','引擎默认'),('refmod','引用 RefMod','@refmod','无'),
  ('retention','参考强度','0:1:0.01','1'),('copies','参考份数','1:10:1','1'),('modules','更多 RefMod','memo','文件名:强度:份数，每行一个')],
  '音轨与续写':[
+ ('prefix-noise-aug','前缀噪声','0:0.5:0.01','0'),
  ('audioFile','指定音轨','sound','沿用主面板'),('audioStart','锁定起点 (秒)','0:86400:0.01','0'),
  ('audioEnd','锁定终点 (秒)','0:86400:0.01','留空使用整轨'),('at','续写起始帧','-2147483648:2147483647:1','0'),
- ('soft','软约束','on|off','off'),('anchor2','第二段视频','video','无'),('at2','第二段起点','-2147483648:2147483647:1','0'),('anchorFrames','第二段帧数','1:2147483629:1','自动'),('anchorSoft','第二段软约束','on|off','off'),('anchorSilent','第二段静音','on|off','off')],
+ ('extendEnd','截取位置','auto|head|tail','auto'),('soft','软约束','on|off','off'),('anchor2','第二段来源','video','无'),('anchorEnd','第二段截取位置','auto|head|tail','auto'),('at2','第二段起点','-2147483648:2147483647:1','0'),('anchorFrames','第二段帧数','1:2147483629:1','自动'),('anchorSoft','第二段软约束','on|off','off'),('anchorSilent','第二段静音','on|off','off')],
  '长视频':[
  ('longFrames','总帧数','5:2147483629:1','沿用右栏'),('window-frames','分窗帧数','5:2147483629:1','如 141'),
  ('window-overlap','相邻重叠帧','0:2147483628:1','自动'),('window-rope','位置编码','local|global','引擎默认'),
@@ -78,6 +79,7 @@ GROUPS={
  ('quantAct','激活校准文件','calibration','本地文件路径'),('quantHess','Hessian 目录','folder','本地目录'),
  ('quantHadamard','Hadamard','none|16','引擎默认'),('quantAV','AV Lambda','decimal','引擎默认'),
  ('quantKeep','保留 INT8 层','blocks','如 0,1,31-37'),('quantMerge','合并所选 LoRA','on|off','off'),
+ ('latentOutput','视频输出','mp4|safetensors','mp4'),
  ('rawRequest','原生任务','@requests','models/requests'),
  ('nativeFrom','原生参数来源','@latentFiles','models/latents'),
  ('from','导入参数来源','visual','有 Tela 元数据的图片或视频')]
@@ -192,7 +194,7 @@ def validate(o,glob=False):
         if not glob and k=='extendSources':
             need(type(v)==list,'续写列表无效')
             for row in v:
-                need(type(row)==dict and set(row)<={'file','frames','at','soft','silent'} and
+                need(type(row)==dict and set(row)<={'file','frames','at','soft','silent','end'} and row.get('end','auto') in ('auto','head','tail') and
                      isinstance(row.get('file'),str) and isinstance(row.get('soft',False),bool) and
                      isinstance(row.get('silent',False),bool),'续写来源无效')
                 need(type(row.get('at',0))==int and abs(row.get('at',0))<=2147483647 and
@@ -294,11 +296,18 @@ def pull_recipes(s):
 
 def settings(s):
     weights=inventory(s)
-    return dict(pullRecipes=pull_recipes(s),checkpointFamilies={k:catalog.family(v) for k,v in weights['extra'].items()},windowDisablesCaches=compat.version_at_least(s,(0,5,24)),taoModels=[key for key,path in weights['latent'].items() if taomate(path)],imageNegativeSupported=compat.supports(s,'prompt-neg'),ideogramMask=compat.version_at_least(s,(0,5,24)),groups=compat.settings_groups(s,GROUPS),globalGroups=GLOBAL,weights=weights,root=str(s.MODELS),
+    return dict(latentChain=compat.supports(s,'latentChain'),pullRecipes=pull_recipes(s),checkpointFamilies={k:catalog.family(v) for k,v in weights['extra'].items()},windowDisablesCaches=compat.version_at_least(s,(0,5,24)),taoModels=[key for key,path in weights['latent'].items() if taomate(path)],imageNegativeSupported=compat.supports(s,'prompt-neg'),ideogramMask=compat.version_at_least(s,(0,5,24)),groups=compat.settings_groups(s,GROUPS),globalGroups=GLOBAL,weights=weights,root=str(s.MODELS),
                 servePreview=compat.supports(s,'serve-preview'),previewSupported=compat.supports(s,'preview'),imagePreviewSupported=compat.supports(s,'preview'),sparkSupported=compat.supports(s,'spark'),
                 spectralSupported=compat.supports(s,'spectral'),spectralSpeed=compat.supports(s,'spectral-speed'),serveLoraSupported=compat.supports(s,'serve-lora'),
-                residentSupported=compat.supports(s,'resident'),detected=bool(getattr(s,'CAPS',None)))
+                residentSupported=compat.supports(s,'resident'),detected=bool(getattr(s,'CAPS',None)),queueNext=True)
+def latent_output(p):
+    x=p.get('pro',{})
+    return p.get('mode') in ('text','ref','frames','extend','dub') and not x.get('tool') and x.get('latentOutput')=='safetensors'
+
 def extension(p):
+    if latent_output(p):return '.safetensors'
+    if p.get('mode')=='decode':
+        return {'mp4':'.mp4','png':'.png','safetensors':'.safetensors'}[p['decodeFormat']]
     return {'still':'.png','image':'.png','ideogram':'.png','seed':'.png','relay':'.png','refmod':'.safetensors','quantize':'.safetensors','request':'.safetensors','wav':'.wav'}.get(p.get('pro',{}).get('tool'),'.mp4')
 def target(p,key):
     return key+extension(p)
@@ -393,7 +402,11 @@ def decorate(s,p,key,files,args,dst):
             need(len(matches)<2,'有多个同名模型，请按路径重新选择'+FIELDS[k][1])
         need(w,'请先安装并选择'+FIELDS[k][1])
         return w
-    def m(k):return media(s,x[k],FIELDS[k][2])
+    def m(k):
+        if k=='anchor2':
+            from latent_chain import extension_source
+            return extension_source(s,x[k])
+        return media(s,x[k],FIELDS[k][2])
     def finish():
         need(sum(len(a)+3 for a in args)<32000,'命令过长，请减少参考文件或缩短路径')
         return args+['-o',str(dst)]
@@ -538,7 +551,14 @@ def decorate(s,p,key,files,args,dst):
         elif mode_name=='speed' or '@' in tail:
             spectral=('fixed' if '@' in tail else 'on')+sep+tail
         put('spectral',spectral)
+    noise=x.get('prefix-noise-aug')
     blend=x.get('window-blend','')
+    prefix=mode=='extend' or x.get('extendSources') or (x.get('window-frames') and blend in ('pin','warmup'))
+    if prefix and noise and float(noise)>0:
+        need(compat.supports(s,'prefix-noise-aug'),'前缀噪声需要 Tela 0.6.0+')
+        need(mode!='dub' and not any(x.get(k) for k in ('canvas','latentCanvas','mask')) and x.get('facefix')!='on',
+             '前缀噪声不能与配音、画布、蒙版或面部修复同时使用')
+        put('prefix-noise-aug',noise)
     if blend=='warmup' and (x.get('warmSteps') or x.get('carry')):blend+=':'+x.get('warmSteps','1')
     if x.get('carry') and x.get('window-blend') in ('warmup','pin'):blend+=':'+x['carry']
     if blend:put('window-blend',blend)
@@ -610,12 +630,15 @@ def decorate(s,p,key,files,args,dst):
     if mode=='extend':
         args[args.index('--extend')+1]+=':at='+x.get('at','0') if x.get('at') else ''
         if x.get('soft')=='on':args[args.index('--extend')+1]+=':soft'
-        if x.get('anchor2'):args+=['--extend',m('anchor2')+(':'+x['anchorFrames'] if x.get('anchorFrames') else '')+':at='+x.get('at2','0')+(':soft' if x.get('anchorSoft')=='on' else '')+(':no-audio' if x.get('anchorSilent')=='on' else '')]
+        if x.get('extendEnd') in ('head','tail'):args[args.index('--extend')+1]+=':'+x['extendEnd']
+        if x.get('anchor2'):args+=['--extend',m('anchor2')+(':'+x['anchorFrames'] if x.get('anchorFrames') else '')+':at='+x.get('at2','0')+(':'+x['anchorEnd'] if x.get('anchorEnd') in ('head','tail') else '')+(':soft' if x.get('anchorSoft')=='on' else '')+(':no-audio' if x.get('anchorSilent')=='on' else '')]
     if mode in ('extend','ref'):
         for row in x.get('extendSources',[]):
-            need(row['file'],'请选择续写视频')
+            from latent_chain import extension_source
+            need(row['file'],'请选择续写来源')
             suffix=(':'+str(row['frames']) if row.get('frames') else '')+':at='+str(row.get('at',0))
-            args+=['--extend',media(s,row['file'],'video')+suffix+(':soft' if row.get('soft') else '')+(':no-audio' if row.get('silent') else '')]
+            if row.get('end') in ('head','tail'):suffix+=':'+row['end']
+            args+=['--extend',extension_source(s,row['file'])+suffix+(':soft' if row.get('soft') else '')+(':no-audio' if row.get('silent') else '')]
     if tool=='ideogram' and any(x.get(k) for k in ('canvas','mask','denoise','diff-diffusion')):
         need(compat.version_at_least(s,(0,5,24)),'Ideogram inpainting requires Tela 0.5.24+')
         for k in ('canvas','mask'):
@@ -644,6 +667,9 @@ def decorate(s,p,key,files,args,dst):
             if 'cfg' in shot:s.number(shot['cfg'],0,3.4028234e38,'镜头 CFG')
         put('shots','@'+str(s.JOBS/(key+'.shots.json')))
     if compat.supports(s,'metadata'):put('metadata',e.get('metadata','sidecar'))
+    if latent_output(p):
+        need(compat.supports(s,'latentChain'),'潜空间输出需要 Tela 0.6.0+')
+        put('decode','off')
     if not x.get('shots'):put('prompt','@'+str(s.JOBS/(key+'.txt')))
     return finish()
 def supporting(s,p,key):
@@ -760,19 +786,28 @@ def ops(desk,p,who):
                     opts[key]=upscale.model_arg(base,file)
                     need(upscale.usable(upscale.checked_path(base,opts[key])),FIELDS[key][1]+' 文件不存在或为空')
             if changed_root:
-                need(not s.active and not desk.queue,'请在队列空闲时切换模型目录')
+                need(not s.active and not desk.queue and not getattr(desk,'decoding_chain',None),'请在队列空闲时切换模型目录')
                 root(s,opts)
             # The next job compares its complete launch settings. Saving preferences does not evict the worker.
             desk.db['engine']=opts
             desk.record(who,'引擎设置','已应用')
         elif a=='order':
             q=desk.queue
-            j=next((j for j in q if j['id']==p['id'] and j['pid']==pid),None)
-            need(j and p.get('delta') in (-1,1),'请选择当前项目等待中的任务')
-            i=q.index(j);k=i+p['delta']
+            i=next((i for i,j in enumerate(q) if j['id']==p.get('id') and j['pid']==pid),None)
+            need(i is not None,'请选择当前项目等待中的任务')
+            if 'position' in p:
+                need(p['position']=='next' and 'delta' not in p,'队列位置无效')
+                k=0
+            else:
+                delta=p.get('delta')
+                need(type(delta) is int and delta in (-1,1),'队列位置无效')
+                k=i+delta
             need(0<=k<len(q),'已到队列边界')
-            q[i],q[k]=q[k],q[i]
-            for idx,j in enumerate(q):j['position']=idx;s.persist(j)
+            if i==k:return desk.snapshot()
+            q.insert(k,q.pop(i))
+            for idx,j in enumerate(q):
+                if 'mergeSlot' not in j and j.get('position')!=idx:
+                    j['position']=idx;s.persist(j)
             desk.record(who,'队列顺序',str(k+1))
         elif a in ('batch','retry'):
             checkrev()
@@ -780,6 +815,7 @@ def ops(desk,p,who):
                 entry=next((j for j in desk.history() if j['id']==p['id'] and j.get('pid','local')==pid and j['status'] in ('error','interrupted','cancelled','done')),None)
                 need(entry,'任务不可重试')
                 original=entry['params'];variants=[{}]
+                if original.get('mode')=='decode':original=dict(original,decodeProject=pid)
             else:
                 original=pr['draft'];variants=p['variants']
             need(isinstance(variants,list) and bool(variants),'请添加批量任务')
@@ -853,7 +889,7 @@ def ops(desk,p,who):
                     if target and target not in folders:folders.append(target)
             desk.record(who,'整理素材',target or '未归档')
         elif a=='release':
-            need(not s.active,'有任务运行中')
+            need(not s.active and not getattr(desk,'decoding_chain',None),'有任务运行中')
             import runtime
             runtime.release()
             catalog.clear_index()

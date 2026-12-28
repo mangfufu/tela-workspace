@@ -1,7 +1,9 @@
 """Local HTTP and stdio MCP adapter. Python 3.10+, no packages, no model subprocesses."""
 import secrets
 from contextvars import ContextVar
-import argparse,base64,json,os,re,sys,time,threading,urllib.request,urllib.error
+import argparse,base64,json,os,re,sys,time,threading,urllib.request,urllib.error,select
+from http.client import HTTPConnection
+import agent_tasks
 from pathlib import Path
 from urllib.parse import quote
 from concurrent.futures import ThreadPoolExecutor
@@ -9,8 +11,9 @@ from concurrent.futures import ThreadPoolExecutor
 from host import LOCAL_URL as BASE
 AGENT='MCP'
 endpoint=ContextVar('endpoint',default=None)
-GET='live state history tasks current guide updates doctor preview'.split()
-POST='project-open project-info segments studio browse-output output-folder upscale-check upscale render check clear-history library bins edit project pause manual note cancel folder'.split()
+local_request=ContextVar('local_request',default=None)
+GET='live state latents history tasks current guide updates doctor preview'.split()
+POST='decode-check decode project-open project-info segments studio browse-output output-folder upscale-check upscale render check clear-history library bins edit project pause manual note cancel folder'.split()
 SCHEMA={'type':'object'}
 STR={'type':'string'}
 INT={'type':'integer'}
@@ -29,13 +32,13 @@ def enum(values):
 
 
 tool('status','Compact current project, revision, active render, queue, residency and segment progress. Call before writes.',{})
-tool('read','Inspect live project/draft, assets, engine, catalog, tasks, preview image or logs. Dot path selects a field (e.g. draft.refs). guide: index or path en.start / zh.start. Lists are paged. Logs default to the final 1200 characters.',
-     dict(resource=enum(GET+['draft','assets','engine','segments','log','projects']),path=STR,id=STR,limit=INT,offset=INT,full=BOOL),['resource'])
-tool('write','Run a validated Workspace operation. Read tela_help for payloads. edit changes the shared draft. check before render. Provide current pid and rev. Destructive operations require explicit confirmation.',
-     dict(**WRITE,operation=enum(POST),data=SCHEMA,confirm=BOOL,full=BOOL),['pid','rev','operation'])
+tool('read','Inspect workspace resources. Select one dot path or several paths (e.g. draft with paths ["refs","steps"]). Guide: index or path en.start / zh.start. Lists are paged. Logs default to the final 1200 characters.',
+     dict(resource=enum(GET+['draft','assets','engine','segments','log','projects']),path=STR,paths=dict(type='array',minItems=1,items=STR),id=STR,limit=INT,offset=INT,full=BOOL),['resource'])
+tool('write','Use current pid and rev. edit changes the shared draft. Authorized render accepts optional data.changes for edit + preflight + submit, and data.requestId for safe retries. Use dataJson only if the client cannot send objects. Destructive actions require confirmation. See tela_help.',
+     dict(**WRITE,operation=enum(POST),data=SCHEMA,dataJson=STR,confirm=BOOL,full=BOOL),['pid','rev','operation'])
 tool('import','Import a local media file into the project. Use edit to add the returned file id to draft.refs.',
      dict(**WRITE,path=STR,folder=STR,temporary=BOOL),['pid','rev','path'])
-tool('wait','Wait locally for a job or a segment group, returning only terminal state or timeout. Default 1800 seconds for Codex, 45 otherwise. Pass a larger seconds value when the client allows.',
+tool('wait','Wait for job id or segment group by event. No polling script needed. Choose seconds below your client timeout (up to 3600). On timeout resume waiting with the same ID. Cancelling this wait never cancels rendering.',
      dict(id=STR,group=STR,seconds=INT,pid=STR))
 tool('tabs','List connected Workspace browser tabs. Reload the webpage once after a server update.',{})
 tool('ui','Operate the live webpage including settings, font size, dialogs and monitor. List first, then target any visible element by returned handle or CSS selector. See tela_help for examples. Steps execute in order. Browser-native dialogs may need user interaction.',
@@ -46,11 +49,13 @@ tool('ui','Operate the live webpage including settings, font size, dialogs and m
           muted=BOOL,loop=BOOL,play=BOOL,currentTime={'type':'number'},volume={'type':'number'},playbackRate={'type':'number'},blur=BOOL),
           required=['op'],additionalProperties=False))),['pid','rev','steps'])
 tool('help','Show the exact operation map and UI examples.',{})
-HELP="""Use status, read draft/assets, write edit {changes:{...}}, check {}, render {seedStep:0}, wait {id:...}. Never replace a changed draft. Full responses are opt-in. Fields use the same names as the web app.
+HELP="""Use tela_status, tela_read draft/assets, tela_write edit {changes:{...}}, check {}, render {seedStep:0}, tela_wait {id:...}. No scripts or files needed. Never replace a changed draft. Full responses are opt-in.
+Read several fields with resource=draft, paths=["prompt","refs","frames"]. Authorized shortcut: render {changes:{...},requestId:"unique-id"}. This edits, checks, then queues. For a retry reuse the same requestId and payload. Clients unable to pass data objects can pass dataJson instead.
 read live (path project, engine, events, projectDir, gpu, deletedProjects), state (files, studio.groups, plans, upscalers, sizes, folders), draft, projects, assets, history, tasks, current, log (id), segments, engine, guide, updates, doctor, preview.
 write operation data:
 project {act:new|switch|rename|delete|restore|purge,name,target}; project-info {target}; purge requires confirm:true plus original token,deletedAt,recycleFolder in data. project-open {path} absolute project directory, omit for native folder picker.
 library {act:remove|restore,file}; bins {folder,file?,displayName?}; edit {changes:{refs:[{type,file}],view,prompt,pro,...}}.
+decode-check/decode {inputs:[{file},{file,overlap:"auto"|22}], format:"mp4"|"png"|"safetensors"}. Read latents for file IDs. Use source in extend mode for continuation.
 segments {act:probe|start|pause|resume|cancel|retry|select|repair|restore|merge|open,group?,source?,textOnly?,imageOnly?,clipImages?,images?,lengths?,options?,prompts?,index?,version?,prompt?,gap?,cuts?,bridges?,id?}. Read guide en.segments or zh.segments for timing and carry, en.merge or zh.merge for repair and flowColor.
 studio {act:undo|redo|inspect|packages|export|import|engine|order|batch|retry|duplicate|archive|folder|move|hide|release}. For engine send {act:engine,base:currentEngine,options:updatedEngine}. For batch send variants; retry uses id. Use read state path studio.groups to enumerate controls.
 upscale-check/upscale {source} after editing upscaleSource and upscaleModel; pause {value:boolean}; cancel {id}; clear-history {ids,recycleIds}; note {text}; folder {id}; output-folder {base,path}; browse-output {}; manual {}.
@@ -68,7 +73,7 @@ class Client:
     def api(self,name,data=None,path=None):
         headers={'X-Local-UI':self.token,'X-Tela-Client':quote(self.agent),'Content-Type':'application/json'}
         if path:
-            if path.suffix.lower() not in ('.jpg','.png','.webp','.jpeg','.mp4','.mov','.webm','.mkv','.avi','.m4v','.mp3','.wav','.m4a','.flac'):
+            if path.suffix.lower() not in ('.jpg','.png','.webp','.jpeg','.mp4','.mov','.webm','.mkv','.avi','.m4v','.mp3','.wav','.m4a','.flac','.safetensors'):
                 raise ValueError('Unsupported media')
             headers.update({'X-Project':data['pid'],'X-Name':quote(path.name),'X-Folder':quote(data.get('folder','')),
                             'Content-Length':str(path.stat().st_size),'X-Reference-Only':'1' if data.get('temporary') else '0'})
@@ -89,24 +94,61 @@ class Client:
         finally:
             if path:payload.close()
 
+    def wait(self,args,stop):
+        # A single authenticated local request for stdio/CLI. Closing the
+        # connection releases the server subscription on cancellation.
+        conn=HTTPConnection(urllib.parse.urlsplit(self.base).netloc,timeout=10)
+        try:
+            conn.request('POST','/api/agent-wait',json.dumps(args).encode(),
+                         {'X-Local-UI':self.token,'X-Tela-Client':quote(self.agent),'Content-Type':'application/json'})
+            with agent_tasks.signal(stop) as wake:
+                if not stop.is_set():
+                    ready=select.select([wake.reader,conn.sock],[],[],args['seconds']+10)[0]
+                    if not ready:raise TimeoutError('Workspace did not respond; render unchanged')
+                if stop.is_set():raise ValueError('Wait cancelled; render unchanged')
+            response=conn.getresponse()
+            result=json.load(response)
+            if response.status!=200:raise ValueError(result.get('error','Wait failed'))
+            return result
+        finally:conn.close()
+
 
 def summary(s):
     g=s['project'].get('segments') or {}
     return dict(pid=s['pid'],rev=s['project']['rev'],name=s['project']['name'],resident=s['resident'],
         running={k:v for k,v in (s['running'] or {}).items() if k in ('stage','id','label','pid')},
         queue=[q['id'] for q in s['queue']],paused=s['paused'],
-        segments={k:g[k] for k in ('id','status','index','result','error','task') if g.get(k) is not None})
+        segments=agent_tasks.group_summary(g))
+
+
+def select_data(data,path,a,key):
+    if path:
+        for k in path.split('.'):data=data[int(k)] if isinstance(data,list) else data[k]
+    if not a.get('full') and isinstance(data,list):
+        start=max(0,a.get('offset',0))
+        data=data[start:start+max(1,min(100,a.get('limit',12)))]
+        if key in ('history','tasks'):
+            data=[{k:v for k,v in j.items() if k in ('id','pid','label','status','outputName','outputDir','end','start','assembly','segment','workSeconds','error')} for j in data]
+    return data
 
 
 def call(name,a,stop):
     if name=='tela_help':return HELP
+    local=local_request.get()
+    if name=='tela_wait':
+        agent=(endpoint.get() or (BASE,AGENT))[1]
+        seconds=min(3600,max(1,int(a.get('seconds',1800 if 'codex' in agent.lower() else 45))))
+        args=dict(a,seconds=seconds)
+        if local:return agent_tasks.wait(local[0],args,local[1],stop)
+        return Client().wait(args,stop)
+    if name=='tela_status':return local[0].agent_status() if local else Client().api('agent-status')
     c=Client()
     if name=='tela_tabs':return c.api('ui',dict(op='tabs'))
     if name=='tela_read':
         key=a['resource']
         if key=='guide':
             section=a.get('path','')
-            if not section:return {'path':'zh.start or en.start','topics':'start assets edit render wait segments merge ui projects'}
+            if not section:return {'path':'zh.start or en.start','topics':'start assets edit render wait segments merge latents ui projects'}
             lang,_,topic=section.partition('.')
             if lang not in ('zh','en') or not topic:raise ValueError('Expected zh.topic or en.topic')
             return json.loads(Path(__file__).with_name('mcp-guide.json').read_text('utf8'))[lang][topic]
@@ -119,36 +161,19 @@ def call(name,a,stop):
             if not a.get('full'):return data[-max(1,min(a.get('limit',1200),16000)):]
         elif key in GET:data=c.api(key)
         else:raise ValueError('Invalid resource')
-        if a.get('path'):
-            for k in a['path'].split('.'):data=data[int(k)] if isinstance(data,list) else data[k]
-        if not a.get('full') and isinstance(data,list):
-            start=max(0,a.get('offset',0))
-            data=data[start:start+max(1,min(100,a.get('limit',12)))]
-            if key in ('history','tasks'):
-                data=[{k:v for k,v in j.items() if k in ('id','pid','label','status','outputName','outputDir','end','start','assembly','segment','workSeconds','error')} for j in data]
-        return data
-    s=c.api('live')
-    if name=='tela_status':return summary(s)
-    if name=='tela_wait':
-        status=summary(s)
-        job=a.get('id')
-        group=a.get('group')
-        if not job and not group:job=(s['running'] or {}).get('id')
-        if not job and not group:raise ValueError('Specify id or group')
-        deadline=time.monotonic()+min(3600,max(1,a.get('seconds',1800 if 'codex' in c.agent.lower() else 45)))
-        while True:
-            if group:
-                g=status['segments']
-                if g.get('id')!=group:raise ValueError('Group is not active in this project')
-                if g.get('status') not in ('rendering','preparing','merging'):return g
-            elif job not in status['queue'] and job!=status['running'].get('id'):
-                j=next((j for j in c.api('tasks') if j['id']==job),None)
-                if not j:raise ValueError('Unknown job')
-                return {k:j[k] for k in ('id','status','outputDir','outputName','error') if k in j}
-            if time.monotonic()>=deadline:return dict(timeout=True,**status)
-            if stop.wait(1.5):raise ValueError('Wait cancelled; render unchanged')
-            status=c.api('agent-status')
-    if (a['pid'],a['rev'])!=(s['pid'],s['project']['rev']):raise ValueError('Stale project or revision. Call tela_status.')
+        if 'paths' in a:
+            paths=a['paths']
+            if a.get('path') or not isinstance(paths,list) or not paths or not all(isinstance(x,str) and x for x in paths):
+                raise ValueError('Use one path or an array of paths')
+            return {path:select_data(data,path,a,key) for path in paths}
+        return select_data(data,a.get('path'),a,key)
+    if name=='tela_write' and 'dataJson' in a:
+        if 'data' in a:raise ValueError('Use data or dataJson, not both')
+        a=dict(a,data=json.loads(a['dataJson']))
+    if name=='tela_write' and not isinstance(a.get('data',{}),dict):raise ValueError('Expected a JSON object')
+    s=local[0].agent_status() if local else c.api('agent-status')
+    retry=name=='tela_write' and a.get('operation')=='render' and a.get('data',{}).get('requestId')
+    if not retry and (a['pid'],a['rev'])!=(s['pid'],s['rev']):raise ValueError('Stale project or revision. Call tela_status.')
     if name=='tela_import':return c.api('',a,Path(a['path']).resolve(strict=True))
     if name=='tela_ui':return c.api('ui',dict(op='dispatch',steps=a['steps'],tab=a.get('tab'),pid=a['pid'],rev=a['rev']))
     if name!='tela_write' or a['operation'] not in POST:raise ValueError('Unknown operation')
@@ -156,11 +181,13 @@ def call(name,a,stop):
     p=dict(a.get('data',{}),pid=a['pid'],rev=a['rev'])
     if (op=='clear-history' or p.get('act') in ('delete','purge','import')) and a.get('confirm') is not True:
         raise ValueError('Confirm the requested destructive action explicitly')
-    if op=='segments':p.setdefault('group',s['project'].get('segments',{}).get('id'))
+    if op=='segments':p.setdefault('group',s['segments'].get('id'))
+    if op=='render' and ('requestId' in p or 'changes' in p):op='agent-render'
     result=c.api(op,p)
+    if isinstance(result,dict):result.pop('requestHash',None)
     if a.get('full') or not isinstance(result,dict):return result
     if 'project' in result and 'running' in result:return summary(result)
-    return {k:v for k,v in result.items() if k not in ('argv','params','cmd') or op in ('check','upscale-check')}
+    return {k:v for k,v in result.items() if k not in ('argv','params','cmd','enginePrompt') or op in ('check','upscale-check','decode-check')}
 
 
 output_lock=threading.Lock()
@@ -201,9 +228,11 @@ def rpc_result(req,stop):
 
 
 def handle(req,stop):
-    try:reply(rpc_result(req,stop))
+    # A client can reuse an ID as soon as it reads the response.
+    try:result=rpc_result(req,stop)
     finally:
         if stops.get(req['id']) is stop:stops.pop(req['id'],None)
+    reply(result)
 
 
 
@@ -212,7 +241,12 @@ session_lock=threading.Lock()
 versions=('2024-11-05','2025-03-26','2025-06-18','2025-11-25')
 
 
-def http_request(h,url):
+def client_name(name):
+    agent=re.sub(r'[^\w .@+()-]',' ',str(name or ''))[:40].strip()
+    return 'MCP' if agent in ('','手动','系统','Tela','manual') else agent
+
+
+def http_request(h,url,desk=None):
     # The outer handler already validates loopback Host and Origin.
     sid=h.headers.get('Mcp-Session-Id')
     def error(status,message,code=-32600):
@@ -243,8 +277,7 @@ def http_request(h,url):
         info=params.get('clientInfo',{})
         if ident is None or not isinstance(info,dict) or not isinstance(params.get('protocolVersion'),str):
             return error(400,'Invalid initialization')
-        agent=re.sub(r'[^\w .@+()-]',' ',str(info.get('name','')))[:40].strip()
-        if agent in ('','手动','系统','Tela','manual'):agent='MCP'
+        agent=client_name(info.get('name'))
         sid=secrets.token_hex(24)
         with session_lock:
             for key,x in list(sessions.items()):
@@ -264,20 +297,24 @@ def http_request(h,url):
                 active[rid].set()
             return h.send(b'',status=202)
         if ident in active:return error(400,'Duplicate request ID')
-        stop=active[ident]=threading.Event()
+        stop=active[ident]=agent_tasks.RequestStop()
     token=endpoint.set((url,session['agent']))
+    local=local_request.set((desk,h.connection) if desk else None)
     try:
-        return h.send(dict(jsonrpc='2.0',**rpc_result(req,stop)))
+        result=rpc_result(req,stop)
     finally:
+        local_request.reset(local)
         endpoint.reset(token)
         with session_lock:active.pop(ident,None)
+    return h.send(dict(jsonrpc='2.0',**result))
 
 
 def main():
     global AGENT
     ap=argparse.ArgumentParser()
-    ap.add_argument('--agent',default=os.getenv('TELA_AGENT','MCP'))
-    AGENT=ap.parse_args().agent
+    ap.add_argument('--agent',default=os.getenv('TELA_AGENT'))
+    configured=ap.parse_args().agent
+    AGENT=client_name(configured)
     with ThreadPoolExecutor(max_workers=6) as pool:
         for line in sys.stdin.buffer:
             try:req=json.loads(line)
@@ -285,6 +322,9 @@ def main():
                 reply(dict(id=None,error=dict(code=-32700,message='Invalid JSON')))
                 continue
             if not isinstance(req,dict):continue
+            if req.get('method')=='initialize' and not configured and isinstance(req.get('params'),dict):
+                info=req['params'].get('clientInfo')
+                if isinstance(info,dict):AGENT=client_name(info.get('name'))
             if req.get('method')=='notifications/cancelled':
                 stop=stops.get(req.get('params',{}).get('requestId'))
                 if stop:stop.set()
@@ -292,7 +332,7 @@ def main():
             if type(req['id']) not in (str,int) or req['id'] in stops:
                 reply(dict(id=None,error=dict(code=-32600,message='Invalid or duplicate request ID')))
                 continue
-            stop=stops[req['id']]=threading.Event()
+            stop=stops[req['id']]=agent_tasks.RequestStop()
             pool.submit(handle,req,stop)
         for stop in list(stops.values()):stop.set()
 

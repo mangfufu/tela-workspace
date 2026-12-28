@@ -37,7 +37,12 @@ def convert(value,mapping):
 
 def draft_outputs(project):
     drafts=[project['draft'],project.get('inactiveDraft',{}).get('draft',{})]
-    return set(re.findall(r'H3_[0-9a-f_]+\.(?:mp4|png|wav)',json.dumps(drafts)))
+    ids=set(re.findall(r'H3_[0-9a-f_]+\.(?:mp4|png|wav)',json.dumps(drafts)))
+    for draft in drafts:
+        options=draft.get('pro',{})
+        for name in [draft.get('source'),options.get('anchor2'),*(r.get('file') for r in options.get('extendSources',[]))]:
+            if isinstance(name,str) and re.fullmatch(r'H3_[0-9a-f_]+\.safetensors',name):ids.add(name)
+    return ids
 
 def restore_drafts(s,project,src):
     # Both pages own a draft. Upscaling belongs to the project and stays shared.
@@ -77,14 +82,19 @@ def duplicate(desk):
     mapping={}
     # A generated clip used in the draft may never have been added to the library.
     linked_ids={m['file'] for m in clone['media']}
+    def output(key):
+        if key.endswith('.safetensors'):
+            from latent_chain import resolve
+            return resolve(desk.s,key)[0]
+        return desk.s.clip_path(key)
     for key in draft_outputs(clone)-linked_ids:
-        if not desk.s.clip_path(key).is_file():continue
+        if not output(key).is_file():continue
         kind=next(k for k,exts in desk.s.kinds.items() if Path(key).suffix in exts)
         clone['media'].append(dict(file=key,name=key,type=kind,referenceOnly=True))
         clone.setdefault('hidden',[]).append(key)
     for item in clone['media']:
         key=item['file']
-        src=desk.s.clip_path(key) if key.startswith('H3_') else desk.resolve_asset(key) or desk.s.IN/key
+        src=output(key) if key.startswith('H3_') else desk.resolve_asset(key) or desk.s.IN/key
         if not src.is_file():continue
         rel=item.get('diskPath') or safe_filename(item['name'],src.suffix)
         path=dest/ASSETS/rel
