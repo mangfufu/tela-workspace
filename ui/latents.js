@@ -112,7 +112,7 @@ window.latentUI=(()=>{
      const inputs=rows.map((r,i)=>i?{file:r.file,overlap:r.overlap??'auto'}:{file:r.file})
      const settings=format==='mp4'?{'video-codec':$('#avCodec').value,crf:$('#avCrf').value,'pix-fmt':$('#avPixel').value}:{}
      await api('/api/decode',{pid,rev:live.project.rev,inputs,format,...settings})
-     say(t('已加入渲染队列','Export queued'))
+     say(t('已加入队列','Export queued'))
     }
     if(editor.isConnected)closeDlg()
     await sync(true)

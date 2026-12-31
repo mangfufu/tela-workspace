@@ -196,9 +196,36 @@ def check_monitor(browser,files):
         page.click('#run')
         page.wait_for_function('()=>d.seed===4294967295 && live.queue.length===1')
         check_run('生成')
+        # The same queued job opens in each page's monitor, never in a parameter dialog.
+        submitted=s.desk.queue[0]['params']['prompt']
+        with browser.new_page(locale='zh-CN',viewport={'width':1366,'height':768}) as review:
+            review.set_default_timeout(7000)
+            review.route('**/api/updates',lambda route:route.fulfill(json=no_updates))
+            review.goto(s.URL)
+            review.wait_for_selector('#queueList [data-task]')
+            for button,monitor in [('imagePage','.monitor'),('srOpen','.srMonitor'),('videoPage','.monitor')]:
+                review.click('#'+button)
+                review.wait_for_selector('#'+button+'[aria-pressed=true]')
+                assert review.locator('.resultPanel').bounding_box()['x']<5
+                assert review.locator('.resultPanel #pause').is_visible()
+                review.click('#queueToggle')
+                assert review.locator('#queueList').is_hidden()
+                review.click('#queueToggle')
+                review.click('#queueList [data-task]')
+                assert review.locator(monitor+' #taskPreview').is_visible()
+                assert review.locator('#taskPreview .taskPrompts p').first.inner_text()==submitted,button
+                assert not review.locator('dialog[open]').count()
+                review.click('#exitTask')
+                assert review.locator('#taskPreview').is_hidden()
+                review.click('#queueList [data-inspect]')
+                review.wait_for_selector('#workspaceDialog[open]')
+                review.click('#close')
+        # Switching the shared draft to image mode temporarily removes the video references bin.
+        page.wait_for_selector('#videoPage[aria-pressed=true]')
+        page.click('#tree [data-bin="/refs"]')
         page.click('#queueList [data-task]')
         assert page.locator('#taskPreview').is_visible() and not page.locator('dialog[open]').count()
-        assert page.locator('#taskPreview .taskPrompts p').first.inner_text()==draft['prompt']
+        assert page.locator('#taskPreview .taskPrompts p').first.inner_text()==submitted
         assert page.locator('#taskPreview [data-file]').first.get_attribute('data-file')==files[0]
         assert not page.locator('#reel .take').count()
         with s.lock:
@@ -210,6 +237,15 @@ def check_monitor(browser,files):
             s.desk.record('Demo','Render',job=job['id'])
             runtime.capture(io.BytesIO(b'\x1b_Gf=24,s=1,v=1;YWJj\x1b\\'),io.BytesIO(),job['id'])
         page.wait_for_function('()=>live.running?.preview===1 && live.running.previewEnabled')
+        # An active summary consumes the existing push stream, not a full log per tick.
+        requests=[]
+        page.on('request',lambda req:requests.append(req.url) if '/api/log/' in req.url else None)
+        task_log=s.JOBS/(job['id']+'.log')
+        task_log.write_bytes(b'serve pid=321 reuse=1\nserve ready_ms=210\nserve 0%\nserve 42%\n')
+        page.click('#tools [data-tab="log"]')
+        page.wait_for_function("()=>document.querySelector('#feed .logRunning')?.innerText.includes('42%')")
+        assert 'serve 0%' not in page.inner_text('#feed') and '复用服务' in page.inner_text('#feed')
+        assert not requests
         page.wait_for_selector('#sampleFrame')
         assert page.locator('#taskPreview').is_visible()
         page.click('#exitTask')
@@ -246,10 +282,40 @@ def check_monitor(browser,files):
             job['outputName']='Studio sample_'+job['id']+'.mp4'
             shutil.copyfile(s.IN/files[1],s.job_dir(job)/s.pro.label_file(job))
             job.update(end=job['start']+81,status='done')
+            job['minAvailableMiB']=4096
+            with task_log.open('ab') as log:
+                log.write(b'dit_load resident=29/50\ndit_stream resident=18/50\ncache prompt=miss\n')
+                log.write(b'[tela:perf] event=weight_spill reason=tight_host_ram\n')
+                log.write(b'[tela:perf] load=0.42s enc=11.92s dit=62.12s vae=3.93s total=78.4s peak_vram=13.31GiB\n')
             runtime.frame=s.active=None
             s.persist(job)
             s.desk.finished(job)
         page.wait_for_function("()=>showing===newestResult && !!newestResult && moving()?.readyState>=2")
+        page.wait_for_selector('#feed .logTimes')
+        summary=page.inner_text('#feed')
+        assert len(requests)==1 and all(x in summary for x in ('采样 62.12 s','耗时 01:21','13.31 GiB','4.0 GiB','溢写','18/50','底模加载 1 次'))
+        assert 'serve 42%' not in summary
+        assert '编码后重载底模 59.03 s' in page.evaluate("""()=>diagnostics.summary(
+            {id:'fixture',status:'done'},null,'serve pid=321 reuse=1\\ncodecs dit_load_after_encode kind=reload ms=59028.3')""")
+        page.click('#logMode')
+        page.wait_for_function("()=>document.querySelector('#feed pre')?.innerText.includes('serve 42%')")
+        page.click('#logMode')
+        page.wait_for_selector('#feed .logTimes')
+        assert len(requests)==1
+        assert page.locator('[aria-controls="performance"]').count()==1
+        quick=page.locator('.dock footer #performanceQuick')
+        quick.click()
+        assert quick.get_attribute('aria-expanded')=='true' and page.is_visible('#performance')
+        assert page.locator('#performance .sensor').count()==4
+        quick.click()
+        assert quick.get_attribute('aria-expanded')=='false' and page.is_hidden('#performance')
+        page.set_viewport_size(dict(width=760,height=768))
+        assert quick.is_visible()
+        quick.click()
+        assert page.is_visible('#performance')
+        page.click('#docksize')
+        assert quick.get_attribute('aria-expanded')=='false'
+        page.set_viewport_size(dict(width=1366,height=768))
         page.wait_for_function('()=>window.chimes===1')
         assert page.title()=='（1）'+title
         page.evaluate('()=>sync(true)')
@@ -299,6 +365,8 @@ def check_monitor(browser,files):
             const feed=document.createElement('div'),prev=jobs
             try {
                 jobs=[{pid:live.pid,id:'failed-image',params:d,status:'error',start:live.clock-1,end:live.clock,error:'Test error'}]
+                const test=diagnostics.summary({...jobs[0],error:'needs RAM (available=3.41 GiB, reserve=3.98 GiB)'},null,'serve 44%')
+                if(!test.includes('3.41 GiB')||!test.includes('3.98 GiB')||test.includes('serve 44%')||test.includes('阶段耗时'))return false
                 drawQueue(feed,live,[])
                 return !!feed.querySelector('[data-failure="failed-image"]') && feed.textContent.includes('Test error')
             } finally { jobs=prev }
@@ -327,6 +395,10 @@ def check_monitor(browser,files):
         assert page.evaluate('moving().volume===.37')
         assert page.locator('#mediaViewer').is_hidden()
         page.click('#tools [data-tab="history"]')
+        assert page.locator('#tools .on').evaluate("el=>getComputedStyle(el,'::after').content")=='none'
+        assert page.locator('#reel.filmstrip .takeTime').is_visible()
+        assert page.inner_text('#reel .takeTime time')==time.strftime('%m/%d %H:%M',time.localtime(job['end']))
+        assert '完成时间' in page.get_attribute('#reel .takeTime','title')
         page.locator('#reel.filmstrip .takeView').first.hover()
         page.wait_for_selector('#reel .takePicture video')
         page.click('#historyLayout')
@@ -371,15 +443,15 @@ def check_monitor(browser,files):
 def check_startup_updates(browser):
     with browser.new_page(locale='en-US',viewport={'width':1366,'height':768}) as page:
         upstream={
-            'workspace':dict(status='update',installed='v0.3.0',release='v0.4.0',latest='v0.4.0',
-                             url='https://github.com/mangfufu/tela-workspace/releases/tag/v0.4.0',
-                             download='https://github.com/mangfufu/tela-workspace/releases/download/v0.4.0/Tela-Workspace-v0.4.0-Windows-x64.zip'),
+            'workspace':dict(status='update',installed='v0.6.4',release='v0.6.4.1',latest='v0.6.4.1',
+                             url='https://github.com/mangfufu/tela-workspace/releases/tag/v0.6.4.1',
+                             download='https://github.com/mangfufu/tela-workspace/releases/download/v0.6.4.1/Tela-Workspace-v0.6.4.1-Windows-x64.zip'),
             'engine':dict(status='update',release='v0.5.23',latest='v0.5.23',url='https://github.com/sfumato-ai/tela/releases/tag/v0.5.23'),
         }
         page.route('**/api/updates',lambda route:route.fulfill(json=upstream))
         page.goto(s.URL)
         notice=page.locator('#startupUpdate')
-        notice.get_by_text('Tela Workspace v0.4.0').wait_for()
+        notice.get_by_text('Tela Workspace v0.6.4.1').wait_for()
         assert not notice.locator('p').count()
         assert page.locator('[data-update=now]').get_attribute('href')==upstream['workspace']['download']
         page.click('[data-update=skip]')
@@ -390,7 +462,7 @@ def check_startup_updates(browser):
         notice.wait_for(state='hidden')
         page.reload()
         notice.get_by_text('Tela Engine v0.5.23').wait_for()
-        assert 'v0.4.0' not in notice.inner_text()
+        assert 'v0.6.4.1' not in notice.inner_text()
         page.click('[data-update=skip]')
         notice.wait_for(state='hidden')
         # A modified source tree does not establish that GitHub is newer.
@@ -438,6 +510,13 @@ def test():
                 assert set(found)<=set(['本地项目']),found[:20]
             assert p.locator('#studioManage').count()==0
             assert p.locator('#freeMemory + footer #online').count()==1
+            assert not p.locator('#follow').count()
+            assert p.locator('#focus svg').count()==1
+            p.evaluate("()=>showFailure({error:'needs RAM (available=3.41 GiB, reserve=3.98 GiB)'})")
+            msg=p.inner_text('#toast')
+            assert ('Not enough system RAM' if lang.startswith('en') else '系统内存不足') in msg and 'GiB' not in msg,msg
+            p.evaluate("""()=>showFailure({error:JSON.stringify({error:{message:'CUDA out of memory'}})})""")
+            assert ('Not enough VRAM' if lang.startswith('en') else '显存不足') in p.inner_text('#toast')
             assert p.locator('#freeMemory').is_enabled()
             p.click('#freeMemory')
             p.wait_for_function("()=>!releasingMemory && live.events[0]?.what==='释放显存'")
@@ -492,10 +571,13 @@ def test():
                 assert p.locator('#workspaceDialog').is_visible()
             p.click('[data-page="界面"]')
             assert not p.is_checked('#completionTone')
+            assert p.is_checked('#agentFollow')
+            p.uncheck('#agentFollow')
             assert p.inner_text('#tryTone').strip()==('Test sound' if lang.startswith('en') else '试听')
             p.click('#tryTone')
             p.check('#completionTone')
             apply_settings()
+            assert p.evaluate("!following && localStorage.twFollow==='0'")
             assert tone.get_attribute('aria-pressed')=='true'
             p.uncheck('#completionTone')
             apply_settings()
@@ -505,7 +587,9 @@ def test():
             assert p.evaluate('localStorage.twLastTone===undefined')
             p.click('#opClear')
             assert p.is_checked('#completionTone')
+            assert p.is_checked('#agentFollow')
             apply_settings()
+            assert p.evaluate("following && localStorage.twFollow==='1'")
             assert p.evaluate('completionTone.enabled()')
             assert tone.get_attribute('aria-pressed')=='true'
             p.click('[data-page="性能"]')
@@ -603,10 +687,10 @@ def test():
                   ctx.drawImage(pic,0,0)
                   return pic.width===480&&pic.height===320&&ctx.getImageData(100,100,1,1).data[0]===255&&ctx.getImageData(1,1,1,1).data[0]===0
                 }""")
-                p.click('#pictureHistory')
-                assert p.locator('#pictureStrip').is_hidden()
-                assert p.locator('#pictureHistory svg').evaluate('el=>new DOMMatrix(getComputedStyle(el).transform).b')==-1
-                p.click('#pictureHistory')
+                p.click('#tools [data-tab="history"]')
+                assert p.locator('#reel').is_visible() and p.locator('#historyTools').is_visible()
+                p.click('#docksize')
+                assert p.locator('#reel').is_hidden() and p.locator('#historyTools').is_hidden()
             inspect()
             p.click('[data-still=text]')
             p.fill('#prompt','Light test')
@@ -641,6 +725,7 @@ def test():
             assert p.input_value('#prompt')=='Light test'
             p.click('#videoPage')
             p.wait_for_selector('#duration')
+            assert p.is_hidden('#imageActions') and p.is_hidden('#imageWidth') and p.is_hidden('#imageHeight')
             for route in [('#batchOptions',),('#recipes',),('#import','[data-import-act=manage]'),('#binProject','#projectFiles')]:
                 for selector in route:p.click(selector)
                 p.wait_for_selector('.actionPanel')

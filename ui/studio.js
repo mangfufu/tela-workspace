@@ -661,7 +661,7 @@ async function importSource(file){
  if(meta.seconds&&!meta.frames)meta.frames=toFrames(meta.seconds)
  if(size){
   patch.size=size
-  if(size!==meta.size)say('已按 '+cfg.sizeStep+' 像素对齐到 '+size)
+  if(size!==meta.size)say(uiText('分辨率已调整为')+' '+size.replace('x',' × '))
  }
  for(const [k,lo,hi] of [['frames',2,2147483629],['cfg',0,3.4028234e38],['seed',-1,4294967295]])if(typeof meta[k]==='number'&&meta[k]>=lo&&meta[k]<=hi&&(k==='cfg'||Number.isInteger(meta[k])))patch[k]=meta[k]
  for(const line of lines){
@@ -1032,7 +1032,7 @@ async function checkStartupUpdates(){
  let result
  try{result=await api('/api/updates')}catch{return}
  const pending=Object.entries(result).filter(([key,info])=>
-  Object.hasOwn(updateProjects,key)&&/^v?\d+\.\d+\.\d+$/.test(info.release)&&info.status==='update'
+  Object.hasOwn(updateProjects,key)&&/^v?\d+\.\d+\.\d+(?:\.\d+)?$/.test(info.release)&&info.status==='update'
   &&localStorage.getItem('twSkipUpdate:'+key)!==info.release)
  const notice=$('#startupUpdate')
  function next(){
@@ -1093,7 +1093,7 @@ async function workspaceSettings(){
  pages['输出'].unshift(row(rootLabel,'<input type="text" id="videoDirectory" aria-label="'+rootLabel+'"  autocomplete="off" spellcheck="false">'+
   '<button id="chooseDirectory" title="选择文件夹" aria-label="选择文件夹">'+icon('folder')+'</button>'),
   row('','<button id="fold" title="打开当前项目成片目录">打开当前成片目录</button><button id="defaultDirectory">恢复默认</button>'),'<hr>')
- pages['服务'].push(row('模型状态','<span id="modelState" class="fill"></span><button id="opFree" disabled>卸载模型</button>'),row('运行环境','<button id="opDoctor">环境诊断</button>'),'<pre id="diag"></pre>')
+ pages['服务'].push(row('模型状态','<span id="modelState" class="fill"></span><button id="opLoad" disabled><span>装载模型</span></button><button id="opFree" disabled>卸载模型</button>'),row('运行环境','<button id="opDoctor">环境诊断</button>'),'<pre id="diag"></pre>')
  for(const [k,[caption,def]] of Object.entries(shortcuts))pages['快捷键'].push(row(caption,'<input readonly aria-label="'+esc(caption)+'" data-hot="'+k+'" placeholder="按下快捷键" value="'+esc(localStorage['twKey:'+k]??def)+'">'))
  pages['关于'].push('<div class="updateCheck"><button id="checkUpdates">检查更新</button></div>'+
   '<div id="updateResults" role="status"></div>')
@@ -1211,6 +1211,7 @@ async function workspaceSettings(){
    throw error
   }finally{button.disabled=false}
  })
+ $('#opLoad').onclick=()=>loadModel().catch(opError)
  $('#opFree').onclick=()=>releaseMemory().catch(opError)
  opBind('opClear',()=>{
   clearFeedback()

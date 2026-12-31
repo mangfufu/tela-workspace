@@ -373,8 +373,16 @@ def browser(desk):
             page.route('**/api/updates',lambda r:r.fulfill(json={'workspace':{'status':'current'},'engine':{'status':'current'}}))
             page.goto(s.URL)
             page.set_default_timeout(9000)
-            page.wait_for_function("()=>!!window.segmentsUI&&!!live")
+            page.wait_for_function("()=>!!window.segmentsUI&&!!live",timeout=20000)
             controls=page.locator('#monitorModes button')
+            def check_template_position(selector):
+                assert page.locator('.compose [data-template]').count()==1
+                button=page.locator('.compose>.bar [data-template]').bounding_box()
+                expand=page.locator('#editor').bounding_box()
+                assert page.locator('#editor').get_attribute('aria-controls')==selector[1:]
+                assert button and expand
+                assert 0<=expand['x']-button['x']-button['width']<=8,(button,expand)
+                assert abs(button['y']+button['height']/2-expand['y']-expand['height']/2)<1,(button,expand)
             def toolbar():
                 buttons=controls.evaluate_all("""els=>els.map(b=>{
                     const r=b.getBoundingClientRect()
@@ -384,6 +392,7 @@ def browser(desk):
                 assert all(b[3]>0 and b[4]>0 for b in buttons),buttons
                 return buttons
             positions=toolbar()
+            check_template_position('#prompt')
             if not desk.project.get('segments'):
                 page.click('#segmentsToggle')
                 assert page.locator('#sgFree').get_attribute('aria-pressed')=='true'
@@ -396,9 +405,24 @@ def browser(desk):
             page.click('#segmentsToggle')
             page.wait_for_selector('#sgNext')
             assert page.inner_text('#sgWatch')==('Preview source' if lang=='en-US' else '原片预览')
+            page.select_option('#sgJump','1')
+            page.fill('#sgPrompt','Preview draft')
+            page.click('#sgWatch')
+            assert page.locator('#stage').is_visible() and page.is_checked('#videoMode input[value=segments]')
+            assert page.locator('#sgStart').is_visible() and page.locator('#sgStrip').is_hidden()
+            page.keyboard.press('Escape')
+            assert page.input_value('#sgJump')=='1' and page.input_value('#sgPrompt')=='Preview draft'
+            page.fill('#sgPrompt','')
+            page.select_option('#sgJump','0')
             assert page.locator('#run').is_hidden() and page.locator('#sgStart').is_visible()
             assert page.locator('#sgStage').inner_text()==('Editing clips' if lang=='en-US' else '编辑分段')
-            page.click('#sgEditor [data-template]')
+            check_template_position('#sgPrompt')
+            assert page.locator('#sgReturn').get_attribute('aria-pressed')=='true'
+            assert page.locator('#sgClear').is_disabled()
+            page.click('#editor')
+            assert page.evaluate("document.activeElement.id")=='sgPrompt'
+            page.click('#editor')
+            page.click('.compose>.bar [data-template]')
             thumb=page.locator('.h3Video video').first
             page.wait_for_function("()=>document.querySelector('.h3Video video')?.readyState>=1")
             before=page.input_value('.h3Shot>textarea')
@@ -564,7 +588,7 @@ def browser(desk):
             if seg.flow_color.available():page.check('[data-opt="flowColor"]')
             page.click('#sgMerge')
             page.wait_for_selector('#sgWatch:enabled',timeout=30000)
-            page.wait_for_function("()=>!segmentsUI.active()&&moving()?.readyState>=2&&showing===live.project.segments.result+'.mp4'")
+            page.wait_for_function("()=>segmentsUI.active()&&segmentsUI.previewing()&&moving()?.readyState>=2&&showing===live.project.segments.result+'.mp4'")
             assert toolbar()==positions
             assert not page.locator('#workspaceDialog').is_visible()
             page.click('#videoCompare')
@@ -578,7 +602,7 @@ def browser(desk):
             page.click('#sgWatch')
             assert page.locator('#videoPair').is_hidden() and toolbar()==positions
             assert page.locator('#sgWatch').get_attribute('aria-pressed')=='true'
-            page.click('#segmentsToggle')
+            page.click('#sgWatch')
             assert page.inner_text('#sgStage')=='已合成'
             assert page.locator('#sgStrip article').count()==3
             assert page.get_attribute('#sgPrompt','placeholder')=='留空时沿用主提示词'
@@ -587,7 +611,8 @@ def browser(desk):
             assert page.locator('#sgPrompt').input_value()=='Test',page.evaluate("()=>[document.querySelector('#sgPrompt').value,live.project.segments.parts.map(x=>x.versions[x.selected]?.prompt)]")
             page.click('#sgWatch')
             assert page.locator('#stage').is_visible()
-            page.click('#segmentsToggle')
+            assert page.is_checked('#videoMode input[value=segments]')
+            page.click('#sgWatch')
             page.click('#segmentsToggle')
             result=desk.project['segments']['result']
             page.click('#tools [data-tab="history"]')
@@ -646,7 +671,24 @@ def browser(desk):
             page.click('#sgFree')
             page.fill('#sgTotal','10')
             page.press('#sgTotal','Tab')
+            page.click('#sgDivide')
             assert page.locator('#sgStrip article').count()==2
+            def resize(field,seconds):
+                page.fill(field,str(seconds))
+                page.press(field,'Tab')
+            resize('#sgLength',3)
+            page.select_option('#sgJump','1')
+            page.fill('#sgPrompt','Tail')
+            resize('#sgTotal',13)
+            assert page.input_value('#sgLength')=='10' and page.input_value('#sgPrompt')=='Tail'
+            page.once('dialog',lambda dialog:dialog.dismiss())
+            resize('#sgTotal',3)
+            assert page.input_value('#sgTotal')=='13' and page.input_value('#sgPrompt')=='Tail'
+            page.once('dialog',lambda dialog:dialog.accept())
+            resize('#sgTotal',3)
+            assert page.locator('#sgJump option').count()==1 and page.input_value('#sgLength')=='3'
+            resize('#sgTotal',10)
+            page.click('#sgDivide')
             assert page.input_value('#sgCarry')=='multi'
             assert not page.locator('#sgHardCut').count()
             page.click('#sgStrip article[data-index="1"] header')
@@ -671,7 +713,8 @@ def browser(desk):
             page.fill('#sgPrompt','')
             page.click('#sgPictures .h3At')
             assert page.input_value('#sgPrompt')==tag and page.input_value('#prompt')=='Test'
-            page.locator('#sgEditor [data-template]').click()
+            check_template_position('#sgPrompt')
+            page.locator('.compose>.bar [data-template]').click()
             assert page.input_value('#h3Duration')=='5'
             page.click('.h3Picture .h3PresetToggle')
             page.locator('.h3Defaults button').first.click()
@@ -681,17 +724,31 @@ def browser(desk):
             assert '<Picture 1>' in page.input_value('#h3Output')
             page.click('#h3Apply')
             assert page.input_value('#sgLength')=='8' and page.input_value('#sgTotal')=='13'
+            check_template_position('#sgPrompt')
             assert page.locator('#sgStrip article').count()==2
             page.click('#sgEditor [data-revert]')
             assert page.input_value('#sgLength')=='5' and page.input_value('#sgTotal')=='10'
             page.fill('#sgPrompt','A close-up')
+            assert page.inner_text('#sgChars').startswith('10 ')
+            tab_x=page.locator('#sgMain').bounding_box()['x']
             assert first.locator('.sgCopy b').inner_text()==('Clip prompt' if lang=='en-US' else '本段提示词')
             page.click('#sgMain')
+            check_template_position('#prompt')
             page.fill('#prompt','Main edit')
             assert first.locator('.sgCopy span').inner_text()=='A close-up'
             assert second.locator('.sgCopy span').inner_text()=='Main edit'
             page.fill('#prompt','Test')
             page.click('#sgReturn')
+            check_template_position('#sgPrompt')
+            assert page.locator('#sgMain').bounding_box()['x']==tab_x
+            assert page.input_value('#sgPrompt')=='A close-up'
+            page.once('dialog',lambda dialog:dialog.dismiss())
+            page.click('#sgClear')
+            assert page.input_value('#sgPrompt')=='A close-up'
+            page.once('dialog',lambda dialog:dialog.accept())
+            page.click('#sgClear')
+            assert page.input_value('#sgPrompt')=='' and page.input_value('#prompt')=='Test'
+            assert page.locator('#sgClear').is_disabled() and first.locator('.sgCopy span').inner_text()=='Test'
             page.fill('#sgPrompt','   ')
             assert first.locator('.sgCopy span').inner_text()=='Test'
             page.fill('#sgPrompt','')
@@ -707,6 +764,7 @@ def browser(desk):
                 page.select_option('#sgJump','0')
                 page.fill('#sgTotal','20')
                 page.press('#sgTotal','Tab')
+                if use_image:page.click('#sgDivide')
                 assert page.locator('#sgStrip article').count()==3
                 assert page.locator('#sgJump option').count()==4
                 page.click('#sgNext')
@@ -742,6 +800,7 @@ def browser(desk):
             page.click('article[data-index="1"] .sgPlaceholder')
             assert page.locator('#sgPictures img').count()==1 and page.input_value('#sgPrompt')=='second clip'
             page.click('#sgPictures [data-remove]')
+            page.once('dialog',lambda dialog:dialog.accept())
             page.fill('#sgTotal','20')
             page.press('#sgTotal','Tab')
             page.select_option('#sgJump','3')
@@ -762,6 +821,7 @@ def browser(desk):
                 page.click('#sgFree')
                 page.fill('#sgTotal','20')
                 page.press('#sgTotal','Tab')
+                page.click('#sgDivide')
                 page.click('#sgStart')
                 page.wait_for_function("()=>live.project.segments?.textOnly && live.project.segments.status==='done'",timeout=30000)
                 page.click('#sgPrev')

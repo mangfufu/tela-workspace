@@ -19,7 +19,7 @@ input,textarea,select{background:var(--field);border:1px solid transparent;borde
 input:focus:not([type=range]),textarea:focus,select:focus{border-color:#6793ba}
 input::placeholder,textarea::placeholder{color:var(--dim)}
 input:is([type=number],[type=search]),.mono,time,pre,#memory,#usage,#version,.count{font-variant-numeric:tabular-nums}
-.mono,time,pre,#memory,#usage,#version{font-family:Consolas,monospace}
+.mono,time,pre,#memory,#usage,#gpuTemp,#version{font-family:Consolas,monospace}
 i,svg{display:inline-flex;width:18px;height:18px;flex:none;pointer-events:none;vertical-align:middle}
 svg{stroke-width:1.65}
 strong{font-weight:500}
@@ -58,7 +58,21 @@ aside,.monitor,.compose,.dock{display:flex;flex-direction:column;background:var(
 #queueToggle[aria-expanded=false] svg{transform:rotate(180deg)}
 .bin:not(.historyClosed) .resultPanel{flex-grow:0;flex-shrink:0}
 .bin.historyClosed .resultPanel{flex:0 0 var(--bh);overflow:hidden}
-.imagePage :is(.resultPanel,#queueGrip){display:none}
+.imagePage #queueGrip{display:none}
+/* Image and upscale have no permanent library column. Give the same queue its own left rail. */
+@media(min-width:931px){
+ body:has(>.resultPanel){grid-template-columns:clamp(222px,17vw,320px) minmax(0,1fr)}
+ body:has(>.resultPanel)>:is(header,.dock){grid-column:1/-1}
+ body>.resultPanel{grid-column:1;grid-row:2}
+ body:has(>.resultPanel #queueList[hidden]){grid-template-columns:var(--bh) minmax(0,1fr)}
+ body>.resultPanel:has(#queueList[hidden])>.bar{flex-direction:column;height:100%;padding:10px 0;border:0}
+ body>.resultPanel #queueToggle[aria-expanded=false]{writing-mode:vertical-rl;flex:none}
+ body>.resultPanel #queueToggle[aria-expanded=false] svg{transform:rotate(-90deg)}
+ body>.resultPanel #queueToggle[aria-expanded=true] svg{transform:rotate(90deg)}
+}
+@media(max-width:930px){
+ body>.resultPanel{order:1;flex:none;max-height:35vh}
+}
 @container (width < 245px){#recordCount{display:none}}
 .assetPanel,.resultPanel{display:flex;flex-direction:column;flex:1 1 0;min-height:0;min-width:0;background:var(--bank);overflow:auto;overscroll-behavior:contain;position:relative}
 .projectStrip{display:flex;align-items:center;gap:6px;padding:4px 8px;flex:none;background:#242425;border-bottom:1px solid var(--line)}
@@ -195,25 +209,30 @@ input[type=range]:focus-visible{outline:1px solid #85878a}
 .tabs{height:100%}
 .bar .tabs button{position:relative;gap:7px;padding:0 13px;height:100%;border-radius:0}
 .bar .tabs button.on{color:var(--ink);background:#ffffff06}
-.bar .tabs button.on:after{content:"";position:absolute;inset:auto 6px 0;height:1px;background:var(--accent)}
+.bar .tabs:not(#tools) button.on:after{content:"";position:absolute;inset:auto 6px 0;height:1px;background:var(--accent)}
 .bar .tabs button.on i{color:var(--accent)}
 #entry{min-height:0;display:grid;flex:1;grid-template-columns:minmax(0,1fr);grid-template-rows:1fr 28px;background:#222223}
-#entry:has(#refs:not([hidden])){grid-template-columns:clamp(119px,19%,245px) minmax(0,1fr)}
+#entry:has(#refs:not([hidden])),#sgFields{grid-template-columns:clamp(119px,19%,245px) minmax(0,1fr)}
 #refs{grid-row:1/3;display:flex;flex-wrap:wrap;align-content:flex-start;gap:7px;padding:13px;overflow:auto;border-right:1px solid var(--line);background:#262627}
 .ref{width:100%;max-width:158px;aspect-ratio:16/9;position:relative;overflow:hidden;display:grid;place-items:center;flex:none;border-radius:2px;background:#191a1d}
 .ref.empty{display:flex;gap:4px;background:#222223;border:1px dashed #585b62;color:var(--sub);font-size:.92rem}
 .ref.empty svg{width:20px;height:20px}
 .ref:hover{border-color:var(--accent);cursor:pointer}
 @container (width >= 950px){.ref:has(~.ref),.ref+.ref{width:calc(50% - 4px)}}
-#prompt{flex:1;width:100%;height:100%;min-height:0;background:transparent;border:none;font-size:1.06rem;line-height:1.68;padding:12px 18px 0;resize:none}
-.minor{padding:0 10px 4px 17px;color:var(--dim);gap:8px;font-size:.9rem}
-#saved{color:var(--good)}
+#prompt,#sgPrompt{flex:1;width:100%;height:100%;min-height:0;background:transparent;border:none;font-size:1.06rem;line-height:1.68;padding:12px 18px 0;resize:none}
+.minor{padding:0 10px;color:var(--dim);gap:8px;font-size:.9rem}
+.promptActions,.promptStatus{display:flex;align-items:center;gap:inherit}
+.promptActions{justify-content:flex-end}
+.promptActions span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#saved{color:var(--good);display:flex;align-items:center}
+.promptStatus{min-width:0;white-space:nowrap}
+.promptStatus #saved{min-width:0;overflow:hidden}
 .minor svg,.minor i{width:15px;height:15px}
 @container (width < 550px){
  .bar .tabs button{padding-inline:8px}
  #refs{padding:9px}
- #entry:has(#refs:not([hidden])){grid-template-columns:102px minmax(0,1fr)}
- #prompt{padding:8px 10px}
+ #entry:has(#refs:not([hidden])),#sgFields{grid-template-columns:102px minmax(0,1fr)}
+ #prompt,#sgPrompt{padding:8px 10px}
 }
 /* Inspector */
 .scroll,#feed{overflow:auto;min-height:0;flex:1}
@@ -406,7 +425,7 @@ dialog.small{width:min(465px,94vw)}
  main,.noLeft main,.noRight main,.noLeft.noRight main,.focus main{grid-template-columns:minmax(0,1fr) minmax(0,1.16fr)}
  .middle{grid-column:1/-1;grid-row:1;height:clamp(420px,65vh,720px)}
  aside{height:580px}
- .split,#focus,#device,#meter,#usage,.brand,.brand+.sep,#ownership,header .sep{display:none}
+ .split,#focus,#device,#meter,.brand,.brand+.sep,#ownership,header .sep{display:none}
  .dock{order:1}
  footer{order:2;height:25px}
  .event,.qitem{flex-wrap:wrap;gap:7px}
@@ -419,7 +438,7 @@ dialog.small{width:min(465px,94vw)}
  .inspector{height:auto}
  header button,nav button{min-width:26px;padding-inline:3px}
  nav{margin-left:0}
- #ownership,footer i{display:none}
+ #ownership{display:none}
  .bar .tabs button{padding-inline:7px}
 }
 
@@ -490,8 +509,7 @@ dialog.small{width:min(465px,94vw)}
 .binrow{padding-left:calc(6px + var(--depth)*14px)}
 .binrow[data-bin="/refs"]>i svg{fill:none;stroke:var(--accent);stroke-width:1.7}
 #ownership{gap:7px;max-width:13vw}
-#ownership.connected,#follow.on{color:#b5d4ea;background:#343a40}
-#follow:not(.on){color:#919195}
+#ownership.connected{color:#b5d4ea;background:#343a40}
 .touched{outline:1px solid #94b8d1!important;outline-offset:-1px;background-color:#91bade16!important}
 .inspectRef{display:grid;place-items:center;width:122px;aspect-ratio:16/9;background:#181819}
 .inspectRef :is(img,video){width:122px;height:69px;object-fit:contain}
@@ -501,7 +519,43 @@ dialog.small{width:min(465px,94vw)}
 #dockGrip:focus-visible{outline:none}
 .dock .bar{min-width:0;overflow:hidden}
 #logChoice{min-width:0;max-width:min(39vw,540px);height:calc(var(--bh) - 8px);padding:0 6px;background:#222223;color:#cbcbcd;text-overflow:ellipsis}
-body:not(.more) :is(#logChoice,#logCopy){display:none}
+body:not(.more) :is(#logChoice,#logCopy,#logMode,#performance){display:none}
+#logMode{color:var(--sub);gap:5px}
+#logMode[aria-pressed="true"]{background:var(--sel);color:var(--ink)}
+.logSummary{font-variant-numeric:tabular-nums;user-select:text;line-height:1.52;padding:5px 0}
+#feed .logSummary{padding:4px var(--pad);font-size:.94rem;line-height:1.45}
+#feed .logRow{padding-block:1px}
+.logRow{display:grid;grid-template-columns:5.6em minmax(0,1fr);gap:12px;align-items:baseline;padding:2px 0}
+.logRow>b{font-weight:500;color:var(--sub)}
+.logRow>div{display:flex;flex-wrap:wrap;gap:2px 20px;overflow-wrap:anywhere;color:#c4c7ca}
+.logRow.logState>b{color:var(--good)}
+.logRow.logTimes>div,.logRow.logState>div{color:var(--ink)}
+.logRow.logError :is(b,div){color:#ffb5a8}
+.logRow.logRunning :is(b,div){color:var(--accent)}
+#feed[data-log]{user-select:text}
+#performance{min-height:0;overflow:auto;flex:1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:var(--bank)}
+.sensor{--trace:var(--accent);display:grid;grid-template-rows:auto minmax(28px,1fr) auto;gap:4px;min-width:0;min-height:85px;padding:8px var(--pad);font-variant-numeric:tabular-nums}
+.sensor:not(:first-child){border-left:1px solid var(--edge)}
+.sensor.vram{--trace:#b3acd0}
+.sensor.ram{--trace:#cdb68d}
+.sensor.cpu{--trace:var(--good)}
+.sensor>div{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.sensor strong{color:var(--sub);font-size:.94rem;text-overflow:ellipsis;white-space:nowrap;overflow:hidden;font-weight:500}
+.sensor b{font-weight:600;color:var(--ink);white-space:nowrap}
+.sensor svg{height:100%;width:100%;min-height:0;stroke:var(--trace);stroke-width:1.6;fill:none;background:repeating-linear-gradient(to top,#ffffff0d 0 1px,transparent 1px 50%);border-bottom:1px solid #ffffff0d}
+.sensorNote{font-size:.91rem;color:var(--sub);white-space:pre}
+@media(max-width:920px){
+ #performance{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .more .dock:has(#performance:not([hidden])){min-height:calc(var(--bh) + 184px)}
+ .sensor{padding:6px 10px}
+ .sensor.ram{border-left:0}
+}
+@media(max-width:520px){
+ .sensor{padding-inline:7px}
+ .sensor>div{flex-wrap:wrap;gap:2px;font-size:.85rem}
+ .logRow{grid-template-columns:1fr;gap:2px}
+ .logRow>div{column-gap:12px}
+}
 #feed pre{line-height:1.58;user-select:text;white-space:pre-wrap;overflow-wrap:anywhere;color:#c7cbce}
 #feed{overscroll-behavior:contain;scrollbar-gutter:stable}
 .event{align-items:baseline;line-height:1.55;gap:14px}
@@ -514,24 +568,25 @@ body:not(.more) :is(#logChoice,#logCopy){display:none}
 @media(min-width:931px){.more #tools button:not(.on)>span:not(.count){display:inline;color:#adb0b3}}
 @media(max-width:930px){.dock{flex:none}.event .who{width:auto}.event .change{flex:1 0 100%}.dock .bar{gap:0}#logChoice{max-width:32vw}}
 @media(max-width:580px){#tools button{padding-inline:5px}#logChoice{max-width:27vw}.dock .bar>button{padding-inline:4px}.event{gap:8px}}
-@media(max-width:380px){#logCopy,#follow{display:none}}
+@media(max-width:380px){#logCopy{display:none}}
 
 /* Project results stay visible independently of the bottom dock. */
-:is(#clearHistory,#pictureClear):hover:enabled{color:#ffb6ac}
+#clearHistory:hover:enabled{color:#ffb6ac}
 #historyTools{display:flex;align-items:center;border-left:1px solid var(--edge);padding-left:5px}
 #historyTools button{color:var(--sub)}
 body:not(.more) :is(#reel,#historyTools){display:none}
 #reel{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;background:var(--bank)}
 #reel.filmstrip{display:flex;align-items:stretch;container-type:size}
-#reel.filmstrip .take{flex:0 0 clamp(148px,calc((100cqh - 38px) * 1.7778 + 16px),420px);min-width:0;border-right:1px solid var(--line);border-bottom:0}
-#reel.filmstrip .takeView{height:100%;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) 24px;padding:7px 8px 3px;gap:3px}
+#reel.filmstrip .take{flex:0 0 clamp(14.7rem,calc((100cqh - 50px) * 1.7778 + 16px),420px);min-width:0;border-right:1px solid var(--line);border-bottom:0}
+#reel.filmstrip .takeView{height:100%;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) 23px 19px;padding:5px 8px 3px;gap:1px}
 #reel.filmstrip .takePicture{grid-row:1;min-height:0;height:100%;aspect-ratio:auto}
-#reel.filmstrip .takeTime{display:none}
-#reel.filmstrip .mediaActions{display:none;left:5px;right:5px;bottom:2px;background:var(--bank)}
+#reel.filmstrip .takeTime{justify-content:space-between}
+#reel.filmstrip .mediaActions{display:none;left:5px;right:5px;bottom:21px;background:var(--bank)}
 #reel.filmstrip .take:is(:hover,:focus-within) .mediaActions{display:flex}
 #reel.filmstrip .take:is(:hover,:focus-within) .takeLabel{visibility:hidden}
 #reel.filmstrip .emptymsg{flex:1}
-#reel:not(.filmstrip) .takeView{grid-template-columns:100px minmax(0,1fr);grid-template-rows:1fr 1fr;padding-right:135px;align-items:center}
+#reel:not(.filmstrip) .takeView{grid-template-columns:100px minmax(0,1fr);grid-template-rows:auto auto;padding-right:135px;align-items:center}
+#reel:not(.filmstrip) .takeTime{flex-wrap:wrap;gap:0 16px}
 #reel:not(.filmstrip) .takePicture{grid-row:1/3}
 #reel:not(.filmstrip) .mediaActions{left:auto;top:0;bottom:0;right:8px}
 #reel:not(.filmstrip) .mediaActions button{flex:0 0 27px}
@@ -545,7 +600,9 @@ body:not(.more) :is(#reel,#historyTools){display:none}
 .list .assetView,.takeView{width:100%;display:grid;grid-template-columns:var(--thumb) minmax(0,1fr);grid-template-rows:auto auto minmax(25px,1fr);padding:8px 10px;gap:1px 10px;text-align:left;align-items:start;border-radius:0;color:var(--sub)}
 #reel .takeView:hover{background:transparent;color:white}
 .list .name,.takeLabel{font-size:.94rem;line-height:1.45}
-.takeTime{color:var(--sub);font-variant-numeric:tabular-nums;font-size:.91rem;overflow:hidden;text-overflow:ellipsis;align-self:center}
+.takeTime,.jobTiming{display:flex;color:var(--sub);font-variant-numeric:tabular-nums;font-size:.88rem;gap:5px;align-self:center}
+.takeTime time{color:#aaaeb2}
+.jobTiming{white-space:pre-wrap;align-self:stretch;font-size:.94rem}
 .list .thumb,.takePicture{grid-row:1/4;align-self:center;position:relative;overflow:hidden;display:grid;place-items:center;background:#141415;border-radius:2px;aspect-ratio:16/9;min-height:53px;width:100%}
 .tile .thumb:after,.takePicture:after{content:'';position:absolute;inset:0;box-shadow:inset 0 0 0 1px #ffffff14;border-radius:inherit;pointer-events:none}
 .assetView:hover .thumb:after,.takeView:hover .takePicture:after{box-shadow:inset 0 0 0 1px #ffffff80}
@@ -696,9 +753,10 @@ body:not(.superPage):is(.noLeft,.focus) #openLeftPanel,body:not(.superPage):is(.
 .sidebarHandle i,.sidebarHandle svg{width:12px;height:12px}
 @media(prefers-reduced-motion:reduce){.sidebarHandle{transition:none}}
 
-#pageSwitch{display:flex;align-items:center;gap:2px;margin-inline:6px}
-#pageSwitch button{padding-inline:13px;height:28px;color:var(--sub)}
-#pageSwitch [aria-pressed=true]{color:var(--ink);background:var(--sel);box-shadow:inset 0 -2px var(--accent)}
+#pageSwitch{display:grid;grid-template-columns:repeat(3,1fr);flex:none;gap:2px;margin-inline:6px;padding:2px;background:var(--field);border-radius:4px}
+#pageSwitch button{padding-inline:.75em;min-height:clamp(28px,3.15vh,36px);color:var(--sub)}
+#pageSwitch button[aria-pressed=false]:hover{background:var(--raised)}
+#pageSwitch button[aria-pressed=true]{background:#39444c;color:var(--ink)}
 .imagePage :is(#monitorModes,#videoPair,#duration,#soundRow,#forcedRow,.model-group label:has(#plan)),
 .imagePage #advanced label:has([data-key=shift],[data-key=schedule],[data-key=spark],[data-key=spectral],[data-key=audio],[data-key=video],[data-key=text]),
 .dedicatedImage :is(.model-group,#loraGroup){display:none}
@@ -706,19 +764,18 @@ body:not(.superPage):is(.noLeft,.focus) #openLeftPanel,body:not(.superPage):is(.
 #pictureAmount,#pictureScale{width:3.4em;text-align:right;font-variant-numeric:tabular-nums}
 #imageModes{height:100%}
 @media(max-width:950px){#pageSwitch{margin:0}#pageSwitch button{padding-inline:6px}}
-@media(max-width:440px){
+@media(max-width:500px){
  body>header{gap:2px;padding-inline:6px}
- #pageSwitch button{padding-inline:4px}
+ #pageSwitch button{padding-inline:4px;font-size:min(1rem,3.7vw)}
  #binProject{flex-shrink:1;padding-inline:3px;gap:4px}
  #binProject i:last-child{display:none}
 }
 
 /* Image workspace */
-body:not(.imagePage) :is(#pictureHistory,#pictureProgress,#imageTabs,#pictureStrip,#imageActions,#paintCurrent,#use span,.pictureDivider),
+body:not(.imagePage) :is(#pictureProgress,#imageTabs,#imageActions,#paintCurrent,#use span,.pictureDivider),
 .imagePage :is(.split,#leftPanel,#rightPanel,#openLeftPanel,#openRightPanel),
 .imagePage .monitor:not(:has(#media video,#media audio)) :is(.transport,.volumeCtrl,.controls),
-.imagePage .monitor:not(:has(#media img)) #paintCurrent,
-.imagePage .monitor:has(#pictureStrip[hidden]) #imageShelf{display:none!important}
+.imagePage .monitor:not(:has(#media img)) #paintCurrent{display:none!important}
 body.imagePage:not(.superPage) main{
  grid-template-columns:minmax(0,1fr) 4px var(--image-width,45%);
  grid-template-rows:var(--image-height,32%) 4px minmax(0,1fr);
@@ -737,7 +794,6 @@ body.imagePage:not(.focus):not(.imageLibrary) .inspector,body.imagePage.imageLib
 #imageWidth{grid-area:col;cursor:col-resize}
 #imageWidth:before{inset:0 -3px}
 #imageHeight{grid-area:row}
-#imageShelf{flex:0 0 4px}
 .imagePage .monitor>.bar,.imagePage .compose>.bar,.imagePage .inspectorBar{height:var(--bh);background:var(--bar);padding:0 10px;border-bottom:1px solid var(--line)}
 .imagePage #mediaName{display:block;position:static;transform:none;max-width:none;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .imagePage .monitor>.bar .fill:first-of-type{display:none}
@@ -789,6 +845,7 @@ body.imagePage:not(.focus):not(.imageLibrary) .inspector,body.imagePage.imageLib
 #negativePrompt{width:100%;height:100%;min-height:0;resize:none;border:0;border-radius:0;padding:4px 14px;line-height:1.5;background:var(--bank)}
 #negativePrompt:disabled{color:var(--dim);cursor:not-allowed}
 #imageActions .minor{padding:0;gap:6px;white-space:nowrap}
+#imageActions .promptActions{flex:1 0 auto}
 #imageActions #saved{display:flex;align-items:center;max-width:7em;overflow:hidden}
 body.generalMode #imageActions .minor{flex:1;min-width:0}
 @container (max-width:640px){
@@ -808,12 +865,10 @@ body.generalMode #imageActions .minor{flex:1;min-width:0}
 .monitor.sampling #clearPicture,.segmentMode .monitor #clearPicture{display:none}
 #clearPicture,#srClearPreview{flex:none}
 .imagePage .monitor>.bar .fill{display:none}
-.imagePage #pictureStrip button{cursor:pointer}
 .imagePage .inspector #genPanel label:has(#pictureDenoise),.imagePage .inspector #genPanel #pictureStack label:has(input){grid-template-columns:5em minmax(0,1fr) 4.5em}
 .imagePage .monitor #paintCurrent,.imagePage .monitor #use{color:var(--sub)}
 .imagePage .monitor #paintCurrent:hover,.imagePage .monitor #use:hover{color:var(--ink)}
 .imagePage .monitor #paintCurrent{margin-right:4px}
-.imagePage #pictureHistory span{pointer-events:none}
 .imagePage .monitor:fullscreen #pictureProgress{display:none}
 .imagePage .inspector .size-axis,.imagePage .inspector .size-presets{column-gap:10px}
 .imagePage #pictureStack{padding-top:0}.imagePage #pictureStack :is(input,select){min-width:0;width:100%}
@@ -833,16 +888,11 @@ body.generalMode #imageActions .minor{flex:1;min-width:0}
  .imagePage .actions{gap:0}
  .imagePage #imageModes button{padding-inline:6px}
 }
-#pictureHistory{display:flex;gap:7px;padding:0 4px;color:var(--sub);flex:none}
-.imagePage .monitor:not(:has(#media video,#media audio)) .leftsound{
- position:absolute;left:50%;transform:translateX(-50%);margin:0
-}
 .imagePage .player #dims{margin:0}
 .imagePage .player #paintCurrent{gap:5px}
 .imagePage #paintCurrent svg{display:none}
 .imagePage .monitor:fullscreen .player{justify-content:flex-end}
 .imagePage .player:has(#pictureProgress:not([hidden])) :is(.leftsound,.controls,.actions>:not(#fullscreen)){display:none}
-.imagePage .monitor:has(#media video,#media audio) #pictureHistory{display:none}
 @container(max-width:640px){
  .imagePage .player :is(#paintCurrent,#use) span{display:none}
  .imagePage .player #paintCurrent svg{display:block}
@@ -850,26 +900,12 @@ body.generalMode #imageActions .minor{flex:1;min-width:0}
 }
 @container(max-width:405px){
  .imagePage .player{padding-inline:4px}
- .imagePage .player #pictureHistory span{display:none}
  .imagePage .player :is(.actions button,.actions a){padding-inline:3px}
  .imagePage .player #dims{font-size:11px}
 }
-#pictureHistory[aria-expanded=false] svg{transform:rotate(-90deg)}
-#pictureHistory[aria-expanded=true] svg{transform:rotate(90deg)}
-#pictureStrip{display:flex;gap:7px;padding:8px 12px;background:var(--panel);overflow:auto hidden;flex:0 0 var(--image-shelf,90px)}
-#pictureStrip:empty{display:none}
-.imagePage .monitor:has(#pictureStrip:empty) #imageShelf{display:none}
-#pictureStrip .pictureEntry{position:relative;flex:none;height:100%;aspect-ratio:1.24}
-#pictureStrip .pictureDelete{position:absolute;right:3px;top:3px;width:22px;height:22px;min-height:0;padding:0;background:#161617df;color:#eee}
-#pictureStrip .pictureDelete:hover{background:#493433;color:#ffb6ac}
-#pictureStrip .pictureDelete svg{width:14px;height:14px}
-#pictureStrip button[data-file]{width:100%;height:100%;padding:2px;background:#171718;border:1px solid transparent}
-#pictureStrip img{width:100%;height:100%;object-fit:contain;pointer-events:none}
-#pictureStrip button:hover{border-color:var(--sub)}
-#pictureStrip button.current{border-color:var(--accent);background:var(--sel)}
 body.imagePage.focus:not(.superPage) main{grid-template-columns:1fr;grid-template-rows:1fr;grid-template-areas:"result"}
 body.imagePage.expand:not(.superPage) main{grid-template-columns:1fr;grid-template-rows:1fr;grid-template-areas:"prompt"}
-.imagePage.focus :is(.compose,#imageWidth,#imageHeight,#imageShelf),.imagePage.expand :is(.inspector,.bin,#imageWidth,#imageHeight,#imageShelf){display:none!important}
+.imagePage.focus :is(.compose,#imageWidth,#imageHeight),.imagePage.expand :is(.inspector,.bin,#imageWidth,#imageHeight){display:none!important}
 .monitorProgress{display:flex;align-items:center;justify-content:center;gap:1.5ch;min-width:0;flex:1;margin:0 12px;color:#dddcd8;font:.95rem Consolas,monospace;white-space:nowrap}
 .monitorProgress code{font:inherit;display:flex;min-width:0;overflow:hidden;color:#c5d1d1}
 .monitorProgress code b{font-weight:400;display:block;width:1ch;text-align:center}
@@ -897,28 +933,37 @@ body.imagePage.expand:not(.superPage) main{grid-template-columns:1fr;grid-templa
 #maskEditor #maskApply:hover{background:#cbd7de}
 #maskEditor #maskClear:hover{color:#ffa6a6}
 
-#freeMemory{gap:6px;align-items:center;color:var(--sub);font-size:.92rem;line-height:18px}
-#freeMemory:enabled:hover{color:var(--ink)}
-#freeMemory i,#freeMemory svg{width:18px;height:18px}
-@media(max-width:1260px){#freeMemory span{display:none}}
+:is(#loadModel,#freeMemory){gap:6px;align-items:center;color:var(--sub);font-size:.92rem;line-height:18px}
+:is(#loadModel,#freeMemory):enabled:hover{color:var(--ink)}
+:is(#loadModel,#freeMemory) :is(i,svg){width:18px;height:18px}
+@media(max-width:1260px){:is(#loadModel,#freeMemory) span{display:none}}
 .dock .bar footer{background:transparent;min-width:0;gap:12px;white-space:nowrap;flex:none;order:0;padding-inline:10px;border-inline:1px solid var(--line)}
+.dock .bar #performanceQuick{gap:inherit;font-variant-numeric:tabular-nums;padding:0 4px}
+#performanceQuick[aria-expanded="true"]{background:var(--sel);color:var(--ink)}
+#performanceQuick[aria-expanded="true"] i{color:var(--accent)}
+#performanceQuick span:empty{display:none}
 .dock .bar #latest{flex:0 1 auto}
 .dock .bar #online{max-width:19em;overflow:hidden;text-overflow:ellipsis}
 .dock .bar #logChoice{max-width:20vw}
-body:not(.imagePage) :is(#pictureFilter,#pictureClear),.monitor:fullscreen :is(#pictureFilter,#pictureClear){display:none!important}
 body.generalMode #imageActions{justify-content:flex-end}
 body.generalMode #imageActions .name-group{display:none!important}
-#pictureHistory{order:-3}#pictureFilter{order:-2}#pictureClear{order:-1;margin-right:auto}
-@container(max-width:490px){.imagePage .player #pictureHistory span{display:none}}
 body.generalMode:not(.imagePage) .name-group{display:none!important}
-#pictureFilter.on,#historyFilter.on{color:var(--accent)}
+#historyFilter.on{color:var(--accent)}
 #exitProject{color:var(--accent)}
 #historyOptions{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 #historyOptions select{min-width:0;width:100%}
-@media(max-width:1550px){.dock footer #device,.dock footer svg{display:none}}
+@media(max-width:1550px){.dock footer #device{display:none}}
+@media(max-width:1450px){.dock:has(#logMode:not([hidden])) footer #meter{display:none}}
+@media(max-width:1340px){.dock #tools button{padding-inline:8px}.dock #logMode span{display:none}}
+@media(max-width:1180px){.dock:has(#logMode:not([hidden])) footer #memory{display:none}}
 @media(max-width:1260px){.dock footer #version,.dock footer #meter{display:none}.dock .bar footer{gap:7px}}
-@media(max-width:1000px){.dock .bar #latest,.dock footer #usage{display:none}}
-@media(max-width:780px){.dock .bar footer #memory,.dock .bar footer #online{display:none}.dock .bar footer{padding:0;border:0}}
+@media(max-width:1000px){.dock .bar #latest,.dock footer #memory{display:none}}
+@media(max-width:780px){.dock footer #online{display:none}.dock .bar footer{padding-inline:3px;gap:4px}}
+@media(max-width:500px){
+ .dock footer #gpuTemp{display:none}
+ .dock .bar #logChoice{flex:0 1 27vw;max-width:27vw}
+}
+@media(max-width:350px){.dock footer #usage{display:none}}
 
 #srProgress{flex:none;min-height:var(--bh);background:var(--bar);margin:0}
 .player:has(#videoProgress:not([hidden])) :is(.leftsound,.controls,.actions>:not(#fullscreen)){display:none}
@@ -930,14 +975,14 @@ body.generalMode:not(.imagePage) .name-group{display:none!important}
 #taskHeading{display:flex;align-items:center;min-width:0;gap:12px;flex:1}
 #taskHeading span:first-child{color:var(--ink);max-width:65%}
 #taskHeading span:nth-child(2){color:var(--accent);white-space:nowrap}
-.monitor.reviewing>.bar>:not(#taskHeading),.monitor.reviewing .transport,
+:is(.monitor,.srMonitor).reviewing>.bar>:not(#taskHeading),.srMonitor.reviewing #srStage,.monitor.reviewing .transport,
 .monitor.reviewing .player>:not(.monitorProgress),.monitor.reviewing:not(:has(.monitorProgress:not([hidden]))) .player,
 .monitor.reviewing:not(:has(#sampleFrame:not([hidden]))) #stage{display:none!important}
-.monitor.reviewing #taskPreview{flex:1;min-height:0}
+:is(.monitor,.srMonitor).reviewing #taskPreview{flex:1;min-height:0}
 .monitor.reviewing:has(#sampleFrame:not([hidden])) #taskPreview{flex:0 1 clamp(108px,32%,240px);border-top:1px solid var(--edge)}
 .monitor.reviewing:fullscreen>.bar{display:flex}
-@media(max-width:1140px){.dock:has(#historyTools:not([hidden])) footer #usage{display:none}}
-@media(max-width:640px){.dock:has(#historyTools:not([hidden])) footer{display:none}.dock #historyTools button{padding-inline:4px}}
+@media(max-width:1140px){.dock:has(#historyTools:not([hidden])) footer #memory{display:none}}
+@media(max-width:640px){.dock #historyTools button{padding-inline:4px}}
 .monitorProgress span{overflow:hidden;text-overflow:ellipsis}
 /* H3 prompt tools */
 .h3Input{position:relative;min-width:0;min-height:0}
@@ -954,8 +999,9 @@ body.generalMode:not(.imagePage) .name-group{display:none!important}
 .h3Zoom:hover :is(img,video){outline:1px solid var(--accent);outline-offset:-1px}
 .h3Shot .h3Mentions{display:flex;flex-wrap:wrap;gap:4px;background:var(--field);padding:5px}
 .h3Mentions button[aria-selected=true]{background:var(--sel)}
-.h3Tools,.h3Meta,.h3Foot,.h3Search,.h3Shot{display:flex;align-items:center;gap:6px}
-.h3Tools{color:var(--sub);gap:2px;font-size:.95rem}
+.h3Meta,.h3Foot,.h3Search,.h3Shot{display:flex;align-items:center;gap:6px}
+.compose #modes{min-width:0;overflow-x:auto;scrollbar-width:none}
+.compose [data-template]{height:28px;line-height:1}
 #sgCaption{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #h3Picker{position:fixed;z-index:90;background:var(--panel);border:1px solid var(--edge);border-radius:5px;box-shadow:0 6px 22px #0007;width:min(358px,94vw);height:min(312px,52vh);padding:6px;display:flex;flex-direction:column}
 .h3Search{padding-bottom:6px}
@@ -1058,4 +1104,4 @@ body.generalMode:not(.imagePage) .name-group{display:none!important}
 .h3Foot button{padding:0 15px;min-height:32px}
 #h3Alert:empty{display:none}
 #h3Alert{color:#e0afa1;max-height:3em;overflow:auto;overflow-wrap:anywhere}
-@container (width < 520px){.h3Tools{gap:0}.h3Tools button{padding:0 4px}.minor:has(.h3Tools:not([hidden])){padding-left:4px;gap:3px}}
+@container (width < 520px){.compose .minor{padding-inline:4px;gap:3px}.bar [data-template]{padding-inline:4px}}

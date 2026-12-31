@@ -3,13 +3,18 @@ window.h3PromptUI=(()=>{
  const T=(zh,en)=>englishUI?en:zh
  const main=$('#prompt'),clip=$('#sgPrompt')
  const context=el=>el===clip?segmentsUI.promptContext():null
- const supported=()=>!isImagePage()&&['ref','text','frames'].includes(d.mode)&&!d.pro?.shots?.length&&!d.pro?.tool
- const local=T('H3 模板','H3 template')
+ const supported=el=>!isImagePage()&&(el===clip||(['ref','text','frames'].includes(d.mode)&&!d.pro?.shots?.length&&!d.pro?.tool))
+ const template=document.createElement('button')
+ template.dataset.template=''
+ template.hidden=true
+ template.textContent=T('H3 模板','H3 template')
+ template.onclick=()=>edit(activePrompt())
+ $('#editor').before(template)
  const popup=document.createElement('div')
  popup.id='h3Picker';popup.hidden=true
  popup.setAttribute('data-raw','')
  document.body.append(popup)
- const bars=new Map(),undo=new WeakMap()
+ const reverts=new Map(),undo=new WeakMap()
  let picker
  function close(){
   if(picker)picker.el.removeAttribute('aria-controls')
@@ -110,7 +115,7 @@ window.h3PromptUI=(()=>{
     const clean=value.slice(0,start)+value.slice(end)
     if(old?.trim()&&old!==clean){
      replace(el,clean,start)
-     say(T('全能参考已有草稿，请切换后添加素材','There is an existing reference draft. Switch to it to add assets.'))
+     say(T('请先切换到「全能参考」','Switch to References first'))
      return
     }
     set({prompt:clean})
@@ -126,7 +131,7 @@ window.h3PromptUI=(()=>{
   }
  }
  function open(el,start,end,query,button=false){
-  if(!supported()||el.disabled||(!context(el)&&d.mode==='frames'))return
+  if(!supported(el)||el.disabled||(!context(el)&&d.mode==='frames'))return
   close()
   picker={el,start,end,query,pid:live.pid,row:context(el)?.row,value:el.value}
   popup.innerHTML='<div class="h3Search"><input aria-label="'+T('搜索素材','Find assets')+'" placeholder="'+T('搜索素材','Find assets')+'"><select aria-label="'+T('图片用途','Image role')+'">'+
@@ -160,14 +165,17 @@ window.h3PromptUI=(()=>{
  document.addEventListener('pointerdown',e=>{if(!popup.contains(e.target))close()},true)
  window.addEventListener('resize',close)
  function refresh(){
-  for(const [el,bar] of bars){
-   bar.hidden=!supported()
+  const target=activePrompt()
+  template.hidden=!supported(target)
+  template.disabled=target.disabled
+  for(const [el,revert] of reverts){
+   const hidden=!supported(el)
    const corner=el.parentElement.querySelector('[data-mention]')
-   corner.hidden=bar.hidden||el===main&&d.mode==='frames'
+   corner.hidden=hidden||el===main&&d.mode==='frames'
    corner.disabled=el.disabled
    const previous=undo.get(context(el)?.row||el)
-   bar.querySelector('[data-revert]').hidden=!previous||previous.pid!==live?.pid||previous.result!==el.value
-   for(const b of bar.children)b.disabled=el.disabled
+   revert.hidden=hidden||!previous||previous.pid!==live?.pid||previous.result!==el.value
+   revert.disabled=el.disabled
   }
   if(picker&&(picker.el.value!==picker.value||picker.pid!==live.pid||picker.row!==context(picker.el)?.row))close()
  }
@@ -178,12 +186,11 @@ window.h3PromptUI=(()=>{
    min:long||d.mode==='frames'?5:2,
    write:n=>set(long?{pro:{...d.pro,longFrames:String(n)}}:{frames:n},true)}
  }
- function setup(el,parent){
-  const bar=document.createElement('span')
-  bar.className='h3Tools';bar.hidden=true;bar.setAttribute('data-raw','')
-  bar.innerHTML='<button data-template>'+local+'</button><button data-revert hidden>'+T('撤销','Undo')+'</button>'
-  parent.insertBefore(bar,parent.querySelector('.fill'))
-  bars.set(el,bar)
+ function setup(el){
+  const bar=el===clip?$('#sgFields .minor'):$('#promptFooter')
+  bar.querySelector('.promptStatus').insertAdjacentHTML('beforeend','<button data-revert hidden>'+T('撤销','Undo')+'</button>')
+  const revert=bar.querySelector('[data-revert]')
+  reverts.set(el,revert)
   const wrap=document.createElement('div'),corner=document.createElement('button')
   wrap.className='h3Input'
   corner.dataset.mention='';corner.hidden=true;corner.textContent='@'
@@ -193,8 +200,7 @@ window.h3PromptUI=(()=>{
    const m=mentionMatch(el)
    open(el,el.selectionStart-(m?m[1].length+1:0),el.selectionEnd,m?.[1]||'',true)
   }
-  bar.querySelector('[data-template]').onclick=()=>edit(el)
-  bar.querySelector('[data-revert]').onclick=()=>{
+  revert.onclick=()=>{
    const key=context(el)?.row||el,previous=undo.get(key)
    if(previous?.pid===live.pid&&previous.result===el.value){
     const t=timeline(context(el))
@@ -215,15 +221,15 @@ window.h3PromptUI=(()=>{
  }
  function refMention(index,segment=false){
   const el=segment?clip:main
-  if(!supported()||!el||el.disabled)return
+  if(!el||!supported(el)||el.disabled)return
   const r=targetRefs(el)[index]
   if(!r)return
   const m=mentionMatch(el)
   close()
   insertAsset(el,{a:item(r.file)||r,r},el.selectionStart-(m?m[1].length+1:0),el.selectionEnd)
  }
- function refCorner(index){
-  return supported()?'<button class="h3At" aria-label="'+T('引用素材 ','Mention asset ')+(index+1)+'">@</button>':''
+ function refCorner(index,segment=false){
+  return supported(segment?clip:main)?'<button class="h3At" aria-label="'+T('引用素材 ','Mention asset ')+(index+1)+'">@</button>':''
  }
  // Split only known H3 fields. Unrecognized content remains editable as text.
  function unpack(source){
@@ -672,7 +678,7 @@ window.h3PromptUI=(()=>{
   const seconds=n=>+(n/clock.fps).toFixed(4)
   const durationLabel=c?T('本段时长','Clip duration'):T('视频总时长','Video duration')
   const sections=full?[['summary',T('内容概述','Summary')],['retention_analysis',T('保留要求','Retention')]]:[]
-  modal(local,'<section id="h3Edit" data-raw>'+
+  modal(template.textContent,'<section id="h3Edit" data-raw>'+
    '<div class="h3Work">'+(full?'<section id="h3Sources"></section><section id="h3People"></section>':'')+'<div class="h3Script">'+
    '<div class="h3Meta"><b>'+T('分镜','Shots')+'</b><span class="fill"></span><label>'+durationLabel+
    ' <input id="h3Duration" type="number" step="any" required min="'+seconds(clock.min)+'" max="'+seconds(2147483629)+'" value="'+seconds(clock.frames)+'"'+(clock.write?'':' readonly')+'> s</label></div>'+
@@ -945,8 +951,8 @@ window.h3PromptUI=(()=>{
    if(applied!==clock.frames)clock.write?.(applied)
   }
  }
- setup(main,$('.compose .minor'))
- if(clip)setup(clip,$('#sgEditor .bar'))
+ setup(main)
+ if(clip)setup(clip)
  if(live)refresh()
  return {refresh,refMention,refCorner}
 })()

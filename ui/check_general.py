@@ -174,8 +174,22 @@ def check():
             p.wait_for_selector('#previewNotice',state='hidden')
             p.click('#imagePage')
             p.wait_for_selector('.imagePage #media:empty')
-            p.click('#pictureStrip button')
+            p.click('#tools [data-tab="history"]')
+            assert p.locator('#reel.filmstrip .take img').is_visible()
+            assert p.locator('#recordCount').inner_text()=='1'
+            assert p.locator('#reel [data-show]').get_attribute('data-file')==key+'.png'
+            assert p.locator('#reel [data-show]').get_attribute('draggable')=='true'
+            p.click('#historyLayout')
+            assert p.locator('#reel:not(.filmstrip) .takeTime').is_visible()
+            p.click('#reel [data-show]')
             p.wait_for_selector('.imagePage #media img')
+            assert p.locator('#reel .take.current').count()==1
+            p.click('#reel [data-detail]')
+            p.wait_for_selector('#retryJob')
+            p.click('#close')
+            p.click('#reel [data-show]',button='right')
+            p.wait_for_selector('#sendSuper')
+            p.click('#close')
             assert p.locator('#previewParams').is_hidden()
             assert not p.is_visible('#fullscreen') and not p.is_visible('#fit')
             img=p.locator('#media img')
@@ -215,11 +229,13 @@ def check():
             p.wait_for_function('()=>!isImagePage()')
             assert p.locator('#entry .minor #clear').is_visible()
             p.wait_for_selector('#media #browse')
+            assert not p.locator('#reel .take img').count()
             p.click('#imagePage')
             p.wait_for_selector('.imagePage #media:empty')
             assert p.locator('#media video, #media audio').count()==0
             assert not any(m['name']=='rejected.png' for m in d.project['media'])
-            p.click('#pictureStrip button')
+            p.click('#reel:not(.filmstrip) [data-show]')
+            p.click('#historyLayout')
             p.wait_for_selector('#media img')
             p.select_option('#pictureLora','a.safetensors')
             p.select_option('#pictureLora1','b.safetensors')
@@ -458,12 +474,15 @@ def check():
             p.wait_for_function('()=>!live.running')
             assert not p.locator('.monitorProgress:not([hidden])').count()
             p.click('#imagePage')
-            p.click('#pictureStrip .pictureDelete')
+            p.click('#tools [data-tab="history"]')
+            p.hover('#reel .take')
+            p.click('#reel [data-dismiss]')
             assert not p.is_checked('#recycleVideos')
             p.click('#keepHistory')
-            p.click('#pictureStrip .pictureDelete')
+            p.hover('#reel .take')
+            p.click('#reel [data-dismiss]')
             p.click('#doClear')
-            p.wait_for_selector('#pictureStrip .pictureEntry',state='detached')
+            p.wait_for_selector('#reel .take',state='detached')
             assert (folder/name).is_file()
             # Two different workflows output PNG files. Completing either must not replace the other.
             switch('upscale')
@@ -493,7 +512,8 @@ def check():
             p.wait_for_function('()=>!!live&&!srPage.hidden&&!!srSource')
             assert p.evaluate('()=>!srActive&&!showing')
             assert switch('image')==''
-            p.click('#pictureStrip button')
+            p.click('#tools [data-tab="history"]')
+            p.locator('#reel [data-show]').first.click()
             p.wait_for_selector('#media img')
             p.evaluate('()=>flush()')
             p.reload()
@@ -501,9 +521,12 @@ def check():
             assert p.evaluate('()=>!!d.view&&!showing')
             # Clear only checked statuses, scoped to the page, project and active filters.
             def history_job(n,status,params,owner='general',day='19'):
-                ident=f'H3_202612{day}_030000_{n:06d}'
+                # Enqueued on the 18th, but still running at midnight. Filter
+                # on the same local completion date shown in the card.
+                ident=f'H3_20261218_235955_{n:06d}'
+                end=time.mktime((2026,12,int(day),0,0,5,0,0,-1))
                 with s.lock:
-                    s.persist(dict(id=ident,pid=owner,status=status,start=1,end=2,
+                    s.persist(dict(id=ident,pid=owner,status=status,start=end-10,end=end,
                                    params=params,outputDir=str(folder),label=status))
                 return ident
             lost=history_job(1,'done',params)
@@ -518,7 +541,7 @@ def check():
                 return p.locator(f'#workspaceDialog[open] #historyGroups input[value="{status}"]')
             def cleared():
                 return set(d.db['clearedHistory']['general'])
-            p.click('#pictureClear')
+            p.click('#clearHistory')
             group('all').wait_for()
             assert p.is_disabled('#doClear') and group('cancelled').is_disabled()
             assert group('error').locator('..').locator('.count').inner_text()=='1'
@@ -535,22 +558,25 @@ def check():
             p.wait_for_function("id=>historyJobs().some(j=>j.id===id&&j.status==='done')",arg=lost)
             assert cleared()=={key}
             restored.unlink()
-            p.click('#pictureClear')
+            p.click('#clearHistory')
             group('missing').check()
             group('error').check()
             p.click('#doClear')
             p.wait_for_function('id=>!historyJobs().some(j=>j.id===id)',arg=lost)
             assert cleared()=={key,lost,failed}
-            assert p.locator('#pictureStrip .pictureEntry').count()==2
-            p.click('#pictureClear')
+            assert p.locator('#reel .take').count()==2
+            assert all('耗时' in line for line in p.locator('#reel .takeTime').all_text_contents())
+            p.click('#clearHistory')
             group('done').check()
             assert not p.is_checked('#recycleVideos')
             p.click('#doClear')
-            p.wait_for_selector('#pictureStrip .pictureEntry',state='detached')
+            p.wait_for_selector('#reel .take',state='detached')
             assert (folder/image).is_file() and (folder/scaled).is_file()
             assert queued not in cleared() and not d.db['clearedHistory'].get(pid)
             switch('video')
             p.click('#tools [data-tab="history"]')
+            p.wait_for_selector('#reel .takeTime time')
+            assert '12/19 00:00' in p.locator('#reel .takeTime time').all_text_contents()
             p.click('#historyFilter')
             p.select_option('#dateFilter','2026-12-19')
             p.click('#filterApply')

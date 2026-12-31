@@ -7,8 +7,8 @@ Start the workspace and use its MCP tools directly. Click **Agent** to copy the 
 1. Call `tela_status` for the project ID (`pid`), revision (`rev`) and active jobs. Check the queue before submitting.
 2. Use `tela_read` with `resource="draft"` and `paths=["prompt","refs"]` to read only what you need. List `assets` before using `tela_import` for new media.
 3. Send the current `pid` and `rev` with writes. For draft edits, use `tela_write` with `operation="edit"` and only changed fields in `data.changes`. Use the returned revision or refresh with `tela_status`. On conflict, reread affected fields and preserve user edits.
-4. Use `operation="check"` for preflight alone. Only when the user requests generation, use `operation="render"` with optional `data.changes` to apply changes, preflight and submit in one call. Save the returned job ID. To avoid duplicates, assign a unique string to `data.requestId` for each submission. Check the queue and history after a timeout. Retry with the same request ID and payload.
-5. Call `tela_wait` with the job `id` or segment `group`. Set `seconds` below the client's tool timeout. On timeout or reconnect, resume waiting with the same ID. Stopping a wait leaves rendering active.
+4. Put proposed draft fields in `data.changes`. Use `operation="check"` to validate them without saving. Only when the user requests generation, use `operation="render"` to validate, save and submit. Omit changes to use the current draft. Save the returned job ID. Assign a unique `data.requestId` per submission and retry with the same request ID and payload. The `history` and `tasks` resources list uncleared jobs in the current project.
+5. Call `tela_wait` with the project `pid` and job `id` or segment `group`. Set `seconds` below the client's tool timeout. On timeout or reconnect, resume with the same ID and original project `pid`. Stopping a wait leaves rendering active.
 
 For reference edits set `forceAudio=true` to keep the original audio. An explicit `pro.audioFile` selects the soundtrack. To start a new take at clip 3, pass `cutBefore:[2]` at the top level of the segment start data. Read the returned task or group `status` and `error` even when the MCP call succeeds.
 
@@ -32,8 +32,8 @@ Pass `--agent Studio --project PROJECT_ID --rev REVISION` with changes. Use `ass
 
 1. 先用 `tela_status` 查看项目 `pid`、版本 `rev` 和队列。用 `tela_read` 传 `resource="draft"` 和 `paths=["prompt","refs"]` 即可一起读取提示词和参考素材。缺少的素材用 `tela_import` 导入。
 2. 写入时附上最新的 `pid` 和 `rev`。用 `tela_write` 的 `edit` 只修改变化的字段。发生冲突时重读相关字段，保留用户修改。
-3. 只需预检时用 `check`。用户要求生成时，可在 `render` 中附上 `data.changes`，一次完成修改、预检和提交。可为每次提交设置唯一字符串 `data.requestId` 防止重复生成。提交超时先查队列和历史，重试时沿用原请求编号和参数。
-4. 用 `tela_wait` 等待任务 `id` 或分段组 `group`。将 `seconds` 设为小于客户端工具超时的值。等待超时或断线后，沿用原编号继续等待。停止等待不会取消生成。
+3. 草稿改动放在 `data.changes` 中，省略时使用当前草稿。`check` 只预检，保留原草稿。用户要求生成时用 `render`，预检通过后更新草稿并提交。每次提交可设置唯一字符串 `data.requestId` 防止重复生成，重试时沿用原请求编号和参数。`history` 和 `tasks` 只列出当前项目未清除的记录。
+4. 用 `tela_wait` 传入所属项目 `pid` 和任务 `id` 或分段组 `group`。将 `seconds` 设为小于客户端工具超时的值。等待超时或断线后，沿用原编号和原项目 `pid` 继续等待。停止等待不会取消生成。
 
 参考替换用 `forceAudio=true` 沿用原声，指定的 `pro.audioFile` 优先。第 3 段需要切镜时，在分段 start 的 data 顶层传 `cutBefore:[2]`。MCP 调用成功后，仍需检查任务或分段组的 `status` 和 `error`。
 

@@ -15,7 +15,9 @@ html:lang(en) body:not(.imagePage) #mediaName{max-width:max(0px,100% - 62rem)}
  .monitor>.bar{overflow-x:auto;scrollbar-width:none}
  #videoPair{min-width:9rem}
 }
-.segmentMode .monitor>:is(#stage,.transport,.player),.segmentMode .monitor :is(#guide,#fit,#mediaName,#livePreview){display:none!important}
+.segmentMode:not(.segmentPreview) .monitor>:is(#stage,.transport,.player),.segmentMode .monitor :is(#guide,#fit,#mediaName,#livePreview){display:none!important}
+.segmentPreview #segmentsView{order:1;flex:none;padding-top:6px}
+.segmentPreview :is(#sgStrip,#sgRuler),.monitor.reviewing #segmentsView{display:none!important}
 #segmentsView{display:flex;flex-direction:column;gap:9px;flex:1;min-height:0;padding:0 10px 7px;background:#202021}
 #sgStrip,#sgStrip header,#segmentsView footer,#segmentsPanel div,#segmentsPanel label,#sgRuler{display:flex;align-items:center;gap:9px}
 #sgStrip{flex:1;min-height:0;align-items:stretch;gap:4px}
@@ -99,13 +101,16 @@ html:lang(en) #refs div.ref[data-source] span:after{content:' Clip source'}
 #sgStrip>button:enabled{color:var(--ink);background:var(--bar)}
 #sgJump{background:var(--field);color:var(--ink);max-width:100%;min-width:0;padding:4px}
 
-.compose.clipEditing>:not(#sgEditor),body:not(.segmentMode) #sgReturn{display:none!important}
+.compose.clipEditing :is(#entry,#modes,#imageActions),body:not(.segmentMode) #sgPromptTabs,.compose:not(.clipEditing) #sgCaption{display:none!important}
+#sgPromptTabs{flex:none}
+.segmentMode .compose #modes{height:75%;margin-left:4px;padding-left:8px;border-left:1px solid var(--edge);scrollbar-width:thin}
+.segmentMode .compose #modes button{padding-inline:8px;border-radius:3px}
+.segmentMode .compose #modes button.on{background:var(--sel)}
+.segmentMode .compose #modes button.on:after{display:none}
 #sgEditor{display:flex;flex-direction:column;flex:1;min-height:0}
-#sgEditor .bar{padding-inline:12px;flex:none}
-#sgCaption{font-weight:500;color:var(--ink);font-variant-numeric:tabular-nums}
-#sgFields{display:grid;flex:1;min-height:0;grid-template-columns:clamp(108px,20%,240px) minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
-#sgPictures{border-right:1px solid var(--line);padding:10px;overflow:auto;display:flex;flex-direction:column;align-items:center;gap:7px}
+#sgCaption{font-variant-numeric:tabular-nums}
+#sgFields{display:grid;flex:1;min-height:0;grid-template-rows:minmax(0,1fr) 28px;background:#222223}
+#sgPictures{grid-row:1/-1;border-right:1px solid var(--line);padding:10px;overflow:auto;display:flex;flex-direction:column;align-items:center;gap:7px}
 #sgPictures .ref button{opacity:1;background:#141414c9;position:absolute}
 #sgFields .h3Input:has([data-mention]:not([hidden])) #sgPrompt{padding-right:40px}
 #sgAddImage{width:100%;max-width:158px;min-height:36px;border:1px dashed #535355;color:var(--sub)}
-#sgPrompt{width:100%;height:100%;min-height:0;resize:none;background:transparent;line-height:1.68;border:0;padding:10px 15px;font-size:1.06rem}

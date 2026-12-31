@@ -348,7 +348,7 @@ def settings(s):
                 loraGates=compat.supports(s,'lora-gates'),serveImagePreview=compat.supports(s,'serve-image-preview'),
                 servePreview=compat.supports(s,'serve-preview'),previewSupported=compat.supports(s,'preview'),imagePreviewSupported=compat.supports(s,'preview'),sparkSupported=compat.supports(s,'spark'),
                 spectralSupported=compat.supports(s,'spectral'),spectralSpeed=compat.supports(s,'spectral-speed'),serveLoraSupported=compat.supports(s,'serve-lora'),
-                residentSupported=compat.supports(s,'resident'),detected=bool(getattr(s,'CAPS',None)),queueNext=True)
+                manualLoad=compat.supports(s,'start-free'),residentSupported=compat.supports(s,'resident'),detected=bool(getattr(s,'CAPS',None)),queueNext=True)
 def latent_output(p):
     x=p.get('pro',{})
     return p.get('mode') in ('text','ref','frames','extend','dub') and not x.get('tool') and x.get('latentOutput')=='safetensors'
@@ -756,8 +756,29 @@ def initialize(s,desk):
 def catalog_module():
     import catalog
     return catalog
+def load_args(s,draft):
+    """Build only the service configuration, without requiring media or a prompt."""
+    import runtime
+    x=draft.get('pro',{})
+    message='当前模式不支持手动加载'
+    need(compat.supports(s,'start-free') and not latent_output(draft)
+         and x.get('tool') in (None,'','still','image','ideogram')
+         and (x.get('tool')!='ideogram' or compat.supports(s,'serve-image-preview'))
+         and runtime.use_service({'params':draft},s),message)
+    # These fields affect model resolution and the service launch signature.
+    keys=('tool','checkpoint','pictureVae','pictureText','pictureQuant','pictureLora',
+          'pictureLoras','pictureStrength','pictureGate','image-vae','extraLoras',
+          'loraGate','window-frames','shift','knots','renderOptions')
+    draft.update(mode='text',prompt='preload',refs=[],forceAudio=False,sound=False,
+                 pro={k:x[k] for k in keys if k in x})
+    args=s.build(draft,'preload',s.scan())
+    preview='--preview' in args and args[args.index('--preview')+1]!='off'
+    need(runtime.use_service({'params':draft},s,preview),message)
+    return args
+
 def ops(desk,p,who):
     s=desk.s
+    if p.get('act')=='load':return desk.load_model(p,who)
     with s.lock:
         desk.ensure(p,who)
         a=p['act'];pr=desk.project;pid=desk.db['current']
@@ -839,6 +860,7 @@ def ops(desk,p,who):
             checkrev()
             return dict(path=archive(desk,who,None if a=='export' else p['name']))
         if a=='engine':
+            need(not getattr(desk,'loading_model',False),'正在装载模型')
             opts=validate(p['options'],True)
             need(p.get('base',{})==desk.db.get('engine',{}),'设置已变化，请重新打开')
             if compat.supports(s,'resident'):opts.setdefault('resident','serve')
@@ -960,6 +982,7 @@ def ops(desk,p,who):
                     if target and target not in folders:folders.append(target)
             desk.record(who,'整理素材',target or '未归档')
         elif a=='release':
+            need(not getattr(desk,'loading_model',False),'正在装载模型')
             need(not s.active and not getattr(desk,'decoding_chain',None),'有任务运行中')
             import runtime
             runtime.release()

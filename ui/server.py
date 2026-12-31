@@ -593,7 +593,7 @@ class Handler(BaseHTTPRequestHandler):
         who='手动' if client in ('','manual') else client
         if who!='手动' or client=='手动':
             check(who not in ('手动','系统','Tela') and re.fullmatch(r'[\w .@+()-]{1,40}',who),'客户端名称无效')
-        if not post and path in ['/','/app.js','/h3_prompt.js','/locale.js','/wipe.js','/poster.js','/style.css','/studio.js','/latents.js','/studio.css','/segments.css','/segments.js','/agent_bridge.js']:
+        if not post and path in ['/','/app.js','/diagnostics.js','/h3_prompt.js','/locale.js','/wipe.js','/poster.js','/style.css','/studio.js','/latents.js','/studio.css','/segments.css','/segments.js','/agent_bridge.js']:
             name=path[1:] or 'index.html'
             return self.send((HERE/name).read_bytes().replace(b'__KEY__',TOKEN.encode()),{'html':'text/html','css':'text/css','js':'application/javascript'}[name.split('.')[-1]])
         if not post and re.fullmatch('/(clip|input)/[a-zA-Z0-9_]+[.][a-z0-9]+',path):
@@ -692,10 +692,14 @@ class Handler(BaseHTTPRequestHandler):
             check(0<n<(64*1024*1024 if path in ('/api/edit','/api/studio','/api/segments','/api/ui','/api/h3-prompt') else 300000),'请求大小无效')
             p=json.loads(self.rfile.read(n))
             if desk:
+                if path=='/api/agent-read':
+                    import tela_mcp
+                    return self.send(tela_mcp.read_project(desk,p))
                 if path=='/api/agent-wait':
                     import agent_tasks
                     return self.send(agent_tasks.wait(desk,p,self.connection))
-                if path=='/api/agent-render':return self.send(desk.agent_render(p,who))
+                if path in ('/api/agent-render','/api/agent-check'):
+                    return self.send(desk.agent_render(p,who,dry=path=='/api/agent-check'))
                 if path=='/api/h3-prompt':
                     desk.ensure(p,who)
                     check(who=='手动','请在工作台使用提示词工具')

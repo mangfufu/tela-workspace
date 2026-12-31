@@ -12,11 +12,11 @@ from urllib.request import Request, urlopen
 WORKSPACE = 'mangfufu/tela-workspace'
 ENGINE = 'sfumato-ai/tela'
 # Bump with each Workspace release. Git checkouts and ZIP installs use the same version.
-WORKSPACE_VERSION = 'v0.6.4'
+WORKSPACE_VERSION = 'v0.6.5'
 GITHUB_TIMEOUT = 20
 _cache_lock = threading.Lock()
 _cache = {}
-VERSION = re.compile(r'(?<![\w.])v?(\d+)\.(\d+)\.(\d+)(?![\w.\-+])')
+VERSION = re.compile(r'(?<![\w.])v?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?![\w.\-+])')
 
 
 def github(repo, endpoint):
@@ -30,7 +30,7 @@ def github(repo, endpoint):
 
 def parse_version(value):
     match = VERSION.search(value)
-    return tuple(map(int, match.groups())) if match else None
+    return tuple(map(int, match.groups('0'))) if match else None
 
 
 def check_release(repo, installed):

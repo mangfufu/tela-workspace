@@ -175,7 +175,9 @@ Click a project name to switch projects or its folder icon to browse files. To c
 <details>
 <summary>Preview and GPU memory</summary>
 
-Enable **Live preview** at the bottom of **Parameters**. With Tela 0.6.3, the model service can preview H3 images, Ideogram images and H3 videos. The workspace indicates when a separate render is required. If a video progress stream disconnects, the workspace reconnects to the same job. After rendering, click **Free VRAM** to unload the models and keep the workspace open.
+Enable **Live preview** at the bottom of **Parameters**. With Tela 0.6.3, the model service can preview H3 images, Ideogram images and H3 videos. The workspace indicates when a separate render is required. If a video progress stream disconnects, the workspace reconnects to the same job.
+
+Select **Keep model loaded** in **Settings → Service**. When the queue is idle, click **Load model** on the bottom bar to preload the current checkpoint and LoRAs. You can edit the draft while the model loads. Click **Unload model** to free VRAM. If the prompt cache misses, Tela may unload the checkpoint to make room for text encoding and reload it afterward.
 
 With Tela 0.5.26 or later, the first request loads H3 with the selected LoRAs by default. To load the base model at service startup, turn off **Load on first request** under **Settings → Service**.
 

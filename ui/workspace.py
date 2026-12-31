@@ -78,9 +78,11 @@ class Desk:
         self.task_changed=threading.Condition(s.lock)
         self.request_jobs={}
         self.decoding_chain=None
+        self.loading_model=False
         self.changes={};self.replaying=False
         self.counter=0
         self.gpu={}
+        self.system={}
         self.last_poll=time.monotonic()
         self.sync_times={}
         self.path=s.DATA/'workspace.json'
@@ -379,16 +381,25 @@ class Desk:
         self.db['events'].insert(0,dict(at=time.time(),pid=pid or self.db['current'],who=who,what=what,detail=detail,**meta))
         self.save()
     def monitor(self):
+        previous=host.cpu_times()
         while True:
-            active=bool(self.s.active)
+            active=self.s.active
             if active or time.monotonic()-self.last_poll<30:
-                try:
-                    v=subprocess.check_output(['nvidia-smi','--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu','--format=csv,noheader,nounits'],text=True,timeout=5,creationflags=host.NO_WINDOW)
-                    self.gpu=dict(zip(['load','used','total','temp'],map(lambda x:round(float(x)),v.splitlines()[0].split(','))))
-                except (OSError,ValueError,subprocess.SubprocessError):self.gpu={}
+                gpu=host.gpu_sample()
+                current=host.cpu_times()
+                sample=host.system_sample(previous,current)
+                previous=current
+                with self.s.lock:
+                    self.gpu,self.system=gpu,sample
+                    # Save only a low-water mark, and only for the same render.
+                    # No task writes or UI history refreshes on every sample.
+                    if active and active is self.s.active and 'available' in sample:
+                        free=sample['available']
+                        active['minAvailableMiB']=min(free,active.get('minAvailableMiB',free))
                 agent_bridge.notify(self)
                 time.sleep(3 if active else 6)
             else:
+                previous=None
                 time.sleep(5)
     def job(self,pid,key):
         if not isinstance(key,str) or key not in self.documents.jobs.get(pid,{}):return None
@@ -465,13 +476,18 @@ class Desk:
             if j and j['id']==key:return j
         return next((j for j in self.queue if j['id']==key),None)
 
-    def agent_status(self):
+    def agent_status(self,pid=None):
         with self.s.lock:
-            group=self.project.get('segments') or {}
+            # A wait follows its job even if another client switches projects.
+            owner=pid or self.db['current']
+            project=self.db['projects'].get(owner)
+            self.s.check(project and not project.get('deletedAt'),'项目不可用')
+            group=project.get('segments') or {}
             running=self.running_info() or {}
-            return dict(pid=self.db['current'],rev=self.project['rev'],name=self.project['name'],resident=runtime.loaded(),
+            if pid and running.get('pid')!=pid:running={}
+            return dict(pid=owner,rev=project['rev'],name=project['name'],resident=runtime.loaded(),
                 running={k:running[k] for k in ('id','pid','label','stage') if k in running},
-                queue=[j['id'] for j in self.queue],paused=self.db['paused'],
+                queue=[j['id'] for j in self.queue if not pid or j.get('pid','local')==pid],paused=self.db['paused'],
                 segments=agent_tasks.group_summary(group))
 
     def running_info(self):
@@ -502,6 +518,10 @@ class Desk:
             running=dict(cancelling=bool(a.get('cancel')),mode=params.get('mode',''),tool=(params.get('pro') or {}).get('tool',''),preview=seq,previewEnabled=enabled,id=a['id'],start=a['start'],stage=stage,log=log,who=a['who'],label=a['label'],pid=a['pid'])
         return running
 
+    def project_names(self):
+        return {k:v['name'] for k,v in sorted(self.db['projects'].items(),
+                key=lambda item:self.db.get('lastOpened',{}).get(item[0],0),reverse=True) if not v.get('deletedAt')}
+
     def snapshot(self,event_limit=None):
         s=self.s
         self.last_poll=time.monotonic()
@@ -518,12 +538,12 @@ class Desk:
             else:
                 events=list(events)
                 more=False
-            return copy.deepcopy(dict(engine=self.db.get("engine",{}),resident=runtime.loaded(),project=self.project,pid=pid,projects={k:v['name'] for k,v in sorted(self.db['projects'].items(),key=lambda item:self.db.get('lastOpened',{}).get(item[0],0),reverse=True) if not v.get('deletedAt')},
+            return copy.deepcopy(dict(engine=self.db.get("engine",{}),resident=runtime.loaded(),loadingModel=self.loading_model,project=self.project,pid=pid,projects=self.project_names(),
                 deletedTimes={k:v['deletedAt'] for k,v in self.db['projects'].items() if v.get('deletedAt')},
                 archived=[k for k,v in self.db["projects"].items() if v.get("archived")],deletedProjects={k:v['name'] for k,v in self.db['projects'].items() if v.get('deletedAt')},
                 events=events,moreEvents=more,paused=self.db['paused'],
                 running=running,queue=[dict(id=j['id'],who=j['who'],label=j['label'],pid=j['pid'],**({'mergeSlot':True} if 'mergeSlot' in j else {})) for j in self.queue],
-                gpu=self.gpu,seq=self.counter,clock=time.time(),sessionStarted=self.session_started,outputs=str(self.db.get('outputDir') or s.OUT),projectDir=str(self.project_dir(pid)),projectWarning=self.documents.warnings.get(pid,''),
+                gpu=self.gpu,system=self.system,seq=self.counter,clock=time.time(),sessionStarted=self.session_started,outputs=str(self.db.get('outputDir') or s.OUT),projectDir=str(self.project_dir(pid)),projectWarning=self.documents.warnings.get(pid,''),
                 generalOutput=str(self.general_root()),generalDefault=str(s.OUT.parent/'output'),
                 generalName=self.db.get('generalName','{model}_{date}_{seq}'),generalFolders=self.db.get('generalFolders','{category}/{day}'),
                 taskRev=self.task_rev,historyRev=len(self.db.get('clearedHistory',{}).get(pid,[]))))
@@ -558,9 +578,36 @@ class Desk:
                     else:self.db.pop('outputDir',None)
                     raise
             return self.snapshot()
+    def load_model(self,p,who):
+        s=self.s
+        with s.lock:
+            self.ensure(p,who)
+            pid=self.db['current']
+            s.check(p.get('rev')==self.project['rev'],'项目已变化，请刷新')
+            s.check(not self.loading_model and not s.active and not self.queue and not self.decoding_chain,'请在队列空闲时加载模型')
+            s.check(not runtime.loaded(),'模型已装载')
+            draft=copy.deepcopy(self.project['draft'])
+            draft['engine']=pro.render_engine(draft,self.db.get('engine',{}))
+            s.check(draft['engine'].get('resident')=='serve','请在服务设置中选择保留模型')
+            args=pro.load_args(s,draft)
+            job=dict(params=draft,argv=args)
+            self.loading_model=True
+        # The HTTP handler waits, but the editor, notifications and queue stay live.
+        ready=False
+        try:
+            with s.lock:self.record(who,'正在装载模型',pid=pid)
+            runtime.preload(s,job,args)
+            ready=True
+        finally:
+            with s.lock:
+                self.loading_model=False
+                try:self.record(who,'模型已装载' if ready else '模型加载失败',pid=pid)
+                finally:self.dispatch()
+        return self.snapshot()
+
     def dispatch(self):
         s=self.s
-        if s.active or getattr(self,'decoding_chain',False) or self.db['paused'] or not self.queue:return
+        if s.active or self.loading_model or getattr(self,'decoding_chain',False) or self.db['paused'] or not self.queue:return
         j=self.queue.pop(0)
         if 'mergeSlot' in j:
             # The segment worker owns the inputs and the final job record.
@@ -1018,12 +1065,14 @@ class Desk:
                 asset['referenceOnly']=True
                 proj.setdefault('hidden',[]).insert(0,asset['file'])
             self.record(who,'载入参考' if reference_only else '导入素材',asset['name'],pid,file=asset['file'],folder=asset.get('folder',''))
-    def agent_render(self,p,who):
-        """Retry an identified submission without replaying edits or advancing the seed."""
+    def agent_render(self,p,who,*,dry=False):
+        """Validate proposed edits without applying them on preflight or a retry."""
         s=self.s
         with s.lock:
             self.ensure(p,who)
             pid,rev=p['pid'],p['rev']
+            agent_tasks.validate_submission('check' if dry else 'render',
+                                            {k:v for k,v in p.items() if k not in ('pid','rev')})
             token=p.get('requestId')
             receipt={}
             if 'requestId' in p:
@@ -1041,7 +1090,8 @@ class Desk:
             if 'changes' in p:
                 edit=dict(pid=pid,rev=rev,changes=p['changes'],compact=True)
                 edit['changes']=self.action('edit',edit,who,validate_only=True)
-            job=self.submit(p,who,edit=edit,receipt=receipt)
+            request=dict(pid=pid,rev=rev,seedStep=p.get('seedStep',0))
+            job=self.submit(request,who,dry=dry,edit=edit,receipt=receipt)
             return dict(job,rev=self.project['rev'])
 
     def submit(self,p,who,dry=False,upscale=False,prepared=None,segment=None,*,edit=None,receipt=None):
@@ -1066,6 +1116,7 @@ class Desk:
                 p=s.upscale_params(file,chosen.get('name') or chosen.get('label') or file,draft)
                 p['engine']={k:v for k,v in self.db.get('engine',{}).items() if k in ('video-codec','video-preset') or k in sr.PAIRS[p['mode']]}
             elif 'rev' in p:
+                s.check(p.keys()<={'pid','rev','seedStep'},'请把草稿参数放入 data.changes，再通过 MCP 提交')
                 s.check(p['rev']==self.project['rev'],'画面参数有更新，请检查后再提交')
                 p=copy.deepcopy(self.project['draft'])
                 if edit:p.update(copy.deepcopy(edit['changes']))

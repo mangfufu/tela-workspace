@@ -570,6 +570,9 @@ def test():
                         assert not runtime.loaded()
                         raise ValueError('invalid first request')
                     posts.append(json.loads(req.data))
+                    with (Path(root)/'resident.log').open('ab') as metrics:
+                        metrics.write(b'prompt=private\ncache prompt=hit file=private\n')
+                        metrics.write(f'[tela:perf] dit={len(posts)}.01s peak_vram=12.34GiB file=private\n'.encode())
                     return Response(b'{"id":"abc"}')
                 if req.full_url.endswith('/health'):
                     return Response(json.dumps({'status':'ok','vram_loaded':bool(posts)}).encode())
@@ -599,7 +602,11 @@ def test():
                                 else:raise AssertionError('expected rejection')
                                 health.assert_called_once_with(proc)
                                 assert not runtime.loaded() and runtime.worker is proc
+                        begin=log.tell()
                         assert runtime.serve(s,dict(id=str(i),params=params),argv,Path(root)/f'result{i}.mp4',log)==0
+                        latest=log.getvalue()[begin:]
+                        assert latest.count(b'peak_vram=')==1 and f'dit={i+1}.01s'.encode() in latest
+                        assert b'private' not in latest and b'cache prompt=hit' in latest and b'serve ready_ms=' in latest
                         assert runtime.loaded()
                         assert '--start-free' in launch.call_args.args[0] and launch_loras(launch.call_args.args[0])==['none']
                         assert stack(posts[-1])[1].endswith(':2.25:fold')
@@ -659,6 +666,18 @@ def test():
                                        'downloading':['POST','GET','DELETE']}[scenario]
                     assert runtime.serve(s,dict(id='next',params=params),argv,Path(root)/'next.mp4',log)==0
                     assert launch.call_count==1 and not proc.terminate.called
+                    # Explicit preload must open the complete LoRA stack without a dummy job.
+                    runtime.stop()
+                    proc.request_models.temp.cleanup()
+                    count=len(posts)
+                    runtime.preload(s,dict(params=params),argv)
+                    eager=launch.call_args.args[0]
+                    assert '--start-free' not in eager and len(posts)==count and runtime.loaded()
+                    assert launch_loras(eager)==stack(posts[-1])
+                    changed=dict(params,prompt='new text')
+                    assert runtime.serve(s,dict(id='warm',params=changed),argv,Path(root)/'warm.mp4',log)==0
+                    assert launch.call_count==2 and posts[-1]['prompt']=='new text'
+                    assert stack(posts[-1])==launch_loras(eager)
                 finally:
                     runtime.stop()
                     if isinstance(proc.request_models,runtime.RequestModels):proc.request_models.temp.cleanup()

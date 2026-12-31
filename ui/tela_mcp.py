@@ -1,7 +1,7 @@
 """Local HTTP and stdio MCP adapter. Python 3.10+, no packages, no model subprocesses."""
 import secrets
 from contextvars import ContextVar
-import argparse,base64,json,os,re,sys,time,threading,urllib.request,urllib.error,select
+import argparse,base64,copy,json,os,re,sys,time,threading,urllib.request,urllib.error,select
 from http.client import HTTPConnection
 import agent_tasks
 from pathlib import Path
@@ -14,7 +14,7 @@ endpoint=ContextVar('endpoint',default=None)
 local_request=ContextVar('local_request',default=None)
 GET='live state latents history tasks current guide updates doctor preview'.split()
 POST='decode-check decode project-open project-info segments studio browse-output output-folder upscale-check upscale render check clear-history library bins edit project pause manual note cancel folder'.split()
-SCHEMA={'type':'object'}
+SCHEMA={'type':'object','description':'Operation arguments. For edit, check or render, put draft fields in changes, e.g. {"changes":{"prompt":"...","frames":240}}. Only render accepts requestId.'}
 STR={'type':'string'}
 INT={'type':'integer'}
 BOOL={'type':'boolean'}
@@ -32,13 +32,13 @@ def enum(values):
 
 
 tool('status','Compact current project, revision, active render, queue, residency and segment progress. Call before writes.',{})
-tool('read','Inspect workspace resources. Select one dot path or several paths (e.g. draft with paths ["refs","steps"]). Guide: index or path en.start / zh.start. Lists are paged. Logs default to the final 1200 characters.',
+tool('read','Inspect workspace resources. Select one dot path or several paths (e.g. draft with paths ["refs","steps"]). History and tasks list uncleared jobs in the current project, newest first. Guide: index or path en.start / zh.start. Lists are paged. Logs default to the final 1200 characters.',
      dict(resource=enum(GET+['draft','assets','engine','segments','log','projects']),path=STR,paths=dict(type='array',minItems=1,items=STR),id=STR,limit=INT,offset=INT,full=BOOL),['resource'])
-tool('write','Use current pid and rev. edit changes the shared draft. Authorized render accepts optional data.changes for edit + preflight + submit, and data.requestId for safe retries. Use dataJson only if the client cannot send objects. Destructive actions require confirmation. See tela_help.',
+tool('write','Use current pid and rev. Put draft fields in data.changes. edit saves them, check previews them without saving, render applies them after validation and queues a job. Omit changes to use the current draft. Use data.requestId for safe render retries. Use dataJson only if the client cannot send objects. Destructive actions require confirmation. See tela_help.',
      dict(**WRITE,operation=enum(POST),data=SCHEMA,dataJson=STR,confirm=BOOL,full=BOOL),['pid','rev','operation'])
 tool('import','Import a local media file into the project. Use edit to add the returned file id to draft.refs.',
      dict(**WRITE,path=STR,folder=STR,temporary=BOOL),['pid','rev','path'])
-tool('wait','Wait for job id or segment group by event. No polling script needed. Choose seconds below your client timeout (up to 3600). On timeout resume waiting with the same ID. Cancelling this wait never cancels rendering.',
+tool('wait','Wait for job id or segment group by event. No polling script needed. Choose seconds below your client timeout (up to 3600). On timeout use the same id/group and returned pid to continue. For new writes get the current project from tela_status. Cancelling this wait never cancels rendering.',
      dict(id=STR,group=STR,seconds=INT,pid=STR))
 tool('tabs','List connected Workspace browser tabs. Reload the webpage once after a server update.',{})
 tool('ui','Operate the live webpage including settings, font size, dialogs and monitor. List first, then target any visible element by returned handle or CSS selector. See tela_help for examples. Steps execute in order. Browser-native dialogs may need user interaction.',
@@ -50,7 +50,7 @@ tool('ui','Operate the live webpage including settings, font size, dialogs and m
           required=['op'],additionalProperties=False))),['pid','rev','steps'])
 tool('help','Show the exact operation map and UI examples.',{})
 HELP="""Use tela_status, tela_read draft/assets, tela_write edit {changes:{...}}, check {}, render {seedStep:0}, tela_wait {id:...}. No scripts or files needed. Never replace a changed draft. Full responses are opt-in.
-Read several fields with resource=draft, paths=["prompt","refs","frames"]. Authorized shortcut: render {changes:{...},requestId:"unique-id"}. This edits, checks, then queues. For a retry reuse the same requestId and payload. Clients unable to pass data objects can pass dataJson instead.
+Read several fields with resource=draft, paths=["prompt","refs","frames"]. History and tasks exclude cleared jobs and other projects. check {changes:{...}} validates proposed changes without saving. Authorized shortcut: render {changes:{...},requestId:"unique-id"}. This checks, edits, then queues. For a retry reuse the same requestId and payload. Clients unable to pass data objects can pass dataJson instead.
 read live (path project, engine, events, projectDir, gpu, deletedProjects), state (files, studio.groups, plans, upscalers, sizes, folders), draft, projects, assets, history, tasks, current, log (id), segments, engine, guide, updates, doctor, preview.
 write operation data:
 project {act:new|switch|rename|delete|restore|purge,name,target}; project-info {target}; purge requires confirm:true plus original token,deletedAt,recycleFolder in data. project-open {path} absolute project directory, omit for native folder picker.
@@ -121,15 +121,65 @@ def summary(s):
         segments=agent_tasks.group_summary(g))
 
 
-def select_data(data,path,a,key):
+PROJECT_READS=('draft','assets','engine','segments','projects','history','tasks')
+
+
+def select_data(data,path,a,load_job=None):
+    # Page job IDs before opening files. For a dot path resolve just its row.
+    if load_job and path:
+        index,_,path=path.partition('.')
+        data=load_job(data[int(index)])
+        if not data:raise ValueError('Job unavailable')
+        load_job=None
     if path:
         for k in path.split('.'):data=data[int(k)] if isinstance(data,list) else data[k]
     if not a.get('full') and isinstance(data,list):
         start=max(0,a.get('offset',0))
         data=data[start:start+max(1,min(100,a.get('limit',12)))]
-        if key in ('history','tasks'):
+    if load_job:
+        data=[j for key in data if (j:=load_job(key))]
+        if not a.get('full'):
             data=[{k:v for k,v in j.items() if k in ('id','pid','label','status','outputName','outputDir','end','start','assembly','segment','workSeconds','error')} for j in data]
     return data
+
+
+def select_fields(data,a,load_job=None):
+    if 'path' in a and not isinstance(a['path'],str):raise ValueError('Expected a dot path')
+    if any(type(a[k]) is not int for k in ('limit','offset') if k in a):
+        raise ValueError('Expected integer limit and offset')
+    if 'full' in a and type(a['full']) is not bool:raise ValueError('Expected boolean full')
+    try:
+        if 'paths' not in a:return select_data(data,a.get('path'),a,load_job)
+        paths=a['paths']
+        if a.get('path') or not isinstance(paths,list) or not paths or not all(isinstance(x,str) and x for x in paths):
+            raise ValueError('Use one path or an array of paths')
+        return {path:select_data(data,path,a,load_job) for path in paths}
+    except IndexError as exc:raise ValueError('List index out of range') from exc
+
+
+def read_project(desk,a):
+    """Select under one project lock, before copying or crossing the stdio bridge."""
+    with desk.s.lock:
+        key=a['resource']
+        pid=desk.db['current']
+        if key in ('history','tasks'):
+            index=desk.documents.jobs.get(pid,{})
+            hidden=set(desk.db.get('clearedHistory',{}).get(pid,()))
+            visible=(k for k in reversed(index) if k not in hidden)
+            keys=sorted(visible,key=lambda k:index[k].get('start') or 0,reverse=True)
+            jobs={}
+            def load(k):
+                if k not in jobs:jobs[k]=desk.job(pid,k)
+                return jobs[k]
+            return select_fields(keys,a,load)
+        if key=='assets':
+            desk.sync_project_folder(pid)
+            data=desk.project['media']
+        elif key=='projects':data=desk.project_names()
+        elif key=='engine':data=desk.db.get('engine',{})
+        elif key in ('draft','segments'):data=desk.project.get(key)
+        else:raise ValueError('Invalid project resource')
+        return copy.deepcopy(select_fields(data,a))
 
 
 def call(name,a,stop):
@@ -142,6 +192,8 @@ def call(name,a,stop):
         if local:return agent_tasks.wait(local[0],args,local[1],stop)
         return Client().wait(args,stop)
     if name=='tela_status':return local[0].agent_status() if local else Client().api('agent-status')
+    if name=='tela_read' and a['resource'] in PROJECT_READS:
+        return read_project(local[0],a) if local else Client().api('agent-read',a)
     c=Client()
     if name=='tela_tabs':return c.api('ui',dict(op='tabs'))
     if name=='tela_read':
@@ -152,25 +204,24 @@ def call(name,a,stop):
             lang,_,topic=section.partition('.')
             if lang not in ('zh','en') or not topic:raise ValueError('Expected zh.topic or en.topic')
             return json.loads(Path(__file__).with_name('mcp-guide.json').read_text('utf8'))[lang][topic]
-        if key in ('draft','assets','engine','segments','projects'):
-            s=c.api('live')
-            data=s[key] if key in ('engine','projects') else s['project'].get('media' if key=='assets' else key)
-        elif key=='log':
+        if key=='log':
             if not re.fullmatch('H3_[0-9a-f_]+',a['id']):raise ValueError('Invalid job')
             data=c.api('log/'+a['id'])['log']
             if not a.get('full'):return data[-max(1,min(a.get('limit',1200),16000)):]
         elif key in GET:data=c.api(key)
         else:raise ValueError('Invalid resource')
-        if 'paths' in a:
-            paths=a['paths']
-            if a.get('path') or not isinstance(paths,list) or not paths or not all(isinstance(x,str) and x for x in paths):
-                raise ValueError('Use one path or an array of paths')
-            return {path:select_data(data,path,a,key) for path in paths}
-        return select_data(data,a.get('path'),a,key)
+        return select_fields(data,a)
     if name=='tela_write' and 'dataJson' in a:
         if 'data' in a:raise ValueError('Use data or dataJson, not both')
         a=dict(a,data=json.loads(a['dataJson']))
-    if name=='tela_write' and not isinstance(a.get('data',{}),dict):raise ValueError('Expected a JSON object')
+    if name=='tela_write':
+        extras=a.keys()-{'pid','rev','operation','data','dataJson','confirm','full'}
+        if extras:raise ValueError('Unexpected arguments: '+', '.join(sorted(extras))+'. Use data.changes for draft fields.')
+        if not isinstance(a.get('pid'),str) or type(a.get('rev')) is not int:
+            raise ValueError('Use pid (string) and rev (integer) from tela_status')
+        if not isinstance(a.get('data',{}),dict):raise ValueError('Expected a JSON object')
+        if a['operation'] in ('edit','check','render'):
+            agent_tasks.validate_submission(a['operation'],a.get('data',{}))
     s=local[0].agent_status() if local else c.api('agent-status')
     retry=name=='tela_write' and a.get('operation')=='render' and a.get('data',{}).get('requestId')
     if not retry and (a['pid'],a['rev'])!=(s['pid'],s['rev']):raise ValueError('Stale project or revision. Call tela_status.')
@@ -183,7 +234,7 @@ def call(name,a,stop):
         raise ValueError('Confirm the requested destructive action explicitly')
     if op=='segments':p.setdefault('group',s['segments'].get('id'))
     if op=='render' and ('requestId' in p or 'changes' in p):op='agent-render'
-    result=c.api(op,p)
+    result=c.api('agent-check' if op=='check' and 'changes' in p else op,p)
     if isinstance(result,dict):result.pop('requestHash',None)
     if a.get('full') or not isinstance(result,dict):return result
     if 'project' in result and 'running' in result:return summary(result)
@@ -318,7 +369,8 @@ def main():
     ap.add_argument('--agent',default=os.getenv('TELA_AGENT'))
     configured=ap.parse_args().agent
     AGENT=client_name(configured)
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    # Long waits must never occupy the workers needed to query or cancel jobs.
+    with ThreadPoolExecutor(max_workers=6) as pool,ThreadPoolExecutor(max_workers=8) as waits:
         for line in sys.stdin.buffer:
             try:req=json.loads(line)
             except ValueError:
@@ -336,7 +388,9 @@ def main():
                 reply(dict(id=None,error=dict(code=-32600,message='Invalid or duplicate request ID')))
                 continue
             stop=stops[req['id']]=agent_tasks.RequestStop()
-            pool.submit(handle,req,stop)
+            params=req.get('params')
+            waiting=req.get('method')=='tools/call' and isinstance(params,dict) and params.get('name')=='tela_wait'
+            (waits if waiting else pool).submit(handle,req,stop)
         for stop in list(stops.values()):stop.set()
 
 

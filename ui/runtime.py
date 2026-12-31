@@ -745,15 +745,60 @@ def _video_states(j,port,auth,route,request,stream,preview,log):
         yield request(route)
         time.sleep(1)
 
+def append_request_metrics(path,offset,log,final=True):
+    """The H3 service writes all jobs to one file. Retain only this request's telemetry."""
+    try:
+        with path.open('rb') as f:
+            end=f.seek(0,2)
+            if end<=offset:return offset
+            start=max(offset,end-65536)
+            f.seek(start)
+            data=f.read(end-start)
+            if not final:data=data[:data.rfind(b'\n')+1]
+            lines=data.splitlines()
+        if start!=offset:lines=lines[1:]
+        rows=[]
+        for raw in lines:
+            line=re.sub(r'\x1b\[[\d;?]*[a-zA-Z]','',raw.decode('utf8','replace')).strip()
+            if re.fullmatch(r'codecs (?:dit_full_evict reason=encode_evict|dit_load_after_encode kind=(?:initial|reload) ms=\d+(?:\.\d+)?)',line):
+                rows.append(line)
+                continue
+            prefix,_,rest=line.partition(' ')
+            if prefix not in ('[tela:perf]','cache','dit_load','dit_stream','stages','text_encoder'):continue
+            # Never inherit command lines, prompts, filenames or auth from the shared log.
+            pairs=[]
+            for field in rest.split():
+                if re.fullmatch(r'(?:load|enc|dit|vae|total|peak_vram|resident|streamed|streamed_blocks|text_evictions|'
+                                r'prompt_ms|sheet_ms|keyframe_ms|guide_ms|sound_ms|pack_ms|restore_ms|sample_ms|decode_ms)'
+                                r'=\d+(?:\.\d+)?(?:s|GiB|/\d+)?',field) or re.fullmatch(
+                                r'(?:prefix|prompt|sheet|guide|sound)=(?:hit|miss)|'
+                                r'event=(?:weight_spill|heap_spill|host_pin_pageable|encode_evict|text_nvfp4_bf16_fallback)',field):
+                    pairs.append(field)
+            if pairs:rows.append(prefix+' '+' '.join(pairs))
+        if rows:
+            log.write(('\n'.join(rows)+'\n').encode())
+            log.flush()
+        return start+len(data)
+    except OSError:return offset  # Telemetry is optional even if the service log was rotated.
+
 def serve(s,j,args,dst,log):
     with ExitStack() as temps:
         return _serve(s,j,args,dst,log,temps)
 
-def _serve(s,j,args,dst,log,temps):
+def preload(s,j,args):
+    """Open the same resident engine as a render, without submitting a render."""
+    with ExitStack() as temps:
+        try:
+            _serve(s,j,args,Path(args[-1]),io.BytesIO(),temps,preload=True)
+        finally:
+            s.process=None
+
+def _serve(s,j,args,dst,log,temps,*,preload=False):
     global worker,signature,image_log
+    before=time.monotonic()
     opts=j['params']['engine']
     import compat
-    if dst.suffix.lower()=='.png' and not compat.supports(s,'serve-image-preview'):
+    if not preload and dst.suffix.lower()=='.png' and not compat.supports(s,'serve-image-preview'):
         result=picture_serve(s,j,args,dst,log)
         if result is not None:return result
     select_slot('h3')
@@ -767,6 +812,13 @@ def _serve(s,j,args,dst,log,temps):
     # A startup-only preference must not evict an already running model.
     service_args=[arg for arg in launch if arg!='--start-free']
     config=(service_args,opts.get('cache'),opts.get('offline'),str(s.MODELS),env.get('TELA_STRICT_FASTPATH'))
+    if preload:
+        # Use the same resolved LoRA identifiers as the first HTTP request.
+        # Each request resets the stack with lora=none, including after a switch.
+        launch=service_args.copy()
+        for opt in body.get('options',()):
+            if opt.startswith('lora=') and opt!='lora=none':
+                launch.extend(['--lora',opt[5:]])
     url=f'http://127.0.0.1:{port}'
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
     def request(path,payload=None,method='GET',file=None):
@@ -781,8 +833,8 @@ def _serve(s,j,args,dst,log,temps):
                 return json.load(res) if method!='DELETE' else None
         except urllib.error.HTTPError as ex:raise ValueError(ex.read(2000).decode('utf8','replace'))
     alive=worker is not None and worker.poll() is None
-    reuse=alive and config==signature
-    if (alive and not reuse and compat.version_at_least(s,(0,5,26))
+    reuse=alive and not preload and config==signature
+    if (alive and not preload and not reuse and compat.version_at_least(s,(0,5,26))
             and models is not None and models is getattr(worker,'request_models',None)
             and 'shots' not in body):
         target=switch_checkpoint(signature,config,models,request)
@@ -804,7 +856,7 @@ def _serve(s,j,args,dst,log,temps):
                 env=env,creationflags=host.NO_WINDOW)
         worker.request_models=models
         worker.auth=auth;worker.tela_port=port;signature=config
-        worker.weights_loaded='--start-free' not in launch
+        worker.weights_loaded=False
     s.process=worker
     worker.render_epoch=object()
     try:
@@ -819,13 +871,23 @@ def _serve(s,j,args,dst,log,temps):
             except OSError:pass
             time.sleep(.5)
         else:raise ValueError('等待模型服务超时')
+        if preload:
+            if not worker.weights_loaded:raise ValueError('模型未装载')
+            return
         if j.get('cancel'):return 1
         log.write(f"serve pid={worker.pid} reuse={int(reuse)}\n".encode());log.flush()
+        log.write(f"serve ready_ms={round((time.monotonic()-before)*1000)}\n".encode());log.flush()
+        path=s.DATA/'resident.log'
+        try:
+            with path.open('rb') as fp:offset=fp.seek(0,2)
+        except OSError:offset=None
+        def collect(final=True):
+            nonlocal offset
+            if offset is not None:offset=append_request_metrics(path,offset,log,final)
+        temps.callback(collect)
         if dst.suffix.lower()=='.png':
             endpoint='edits' if body.get('refs') or body.get('canvas') else 'generations'
-            path=s.DATA/'resident.log'
-            try:image_log=(j['id'],path,path.stat().st_size)
-            except OSError:image_log=None
+            image_log=(j['id'],path,offset) if offset is not None else None
             try:
                 if body.get('stream'):
                     with closing(_events(j,port,worker.auth,'/v1/images/'+endpoint,body)) as events:
@@ -864,6 +926,8 @@ def _serve(s,j,args,dst,log,temps):
                 return 0
             percent=int(state.get('progress') or 0)
             if last!=percent:
+                # Once at first progress for cache/weights, once on exit for final timings.
+                if percent>0 and not last:collect(False)
                 log.write(f'serve {percent}%\n'.encode());log.flush();last=percent
             if (want_preview and not j.get('cancel') and state.get('preview_available')
                     and (state.get('preview_seq') is None or state['preview_seq']!=preview_seq)):
@@ -879,7 +943,7 @@ def _serve(s,j,args,dst,log,temps):
                     pass  # The job may finish between the status and preview requests.
         raise ValueError('视频任务状态连接中断')
     except Exception:
-        if worker is not None and worker.poll() is not None:stop_current()
+        if worker is not None and (preload or worker.poll() is not None):stop_current()
         raise
     finally:
         # A failed or cancelled first request can leave an empty server alive.

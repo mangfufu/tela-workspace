@@ -39,6 +39,20 @@ def group_summary(group):
     return {k:group[k] for k in ('id','index','status','result','task','error') if group.get(k) is not None}
 
 
+def validate_submission(operation,data):
+    """Reject misplaced draft fields before they can silently render an old draft."""
+    allowed={'edit':{'changes','base','promptMode','compact'},
+             'check':{'changes','seedStep'},
+             'render':{'changes','seedStep','requestId'}}[operation]
+    unknown=data.keys()-allowed
+    if 'requestId' in unknown:raise ValueError('Use data.requestId only with render')
+    if unknown:
+        raise ValueError(f"Unexpected {operation} fields: {', '.join(sorted(unknown))}. "
+                         "Put draft fields in data.changes, e.g. data={\"changes\":{\"frames\":240}}")
+    if (operation=='edit' or 'changes' in data) and not isinstance(data.get('changes'),dict):
+        raise ValueError('Expected an object in data.changes')
+
+
 def wait(desk,p,peer,stop=None):
     """Subscribe and test under the queue lock, then sleep without holding it.
 
@@ -66,24 +80,26 @@ def wait(desk,p,peer,stop=None):
                         if g.get('id')!=group or project.get('deletedAt'):
                             raise ValueError('Group is not active in this project')
                         if g.get('status') not in ('rendering','preparing','merging'):
-                            return group_summary(g)
+                            return dict(group_summary(g),pid=pid)
                     elif not (item:=desk.job_in_progress(job)):
                         j=s.job_record(job)
                         if not j and merge:
-                            if merge.get('stop'):return dict(id=job,status='cancelled')
+                            if merge.get('stop'):return dict(id=job,pid=pid,status='cancelled')
                             if merge.get('status')!='merging':
-                                return dict(id=job,status='error',error=merge.get('error') or 'Merge failed')
+                                return dict(id=job,pid=pid,status='error',error=merge.get('error') or 'Merge failed')
                         else:
                             owner=desk.db['projects'].get(j.get('pid','local')) if j else None
                             if not owner or owner.get('deletedAt') or (pid and j.get('pid','local')!=pid):
                                 raise ValueError('Unknown job in this project')
-                            return {k:j[k] for k in ('id','status','outputDir','outputName','error') if k in j}
+                            result={k:j[k] for k in ('id','status','outputDir','outputName','error') if k in j}
+                            return dict(result,pid=j.get('pid','local'))
                     else:
                         if pid and item.get('pid','local')!=pid:raise ValueError('Unknown job in this project')
+                        pid=item.get('pid','local')
                         if item.get('mergeSlot'):merge=desk.db['projects'][item['pid']]['segments']
                     remaining=deadline-time.monotonic()
                     if remaining<=0:
-                        result=dict(timeout=True,**desk.agent_status())
+                        result=dict(timeout=True,**desk.agent_status(pid))
                         if group:result.update(group=group,segments=group_summary(g))
                         else:result['id']=job
                         return result

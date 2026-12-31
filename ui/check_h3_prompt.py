@@ -78,7 +78,7 @@ def browser(page,server):
     def preview():
         p.wait_for_selector('#h3Apply:enabled',timeout=4000)
     p.evaluate("()=>set({mode:'text',prompt:'',refs:[],frames:120},true)")
-    p.click('#entry [data-template]')
+    p.click('.compose>.bar [data-template]')
     assert p.locator('#h3Output').is_visible() and p.locator('#h3Apply').is_disabled()
     assert not p.locator('#h3Review').count()
     p.fill('.h3Shot>textarea','Morning light')
@@ -96,7 +96,7 @@ def browser(page,server):
     p.evaluate("""()=>set({mode:'ref',prompt:'The door opens.',forceAudio:true,
         pro:{audioStart:'1',audioEnd:'2'},refs:['video','audio'].map(type=>({
             type,file:live.project.media.find(m=>m.type===type).file}))},true)""")
-    p.click('#entry [data-template]')
+    p.click('.compose>.bar [data-template]')
     preview()
     assert p.inner_text('#h3Sources .h3Media:has(audio) b')=='Audio 1'
     assert '音频 1' in p.inner_text('#h3Insert')
@@ -106,14 +106,14 @@ def browser(page,server):
     assert 'Reuse <Audio 1> from 1s to 2s.' in timed and 'Distant thunder.' in timed
     assert '<Audio 2>' not in timed and 'fully_copy' not in timed
     p.click('#h3Apply')
-    p.click('#entry [data-template]')
+    p.click('.compose>.bar [data-template]')
     preview()
     assert p.input_value('#h3Output')==timed
     p.click('#close')
     # Reference prompts always show both section editors beside the full preview.
     p.evaluate("""()=>set({mode:'ref',prompt:'A turn',forceAudio:false,pro:{},refs:
         ['image','video'].map(type=>({type,file:live.project.media.find(m=>m.type===type).file}))},true)""")
-    p.click('#entry [data-template]')
+    p.click('.compose>.bar [data-template]')
     preview()
     mixed=p.input_value('#h3Output')
     assert not p.locator('#h3ReviewToggle').count()
@@ -123,7 +123,7 @@ def browser(page,server):
     p.locator('#h3Review button:visible').click()
     assert p.input_value('#h3Output')==mixed
     p.click('#h3Apply')
-    p.click('#entry [data-template]')
+    p.click('.compose>.bar [data-template]')
     preview()
     assert p.input_value('#h3Output')==mixed and not p.locator('#h3People>label').count()
     p.click('.h3CreateSubject')
@@ -143,13 +143,13 @@ def browser(page,server):
     assert 'Stay still.' in p.input_value('#h3-retention_analysis')
     p.fill('#h3Output',custom)
     p.click('#h3Apply')
-    p.click('#entry [data-template]')
+    p.click('.compose>.bar [data-template]')
     preview()
     assert not p.locator('#h3People>label').count() and p.input_value('#h3Output')==custom
     assert 'Match the turn.' in p.input_value('#h3-retention_analysis')
     p.fill('#h3-retention_analysis','Keep the original lighting.')
     p.click('#h3Apply')
-    p.click('#entry [data-template]')
+    p.click('.compose>.bar [data-template]')
     preview()
     assert p.input_value('#h3-retention_analysis')=='Keep the original lighting.'
     p.click('#close')
@@ -164,7 +164,7 @@ def browser(page,server):
     p.keyboard.insert_text('转头说“你好”。')
     p.evaluate('()=>flush()')
     assert p.evaluate('d.refs.length')==1
-    assert not p.locator('.h3Tools [data-mention]').count()
+    assert not p.locator('.compose>.bar [data-mention]').count()
     p.click('#entry [data-mention]')
     p.locator('#h3Picker [role=option]').first.wait_for()
     p.keyboard.press('Escape')
@@ -173,7 +173,7 @@ def browser(page,server):
     p.click('#refs .h3At')
     assert p.input_value('#prompt')==mention+'转头说“你好”。'
     assert p.evaluate('d.refs.length')==1
-    p.locator('#entry [data-template]').click()
+    p.locator('.compose>.bar [data-template]').click()
     toggle=p.locator('.h3Picture .h3PresetToggle')
     field=p.locator('.h3Picture>div>textarea')
     toggle.click()
@@ -195,7 +195,7 @@ def browser(page,server):
     p.fill('.h3Presets input','窗边')
     p.locator('.h3Presets button').last.click()
     p.click('#close')
-    p.locator('#entry [data-template]').click()
+    p.locator('.compose>.bar [data-template]').click()
     toggle.click()
     p.get_by_role('button',name='编辑 窗边').click()
     p.fill('.h3Presets input','咖啡馆')
@@ -281,7 +281,7 @@ def browser(page,server):
     p.evaluate('()=>flush()')
     assert server.desk.project['draft']['frames']==288 and p.input_value('#duration input')=='12'
     assert p.input_value('#prompt')==result.replace('<Picture 1>',mention)
-    p.locator('#entry [data-template]').click()
+    p.locator('.compose>.bar [data-template]').click()
     assert p.input_value('#h3Duration')=='12'
     assert p.locator('.h3Name').input_value()=='小雨'
     assert p.locator('.h3Picture textarea').input_value()=='咖啡馆窗边'
@@ -306,7 +306,7 @@ def browser(page,server):
     assert p.evaluate('d.frames')==120
     assert p.input_value('#prompt').startswith('@「')
     # Preview edits stay local until Apply, and Revert restores the original.
-    p.click('#entry [data-template]')
+    p.click('.compose>.bar [data-template]')
     p.fill('#h3Duration','7.5')
     preview()
     p.fill('#h3-summary','Keep the original framing.')
@@ -322,7 +322,7 @@ def browser(page,server):
     assert '<Subject 1>转头' in (server.DATA/'command-preview.txt').read_text('utf8')
     assert 'subject_definitions' not in server.desk.project['draft']['prompt']
     p.evaluate("()=>set({pro:{...d.pro,'window-frames':'69',longFrames:'240'}},true)")
-    p.click('#entry [data-template]')
+    p.click('.compose>.bar [data-template]')
     assert p.input_value('#h3Duration')=='10'
     p.fill('#h3Duration','13.5')
     preview()

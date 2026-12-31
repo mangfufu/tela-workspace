@@ -173,6 +173,41 @@ def browser(base):
             p.on('pageerror',lambda e:errors.append(str(e)))
             p.goto(s.URL)
             p.wait_for_function("()=>live?.pid==='general'")
+            quick=p.locator('#loadModel')
+            release=p.locator('#loadModel + #freeMemory')
+            assert release.inner_text()=='释放显存' and release.is_enabled()
+            assert quick.inner_text()=='装载模型' and quick.is_enabled()
+            p.click('#settings')
+            p.click('[data-page="服务"]')
+            assert p.is_enabled('#opLoad') and p.is_disabled('#opFree')
+            assert p.evaluate("""()=>{
+                syncModelState({...live,resident:true})
+                const ok=['#opLoad','#loadModel'].every(id=>document.querySelector(id).disabled)
+                    && ['#opFree','#freeMemory'].every(id=>!document.querySelector(id).disabled)
+                syncModelState({...live,queue:[{}]})
+                const blocked=document.querySelector('#loadModel').disabled && document.querySelector('#opLoad').disabled
+                syncModelState(live)
+                return ok && blocked
+            }""")
+            p.click('#opCancel')
+            entered,finish=threading.Event(),threading.Event()
+            def test_load(server,job,args):
+                entered.set()
+                assert finish.wait(10)
+                raise ValueError('模型加载失败')
+            with patch.object(runtime,'preload',test_load):
+                quick.click()
+                assert entered.wait(5)
+                try:
+                    assert desk.snapshot()['loadingModel'] and quick.is_disabled() and release.is_disabled()
+                    reject(s.pro.ops,desk,dict(act='release'),'Test')
+                    reject(s.pro.ops,desk,dict(act='load',rev=desk.project['rev']),'Test')
+                    p.fill('#prompt','Clouds at sunset')
+                    p.evaluate('()=>flush()')
+                    assert desk.project['draft']['prompt']=='Clouds at sunset'
+                finally:finish.set()
+                p.wait_for_function('()=>!requestingLoad && !live.loadingModel')
+                assert quick.is_enabled() and release.is_enabled() and not desk.history()
             first=p.locator('#loraGroup > .loraRange')
             first.locator('summary').click()
             low=first.locator('input[type=number]').first

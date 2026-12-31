@@ -18,6 +18,7 @@ leftPanel:'M3 4h18v16H3zM9 4v16',rightPanel:'M3 4h18v16H3zM15 4v16',
 folderIn:'M20 11V7h-9l-2-2H3v14h8m6-9v11m-4-4 4 4 4-4',
 newBin:'M20 11V7h-9l-2-2H3v14h8m6-7v9m-4.5-4.5h9',
 cube:'M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M7 5l9 5',
+modelIn:'M12 2v10m-4-4 4 4 4-4M3 10v9h18v-9M7 16h10M7 19v3m5-3v3m5-3v3',
 history:'M3 5v5h5M3 10a9 9 0 1 1 2 8M12 7v6l3 2',
 fit:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6M7 10h6m-3-3v6',
 toRef:'M4 5h11v6m-5 8H4V5M3 16l4-5 4 4m6-2v9m-4-5h9',
@@ -157,8 +158,8 @@ async function act(path,values={}){
  return a
 }
 function showFailure(j){
- const reason=j.error||uiText('请查看运行日志')
- say(uiText('渲染失败')+'  '+reason.slice(0,160))
+ const reason=diagnostics.errorMessage(j.error)
+ say(reason&&reason.length<=72&&!reason.includes('\n')?uiText('渲染失败')+(englishUI?'. ':'，')+reason:uiText('渲染失败，请查看日志'))
 }
 const completionTone=(()=>{
  const enabled=()=>localStorage.twCompletionTone!=='0'
@@ -421,27 +422,60 @@ async function watch(){
   }
  }
 }
-let releasingMemory=false
+let releasingMemory=false,requestingLoad=false
 async function releaseMemory(){
- if(releasingMemory||live.running)return
+ if(releasingMemory||requestingLoad||live.loadingModel||live.running)return
  releasingMemory=true
  syncBar()
  try{
   const result=await studioAction('release')
-  say(uiText(result.memoryCleared?'工作台资源已释放':result.resident?'模型已装载':'模型未装载'))
+  say(uiText(result.memoryCleared?'显存已释放':result.resident?'模型未卸载':'模型未装载'))
  }finally{
   releasingMemory=false
   syncBar()
  }
 }
+async function loadModel(){
+ if($('#loadModel').disabled)return
+ requestingLoad=true;syncBar()
+ try{
+  await flush()
+  await api('/api/studio',{act:'load',pid:live.pid,rev:live.project.rev})
+ }finally{
+  requestingLoad=false
+  syncBar()
+  await sync()
+ }
+}
+bind('loadModel',loadModel)
 bind('freeMemory',releaseMemory)
 function syncModelState(a){
- const button=$('#opFree'),quick=$('#freeMemory')
- const text=releasingMemory?'正在释放显存':a.running?'任务运行中':a.resident?'模型已装载':'模型未装载'
- quick.disabled=!!(releasingMemory||a.running)
- quick.title=uiText(a.running?'生成结束后可释放显存':'释放显存')
- if(button){
-  button.disabled=quick.disabled||!a.resident
+ const loading=requestingLoad||a.loadingModel
+ const text=loading?'正在装载模型':releasingMemory?'正在释放显存':a.running?'任务运行中':a.resident?'模型已装载':'模型未装载'
+ const busy=!!(loading||releasingMemory||a.running)
+ const label=uiText(loading?'装载中…':'装载模型')
+ let hint=''
+ if(!loading){
+  if(cfg.studio.manualLoad===undefined)hint='后台版本较旧，请重启工作台并刷新'
+  else if(!cfg.studio.manualLoad)hint='当前引擎不支持手动加载'
+  else if(a.resident)hint='模型已装载'
+  else if(a.engine?.resident!=='serve')hint='请在服务设置中选择保留模型'
+  else if(a.running||a.queue?.length)hint='请在队列空闲时装载模型'
+  else if(d.pro?.tool==='ideogram'&&!cfg.studio.serveImagePreview)hint='当前模式不支持手动加载'
+  else if(['image','still'].includes(d.pro?.tool)&&cfg.studio.imagePreviewSupported&&a.engine?.['preview-image']!=='off'&&(!cfg.studio.serveImagePreview||a.engine?.previewPath))hint='当前模式不支持手动加载'
+  else if(!srPage.hidden||!['','still','image','ideogram'].includes(d.pro?.tool||'')||d.pro?.latentOutput==='safetensors')hint='当前模式不支持手动加载'
+ }
+ for(const button of [$('#loadModel'),$('#opLoad')]){
+  if(!button)continue
+  button.disabled=busy||!!hint
+  button.title=hint?uiText(hint):label
+  button.setAttribute('aria-label',label)
+  const span=button.querySelector('span')
+  if(span.textContent!==label)span.textContent=label
+ }
+ $('#freeMemory').disabled=busy
+ if($('#opFree')){
+  $('#opFree').disabled=busy||!a.resident
   $('#modelState').textContent=uiText(text)
  }
  return text
@@ -474,12 +508,14 @@ function syncBar(){
  $('#ownership').classList.toggle('connected',!!active)
  const evt=a.events[0]
  $('#latest').innerHTML=r?'<em>'+esc(r.stage)+'</em><time>'+elapsed(a.clock-r.start)+'</time><span>'+esc(r.label)+'</span>':evt?'<time>'+new Date(evt.at*1000).toTimeString().slice(0,8)+'</time><em>'+esc(evt.who)+'</em><span>'+esc(evt.what==='操作'?evt.detail:evt.what+'  '+evt.detail)+'</span>':''
- $('#qcount').textContent=$('#dockCount').textContent=a.queue.length+Number(!!r)
+ $('#qcount').textContent=a.queue.length+Number(!!r)
  $('#pause').innerHTML=icon(a.paused?'play':'pause');$('#pause').title=a.paused?'恢复队列':'暂停队列';$('#pause').setAttribute('aria-label',$('#pause').title)
- $('#usage').textContent=g.total?'GPU '+g.load+'%  '+g.temp+'°C':''
- $('#meter').hidden=!g.total
+ diagnostics.sample(a)
+ $('#usage').textContent=g.load!=null?'GPU '+g.load+'%':''
+ $('#gpuTemp').textContent=g.temp!=null?g.temp+'°C':''
+ $('#meter').hidden=!g.total||g.used==null
  $('#meter').value=g.used/g.total*100||0
- $('#memory').textContent=g.total?'显存 '+(g.used/1024).toFixed(1)+' / '+Math.round(g.total/1024)+' GB':''
+ $('#memory').textContent=g.total&&g.used!=null?uiText('显存')+' '+(g.used/1024).toFixed(1)+' / '+(g.total/1024).toFixed(1)+' GiB':''
  drawFeed()
 }
 function isAgent(who){return who&&!['手动','系统','Tela'].includes(who)}
@@ -516,19 +552,9 @@ function followActions(events){
  }
  mark($('#ownership'))
 }
-function followButton(){
- $('#follow').setAttribute('aria-pressed',String(following))
- $('#follow').classList.toggle('on',following)
- $('#follow').title=following?'停止跟随 Agent':'跟随 Agent 操作'
-}
 function setFollowing(value){
- following=value;localStorage.twFollow=Number(following);followButton()
+ following=value;localStorage.twFollow=Number(following)
 }
-bind('follow',()=>{
- setFollowing(!following)
- say(following?'已开启操作跟随':'已关闭定位与高亮，草稿仍同步')
-})
-followButton()
 bind('ownership',()=>{
  const address=location.origin+'/mcp'
  const recent=[...new Set(live.events.map(e=>e.who).filter(isAgent))]
@@ -574,7 +600,7 @@ bind('ownership',()=>{
  bind('copyGuide',async()=>{
   const help=englishUI?'Call tela_status to check the project and queue. Use tela_wait with the job id or segment group. For help, call tela_read with resource=guide and path=en.start.':'直接调用 tela_status 查看项目和队列。用 tela_wait 等待任务 id 或分段组 group。需要帮助时用 tela_read 查询 resource=guide、path=zh.start。'
   await navigator.clipboard.writeText('MCP ('+(format.value==='stdio'?'stdio':'Streamable HTTP')+')\n'+preview.textContent+'\n'+help)
-  say('已复制接入说明')
+  say('已复制')
  })
 })
 function renderLog(id,text){
@@ -588,68 +614,91 @@ function renderLog(id,text){
  feed.replaceChildren(pre)
  feed.scrollTop=localStorage.twLogTail!=='0'&&atEnd?feed.scrollHeight:top
 }
-async function readLog(id){
- if(logKey!==id||!$('#feed pre')){
-   logKey=id;logText=''
-   renderLog(id,'正在读取日志…')
+let rawLog=false
+function showSummary(job,active,text){
+ const feed=$('#feed'),html=diagnostics.summary(job,active,text)
+ if(feed.dataset.log!==job.id||feed.rendered!==html||!feed.querySelector('.logSummary')){
+  const top=feed.dataset.log===job.id&&feed.querySelector('.logSummary')?feed.scrollTop:0
+  feed.dataset.log=job.id;feed.rendered=html
+  feed.innerHTML=html;feed.scrollTop=top
  }
- const stamp=$('#feed').lastRead
- const data=await api('/api/log/'+id)
- if(logKey!==id||tab!=='log'||stamp!==$('#feed').lastRead)return
- logText=data.log||'暂无日志输出'
- renderLog(id,logText)
+}
+function drawLog(r,feed){
+ const current=r&&(r.pid||'local')===live.pid?r:null
+ const choice=$('#logChoice')
+ if(choice.jobs!==jobs||choice.project!==live.pid||choice.active!==current?.id){
+  const logs=historyJobs().filter(j=>j.status!=='queued').sort((x,y)=>(y.end||y.start)-(x.end||x.start))
+  if(current&&!logs.some(j=>j.id===current.id))logs.unshift(current)
+  const items=[['',uiText('实时 / 最近任务')],...logs.map(j=>[j.id,[localStamp(j.end||j.start).slice(5),j.label||j.id].filter(Boolean).join('  ')])]
+  opts('#logChoice',items,choice.project===live.pid&&logs.some(j=>j.id===choice.value)?choice.value:'')
+  choice.jobs=jobs;choice.project=live.pid;choice.active=current?.id;choice.latest=logs[0]?.id
+ }
+ const id=choice.value||current?.id||choice.latest||''
+ const active=current?.id===id?current:null
+ const job=jobs.find(j=>j.id===id)||active
+ $('#logMode').disabled=$('#logCopy').disabled=!job
+ if(!job){logKey='';logText='';feed.lastRead=null;renderLog('','当前项目暂无日志');return}
+ if(logKey!==id){logKey=id;logText='';feed.lastRead=feed.complete=null}
+ if(!body.classList.contains('more'))return
+ // The event stream already carries the active job's tail. Fetch the full
+ // file only on demand, or once when the final timings have been flushed.
+ if(active&&!rawLog){
+  feed.lastRead=feed.complete=null
+  showSummary(job,active,active.log||'')
+  return
+ }
+ const stamp=[live.pid,id,active?'active':job.status,job.end,active?.log].join('|')
+ if(feed.lastRead===stamp)return
+ feed.lastRead=stamp
+ if(!active&&feed.complete===stamp){
+  if(rawLog)renderLog(id,logText||'暂无日志输出')
+  else showSummary(job,null,logText)
+  return
+ }
+ if(feed.dataset.log!==id||!feed.querySelector('pre'))renderLog(id,'正在读取日志…')
+ const request=feed.request={}
+ api('/api/log/'+id).then(data=>{
+  if(tab!=='log'||feed.request!==request||feed.lastRead!==stamp)return
+  logText=data.log||''
+  feed.complete=active?null:stamp
+  if(rawLog)renderLog(id,logText||'暂无日志输出')
+  else showSummary(job,active,logText)
+ }).catch(e=>{
+  if(feed.request===request&&feed.lastRead===stamp)renderLog(id,e.message)
+ })
 }
 function drawFeed(){
  const a=live,r=a.running,feed=$('#feed')
- const side=monitorPage()==='video',pause=$('#pause')
- if(!side&&!reel.hidden)stopHistoryPreview()
- if(side&&tab==='queue')tab='history'
- if(!side&&tab==='history')tab='queue'
- $('#tools [data-tab="queue"]').hidden=side
- $('#tools [data-tab="history"]').hidden=!side
- $('#historyTools').hidden=tab!=='history'
- reel.hidden=tab!=='history'
- feed.hidden=!reel.hidden
- if(side){
-  if(feed.querySelector('.activeJobs'))feed.replaceChildren()
-  if(!pause.closest('.resultPanel'))$('.resultPanel .bar').append(pause)
-  drawQueue($('#queueList'),a,r?[r,...a.queue]:a.queue)
- }else if(pause.closest('.resultPanel')){
-  $('#docksize').before(pause)
-  $('#queueList').replaceChildren()
+ const side=monitorPage()==='video',panel=$('.resultPanel')
+ const parent=side?$('#librarySidebar'):body
+ if(panel.parentElement!==parent){
+  if(side)parent.append(panel)
+  else $('main').before(panel)
  }
- $$('#tools button').forEach(b=>b.classList.toggle('on',b.dataset.tab===tab))
- $('#logCopy').hidden=tab!=='log'
+ drawQueue($('#queueList'),a,r?[r,...a.queue]:a.queue)
+ const hasHistory=srPage.hidden
+ if(!hasHistory&&!reel.hidden)stopHistoryPreview()
+ if(tab==='queue')tab='history'
+ const currentTab=!hasHistory&&tab==='history'?'events':tab
+ $('#tools [data-tab="history"]').hidden=!hasHistory
+ $('#historyTools').hidden=currentTab!=='history'
+ reel.hidden=currentTab!=='history'
+ $('#performance').hidden=tab!=='performance'
+ $('#performanceQuick').setAttribute('aria-expanded',String(tab==='performance'&&body.classList.contains('more')))
+ feed.hidden=!reel.hidden||tab==='performance'
+ $$('#tools button').forEach(b=>b.classList.toggle('on',b.dataset.tab===currentTab))
+ $('#logMode').hidden=$('#logCopy').hidden=tab!=='log'
  $('#logChoice').hidden=tab!=='log'
- $('#follow').hidden=tab!=='events'
  drawReel()
- if(tab==='log'){
-   const logs=jobs.filter(j=>(j.pid||'local')===live.pid&&j.status!=='queued')
-   if(r&&!logs.some(j=>j.id===r.id))logs.unshift(r)
-   const choice=$('#logChoice')
-   const items=[['','实时 / 最近任务'],...logs.map(j=>[j.id,j.label||j.id])]
-   const key=JSON.stringify(items)
-   if(choice.dataset.stamp!==key){
-     opts('#logChoice',items,logs.some(j=>j.id===choice.value)?choice.value:'')
-     choice.dataset.stamp=key
-   }
-   const id=choice.value||r?.id||logs[0]?.id
-   if(!id){logKey='';logText='';renderLog('','当前项目暂无日志');return}
-   const stamp=id+'-'+(id===r?.id?r.log:'finished')
-   if(feed.lastRead!==stamp){
-     feed.lastRead=stamp
-     readLog(id).catch(e=>{if(feed.lastRead===stamp){feed.lastRead=null;say(e.message)}})
-   }
-   return
- }
+ if(tab==='log')return drawLog(r,feed)
  delete feed.dataset.log;feed.lastRead=null
- if(tab==='history')return
- if(tab==='queue'){
-   drawQueue(feed,a,r?[r,...a.queue]:a.queue)
-   return
+ if(tab==='performance'){
+  if(body.classList.contains('more'))diagnostics.draw(a)
+  return
  }
+ if(currentTab==='history')return
  const row=(time,who,what,detail,job)=>'<div class="event'+(isAgent(who)?' agent':'')+'"><time>'+esc(time)+'</time><span class="who">'+esc(who)+'</span><span class="what">'+esc(what)+'</span><span class="change">'+esc(detail)+'</span>'+(job?'<button data-inspect="'+esc(job)+'" title="查看任务参数">'+icon('sliders')+'</button>':'')+'</div>'
- const banner=r&&tab==='events'?row(elapsed(a.clock-r.start),r.who,r.stage,r.label,r.id):''
+ const banner=r&&currentTab==='events'?row(elapsed(a.clock-r.start),r.who,r.stage,r.label,r.id):''
  const html=banner+a.events.map(e=>row(new Date(e.at*1000).toTimeString().slice(0,8),e.who,e.what,e.detail,e.job)).join('')+
   (a.moreEvents?'<button id="moreEvents" class="linebtn">'+(englishUI?'Show earlier activity':'查看更早记录')+'</button>':'')
  if(feed.rendered!==html||feed.querySelector('pre')){feed.rendered=html;feed.innerHTML=html
@@ -787,9 +836,8 @@ function removedMedia(){
 }
 async function removeTile(file){
  if(!pool.some(m=>m.file===file))return
- const used=d.refs.some(r=>r.file===file)||[d.source,d.first,d.last].includes(file)
  await act('library',{act:'remove',file})
- say(used?'已移出素材库，当前参考保留':'已移出素材库，可从回收站恢复')
+ say('已移出素材库')
 }
 bind('removed',()=>{
  const pid=live.pid,rows=removedMedia()
@@ -938,7 +986,7 @@ let taskFocus=null
 function closeTask(){
  if(!taskFocus)return
  taskFocus=null
- $('.monitor').classList.remove('reviewing')
+ $('#taskPreview').parentElement.classList.remove('reviewing')
  $('#taskHeading').hidden=$('#taskPreview').hidden=true
  $('#taskPreview').replaceChildren()
 }
@@ -956,13 +1004,15 @@ function inspectTask(job){
  if(taskFocus?.id===job.id)return $('#exitTask').click()
  expandPrompt(false)
  window.closePair?.()
- window.segmentsUI?.leave()
- moving()?.pause()
+ const monitor=srPage.hidden?$('.monitor'):$('.srMonitor')
+ monitor.querySelectorAll('video,audio').forEach(v=>v.pause())
+ monitor.querySelector('.bar').prepend($('#taskHeading'))
+ monitor.querySelector('.bar').after($('#taskPreview'))
  resetInspection()
  taskFocus={id:job.id,pid:live.pid,page:monitorPage()}
  $('#taskHeading span').textContent=job.label||job.outputName||job.id
  $('#taskHeading').hidden=$('#taskPreview').hidden=false
- $('.monitor').classList.add('reviewing')
+ monitor.classList.add('reviewing')
  drawTaskPreview(job)
  syncBar()
 }
@@ -1053,7 +1103,7 @@ function openMediaViewer(file,inlineVideo=null){
   media.loop=false
  }
  if(!inlineVideo)media.src=url(asset)
- media.onerror=()=>{if(media.isConnected)say('浏览器暂时无法预览该文件')}
+ media.onerror=()=>{if(media.isConnected)say('无法预览该文件')}
  surface.replaceChildren(media)
  $('#viewerName').textContent=asset.name
  const save=$('#viewerSave'),result=jobs.find(job=>resultFile(job)===file)
@@ -1078,7 +1128,7 @@ function preview(f,share=false){
  if(share&&taskFocus)$('#exitTask').click()
  if(latentUI.isFile(f)){if(share)safe(()=>latentUI.open(f))();return}
  if(isImagePage()&&f&&item(f)?.type!=='image'){
-  if(share)say(uiText('图片监视器仅支持图片'))
+  if(share)say('请选择图片')
   return
  }
  if(share||f!==showing)window.closePair?.()
@@ -1124,7 +1174,7 @@ function preview(f,share=false){
  node.onload=node.onloadedmetadata=()=>{if(!node.isConnected)return;let w=node.naturalWidth||node.videoWidth,h=node.naturalHeight||node.videoHeight
  $('#dims').textContent=w?w+' × '+h:'音频';player()}
  node.onplay=node.onpause=node.ontimeupdate=node.onvolumechange=player
- node.onerror=()=>{if(!node.isConnected)return;$('#media').dataset.failed='1';$('#dims').textContent='无法预览';say('浏览器暂时无法预览该文件')}
+ node.onerror=()=>{if(!node.isConnected)return;$('#media').dataset.failed='1';$('#dims').textContent=uiText('无法预览')}
  node.src=url(a);player()
 }
 const moving=()=>$('#media video,#media audio')
@@ -1184,7 +1234,7 @@ function add(a,slot=''){
     set({[slot||(!d.first?'first':'last')]:a.file},true)
  }else if(d.mode==='text')say('请切换到全能参考或首尾帧')
  else if(a.type==='video')set({source:a.file},true)
- else say('请使用视频素材')
+ else say('请选择视频')
 }
 const mediaAccept=$('#files').accept,imageAccept='.png,.jpg,.jpeg,.webp'
 let uploadTarget=null
@@ -1204,7 +1254,7 @@ async function upload(files,slot,target=selectedBin,imagesOnly=false){
  const valid=files.filter(f=>types.includes('.'+f.name.split('.').pop().toLowerCase())&&f.size>0)
  if(d.mode==='frames'&&slot&&valid.length>(slot==='first'?2:1))return say('请按首尾帧顺序选择图片')
  if(!valid.length&&d.mode==='frames'&&slot)return say('首尾帧需要图片')
- if(!valid.length&&imagesOnly&&!files.some(f=>types.includes('.'+f.name.split('.').pop().toLowerCase())))return say(uiText('图片监视器仅支持图片'))
+ if(!valid.length&&imagesOnly&&!files.some(f=>types.includes('.'+f.name.split('.').pop().toLowerCase())))return say('请选择图片')
  if(!valid.length)return say('没有可导入的文件')
  await flush()
  const pid=live.pid
@@ -1214,7 +1264,7 @@ async function upload(files,slot,target=selectedBin,imagesOnly=false){
    const folder=slot?'':[target,relative].filter(Boolean).join('/')
    if(live.pid!==pid)throw Error('项目已切换')
    await latentUI.validate(f)
-   say('导入 '+f.name)
+   say(uiText('正在导入')+(valid.length>1?' '+(added.length+1)+'/'+valid.length:'…'))
    added.push(await api('/upload/'+f.name.split('.').pop().toLowerCase(),{folder,referenceOnly:!!slot},f))
  }
  filter='all';$('#search').value='';await sync(true)
@@ -1226,7 +1276,9 @@ async function upload(files,slot,target=selectedBin,imagesOnly=false){
   if(d.mode==='frames'&&slot==='first'&&added.length>1){slot='last';continue}
   if(d.mode!=='ref')break
  }
- say((slot?'已载入临时参考 ':'已导入 ')+added.length+' 项'+(files.length>valid.length?'，跳过 '+(files.length-valid.length)+' 项':''))
+ const skipped=files.length-valid.length
+ const result=slot?(englishUI?'References added':'已添加参考素材'):uiText('已导入')+' '+added.length+(englishUI?'':' 项')
+ say(result+(skipped?(englishUI?', skipped '+skipped:'，跳过 '+skipped+' 项'):''))
 }
 function choosePlan(p,mode){
  const m=mode||(cfg.files[p.dit].mode==='fl'?'text':'ref')
@@ -1321,7 +1373,7 @@ axes.forEach(({slider,value},i)=>{
    const raw=value.valueAsNumber,step=+slider.step
    const aligned=snapPixels(raw,step)
    if(!aligned)return showSize()
-   if(raw!==aligned)say('已按 '+step+' 像素对齐到 '+aligned)
+   if(raw!==aligned)say(uiText(i?'高度已调整为':'宽度已调整为')+' '+aligned+' px')
    commit(aligned)
  }
 })
@@ -1611,17 +1663,6 @@ function imageLibrary(open){
 }
 bind('imageLibrary',()=>imageLibrary(true))
 bind('backParams',()=>imageLibrary(false))
-function pictureHistory(open){
- requestAnimationFrame(()=>pictureSizing())
- $('#pictureHistory').setAttribute('aria-expanded',String(open))
- $('#pictureStrip').hidden=!open
-}
-pictureHistory(localStorage.twImageHistory!=='0')
-bind('pictureHistory',()=>{
- const open=$('#pictureStrip').hidden
- pictureHistory(open)
- localStorage.twImageHistory=open?'1':'0'
-})
 const progressBoxes={image:$('#pictureProgress')}
 for(const [page,id,parent] of [['video','videoProgress','.player'],['upscale','srProgress','.srMonitor']]){
  const box=progressBoxes.image.cloneNode(true)
@@ -1669,30 +1710,6 @@ function monitorProgress(r){
   render(value/100)
  }
 }
-function pictureStrip(jobs){
- const strip=$('#pictureStrip')
- const images=jobs.filter(j=>j.status==='done'&&resultExt(j)==='.png')
- const key=JSON.stringify(images.map(j=>[j.id,j.label]))
- if(strip.signature!==key){
-  strip.signature=key
-  strip.innerHTML=images.map(j=>`<div class="pictureEntry"><button draggable="true" data-file="${esc(j.id)}.png" data-id="${esc(j.id)}" title="${esc(j.outputName||j.label||j.id)}"><img loading="lazy" alt="${esc(j.label||j.id)}" src="/clip/${esc(j.id)}.png"></button><button class="pictureDelete" data-delete="${esc(j.id)}" title="${uiText('删除这条记录')}" aria-label="${uiText('删除这条记录')}">${icon('x')}</button></div>`).join('')
- }
- for(const el of strip.querySelectorAll('button[data-file]')){
-  const selected=showing===el.dataset.file
-  if(selected&&!el.classList.contains('current'))el.scrollIntoView({block:'nearest',inline:'nearest'})
-  el.classList.toggle('current',selected)
- }
-}
-$('#pictureStrip').onclick=e=>{
- const button=e.target.closest('button')
- if(button?.dataset.delete){
-  const job=historyJobs().find(j=>j.id===button.dataset.delete&&resultType(j)==='image')
-  if(job)confirmHistoryClear(job)
-  return
- }
- const id=button?.dataset.id
- if(id)viewMedia(id+'.png')
-}
 function drawNegativePrompt(){
  const toggle=$('#negativeToggle'),field=$('#negativePrompt')
  const visible=['still','image'].includes(d.pro?.tool)&&cfg.studio.imageNegativeSupported!==false
@@ -1727,7 +1744,7 @@ function drawPicturePage(){
   expandPrompt(false)
   body.classList.remove('focus')
   $('#focus').classList.remove('on')
-  const name=$('.name-group'),status=$('.compose .minor')
+  const name=$('.name-group'),status=$('#promptFooter')
   if(on)$('#imageActions').append(name,status,submitBar)
   else{
    $('#entry').append(status)
@@ -1741,7 +1758,6 @@ function drawPicturePage(){
   $('#fit').classList.remove('on')
   $('#fit').setAttribute('aria-pressed','false')
   requestAnimationFrame(pictureSizing)
-  if(on&&live)pictureStrip(filteredHistory().sort((a,b)=>(b.end||b.start)-(a.end||a.start)))
   window.segmentsUI?.leave()
   showInspector('genTab')
  }
@@ -1859,7 +1875,7 @@ function paint(){
  $('#seedMode').value=seedMode()
  showFrameCount()
  if($('#prompt').value!==d.prompt)$('#prompt').value=d.prompt
- $('#chars').textContent=d.prompt.length+' 字'
+ syncMainPrompt()
  window.h3PromptUI?.refresh()
  refreshShotPanel();drawLoras()
  refs();preview(monitorFile())
@@ -2095,9 +2111,9 @@ function pullLibrary(){
    const r=await api('/api/pull',{recipe:name.value,mode,gpu:gpu.value,root,confirmed:mode==='download'})
    const msg=r.ok?t('校验通过','Verified'):t('未完成，请检查文件和网络','Incomplete. Check files and connectivity.')
    report.textContent=msg+'\n'+r.log
-   say(msg)
+   if(!dlg.open||!report.isConnected)say(msg)
    if(r.ok&&mode==='download'){cfg=await api('/api/state?rescan=1');syncSuperModels();paint()}
-  }catch(e){report.textContent=e.message;say(e.message)}
+  }catch(e){report.textContent=e.message;if(!dlg.open||!report.isConnected)say(e.message)}
   finally{pullBusy=false;controls.forEach(c=>c.disabled=false)}
  }
  bind('verifyPack',()=>run('verify'));bind('getPack',()=>run('download'))
@@ -2296,25 +2312,41 @@ function renderTime(j){
  const seconds=Math.floor(j.assembly&&Number.isFinite(j.workSeconds)?j.workSeconds:end-j.start),hours=Math.floor(seconds/3600)
  return uiText('耗时')+' '+(hours?hours+':':'')+elapsed(seconds%3600)
 }
+function localStamp(seconds){
+ if(!(seconds>0))return ''
+ const d=new Date(seconds*1000)
+ return Number.isFinite(+d)?d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+' '+d.toTimeString().slice(0,8):''
+}
+function taskTiming(j){
+ const start=j.started!==false&&localStamp(j.start),end=localStamp(j.end)
+ return [start&&uiText('开始时间')+' '+start,end&&uiText(j.status==='done'?'完成时间':'结束时间')+' '+end,
+         renderTime(j)].filter(x=>x&&x!=='—').join('    ')
+}
+function timeLine(j){
+ const stamp=localStamp(j.end||j.start)
+ const when=stamp?stamp.slice(5,16).replace('-','/'):'—'
+ return '<span class="takeTime" title="'+esc(taskTiming(j))+'"><time>'+when+'</time> <span>'+renderTime(j)+'</span></span>'
+}
 function reelCard(j,kept){
  const id=esc(j.id),done=j.status==='done',p=j.params||{}
- const date=new Date(j.start*1000)
- const when=pad(date.getMonth()+1)+'/'+pad(date.getDate())+' '+date.toTimeString().slice(0,8)
- const name=esc(j.segment?(englishUI?'Clip ':'片段 ')+pad(j.segment.index+1)+'  V'+j.segment.version:j.label||when),info=name
- const clip=done&&resultExt(j)==='.png'?'<img alt="" src="/clip/'+id+'.png">':done&&resultExt(j)!=='.mp4'?'<span class="takeStatus">'+(resultType(j)==='audio'?'WAV':p.mode==='decode'||latentOutput(p)||p.pro?.tool==='request'?'Latent':'RefMod')+'</span>':done?'<canvas aria-hidden="true" data-src="/clip/'+id+'.mp4"></canvas>':
+ const name=esc(j.segment?(englishUI?'Clip ':'片段 ')+pad(j.segment.index+1)+'  V'+j.segment.version:j.label||j.outputName||j.id),info=name
+ const clip=done&&resultExt(j)==='.png'?'<img loading="lazy" alt="" src="/clip/'+id+'.png">':done&&resultExt(j)!=='.mp4'?'<span class="takeStatus">'+(resultType(j)==='audio'?'WAV':p.mode==='decode'||latentOutput(p)||p.pro?.tool==='request'?'Latent':'RefMod')+'</span>':done?'<canvas aria-hidden="true" data-src="/clip/'+id+'.mp4"></canvas>':
    '<span class="takeStatus">'+icon(finished(j)?'video':'activity')+esc(stat[j.status]||j.status)+'</span>'
  const action=(key,label,i)=>'<button data-'+key+'="'+id+'" aria-label="'+label+'" title="'+label+'">'+icon(i)+'</button>'
  const length=done&&resultExt(j)==='.mp4'?'<span class="takeDuration" hidden></span>':''
+ const drag=done&&resultType(j)==='image'?' draggable="true" data-file="'+esc(resultFile(j))+'"':''
  return '<article class="take" data-id="'+id+'">'+
-   '<button class="takeView" data-'+(done?'show':'detail')+'="'+id+'" title="'+info+'" aria-label="'+(done?'预览':'详情')+' '+name+'">'+
-   '<span class="takePicture">'+clip+length+'</span><span class="takeLabel cut">'+name+'</span><span class="takeTime">'+renderTime(j)+'</span></button>'+
+   '<button class="takeView"'+drag+' data-'+(done?'show':'detail')+'="'+id+'" title="'+info+'" aria-label="'+(done?'预览':'详情')+' '+name+'">'+
+   '<span class="takePicture">'+clip+length+'</span><span class="takeLabel cut">'+name+'</span>'+timeLine(j)+'</button>'+
    '<div class="mediaActions">'+(done&&resultType(j)&&!kept?action('keep','加入素材库','plus'):'')+action('detail','任务详情','sliders')+
    (j.assembly||j.segment?action('sequence','分段','stack'):isUpscale(p)?'':action('load','复用参数和参考','reset'))+(finished(j)?action('dismiss','删除这条记录','x'):'')+'</div></article>'
 }
 const historyFilters=new Map()
 function historyDate(j){
+ const when=localStamp(j.end||j.start)
+ if(when)return when.slice(0,10)
  const stamp=j.id.match(/^H3_(\d{4})(\d{2})(\d{2})_/)
- return stamp?stamp.slice(1).join('-'):new Date(j.start*1000).toLocaleDateString()
+ return stamp?stamp.slice(1).join('-'):''
 }
 function historyModel(j){
  const p=j.params||{}
@@ -2324,34 +2356,33 @@ const historyScope=()=>live.pid+(isImagePage()?'/image':'/video')
 const pageJobs=()=>historyJobs().filter(j=>finished(j)&&(resultExt(j)==='.png')===isImagePage())
 function filteredHistory(){
  const f=historyFilters.get(historyScope())||{}
- for(const id of ['historyFilter','pictureFilter'])$('#'+id).classList.toggle('on',!!(f.date||f.model))
+ $('#historyFilter').classList.toggle('on',!!(f.date||f.model))
  return pageJobs().filter(j=>(!f.date||historyDate(j)===f.date)&&(!f.model||historyModel(j)===f.model))
 }
 function filterHistory(){
  const pid=historyScope(),all=pageJobs(),f=historyFilters.get(pid)||{}
  modal('筛选生成记录','<div id="historyOptions"><select id="dateFilter" aria-label="日期"></select><select id="modelFilter" aria-label="模型"></select></div><div class="row"><div class="fill"></div><button id="filterReset">重置</button><button id="filterApply">应用</button></div>',true)
- opts('#dateFilter',[['','全部日期'],...[...new Set(all.map(historyDate))].sort().reverse()],f.date||'')
+ opts('#dateFilter',[['','全部日期'],...[...new Set(all.map(historyDate).filter(Boolean))].sort().reverse()],f.date||'')
  opts('#modelFilter',[['','全部模型'],...[...new Set(all.map(historyModel).filter(Boolean))].sort()],f.model||'')
  bind('filterReset',()=>{historyFilters.delete(pid);closeDlg();drawReel()})
  bind('filterApply',()=>{historyFilters.set(pid,{date:$('#dateFilter').value,model:$('#modelFilter').value});closeDlg();drawReel()})
 }
 bind('historyFilter',filterHistory)
-bind('pictureFilter',filterHistory)
 function drawReel(){
  const visible=filteredHistory().sort((x,y)=>(y.end||y.start)-(x.end||x.start))
- if(document.body.classList.contains('imagePage'))pictureStrip(visible)
  $('#recordCount').textContent=visible.length
- $('#pictureClear').disabled=$('#clearHistory').disabled=!visible.some(finished)
+ $('#clearHistory').disabled=!visible.some(finished)
  const kept=new Set(pool.map(m=>m.file))
- const signature=JSON.stringify([live.pid,...visible.map(j=>[j.id,j.status,kept.has(resultFile(j))])])
+ const cardKey=j=>[j.status,j.start,j.end,j.workSeconds,j.label,kept.has(resultFile(j))].join(':')
+ const scope=historyScope(),signature=JSON.stringify([scope,...visible.map(j=>[j.id,cardKey(j)])])
  if(reel.signature!==signature){
   stopHistoryPreview()
-  const scroll=reel.project===live.pid?[reel.scrollLeft,reel.scrollTop]:[0,0]
-  reel.project=live.pid;reel.signature=signature
+  const scroll=reel.scope===scope?[reel.scrollLeft,reel.scrollTop]:[0,0]
+  reel.scope=scope;reel.signature=signature
   const previous=new Map([...reel.children].map(el=>[el.dataset.id,el]))
   const cards=visible.map(j=>{
    const existing=previous.get(j.id),saved=kept.has(resultFile(j))
-   const key=j.status+':'+saved
+   const key=cardKey(j)
    if(existing?.dataset.key===key)return existing
    const template=document.createElement('template')
    template.innerHTML=reelCard(j,saved)
@@ -2404,7 +2435,7 @@ reel.onclick=safe(async e=>{
   }
  }else if(b.dataset.detail){
   const res=await api('/api/log/'+j.id)
-  modal('任务详情',(finished(j)&&!j.assembly&&!j.segment?'<button class="linebtn" id="retryJob">重新加入队列</button>':'')+'<strong>'+esc(j.label||j.id)+'</strong><pre>'+esc([stat[j.status],new Date(j.start*1000).toLocaleString(),j.params.size,j.id,j.params.prompt,j.cmd,j.error,res.log].filter(Boolean).join('\n\n'))+'</pre>')
+  modal('任务详情',(finished(j)&&!j.assembly&&!j.segment?'<button class="linebtn" id="retryJob">重新加入队列</button>':'')+'<strong>'+esc(j.label||j.id)+'</strong>'+diagnostics.summary(j,null,res.log||'')+'<pre>'+esc(j.params.prompt)+'</pre><details><summary>完整参数</summary><pre>'+esc(j.cmd||JSON.stringify(j.params,null,2))+'</pre></details><details><summary>原始日志</summary><pre>'+esc(res.log)+'</pre></details>')
   opBind('retryJob',async()=>{await studioAction('retry',{id:j.id});closeDlg();openTab('queue')})
  }
 })
@@ -2420,7 +2451,6 @@ async function chooseHistoryClear(){
  confirmHistoryClear(null,entries)
 }
 bind('clearHistory',chooseHistoryClear)
-bind('pictureClear',chooseHistoryClear)
 function historyGroupOptions(entries){
  const row=(key,label,count)=>'<label><input type="checkbox" value="'+key+'" '+(count?'':'disabled')+'>'+uiText(label)+'<span class="count">'+count+'</span></label>'
  const filter=historyFilters.get(historyScope())
@@ -2474,18 +2504,18 @@ function confirmHistoryClear(job,entries=[job]){
      // Files restored externally do not produce a task transition.
      taskCursor=null
     await sync(true)
-    return say('任务状态已变化，请刷新生成记录')
+    return say('记录已变更，请重新选择')
    }
   }
   if(live.pid!==pid||historyScope()!==scope)return say('项目已切换，未清除记录')
   const {clearResult:result}=await act('clear-history',{pid,ids,recycleIds})
-  if(!recycleIds.length)return say(job?'已删除这条记录，文件已保留':'生成记录已清除，文件已保留')
-  if(!result)return say('请刷新工作台并检查文件状态')
+  if(!recycleIds.length)return say(job?'记录已删除':'记录已清除')
+  if(!result)return say('请刷新页面后检查文件状态')
   const parts=[]
   if(result.cleared)parts.push('已清除 '+result.cleared+' 条记录')
   if(result.recycled)parts.push('已回收 '+result.recycled+' 个文件')
-  if(result.protected)parts.push(result.protected+' 个文件正在被引用，已保留文件和记录')
-  if(result.failed)parts.push(result.failed+' 个文件回收失败，已保留记录')
+  if(result.protected)parts.push(result.protected+' 个文件仍在使用，已跳过')
+  if(result.failed)parts.push(result.failed+' 个文件回收失败')
   say(parts.join('  '))
  })
 }
@@ -2541,11 +2571,12 @@ const grip=$('#dockGrip'),body=document.body, minDock=134
 function setDock(open){
  if(!open)stopHistoryPreview()
  body.classList.toggle('more',open)
+ if(!open)$('#performanceQuick').setAttribute('aria-expanded','false')
  $('#docksize').innerHTML=icon(open?'down':'up')
  $('#docksize').setAttribute('aria-expanded',String(open))
  localStorage.twDockOpen=Number(open)
  fitDock()
- if(live)drawReel()
+ if(live&&open)drawFeed()
 }
 function fitDock(){
  const max=Math.max(minDock,innerHeight-Math.min(340,Math.max(240,innerHeight*.33)))
@@ -2561,15 +2592,15 @@ function resizeDock(h){
 }
 function openTab(name){
  if(name!=='history')stopHistoryPreview()
- if(name==='queue'&&monitorPage()==='video'){
-  if(body.matches('.noLeft,.focus'))$('#openLeftPanel').click()
+ if(name==='queue'){
+  if(monitorPage()==='video'&&body.matches('.noLeft,.focus'))$('#openLeftPanel').click()
   if($('#queueList').hidden)$('#queueToggle').click()
   $('#queueList').scrollTop=0
   return
  }
  tab=name;localStorage.twTab=name
  if(!body.classList.contains('more'))setDock(true)
- drawFeed()
+ else drawFeed()
 }
 grip.onpointerdown=e=>{
  if(e.button!==0)return
@@ -2586,11 +2617,29 @@ grip.onkeydown=e=>{
  resizeDock(e.key==='Home'?0:e.key==='End'?innerHeight:$('.dock').offsetHeight+(e.key==='ArrowUp'?40:-40))
 }
 window.addEventListener('resize',fitDock)
-if(['log','events','queue','history'].includes(localStorage.twTab))tab=localStorage.twTab
+if(['log','events','queue','history','performance'].includes(localStorage.twTab))tab=localStorage.twTab
 setDock(localStorage.twDockOpen==='1')
 bind('docksize',()=>setDock(!body.classList.contains('more')))
 $('#logChoice').onchange=()=>drawFeed()
-bind('logCopy',async()=>{if(logText){await navigator.clipboard.writeText(logText);say('已复制完整日志')}})
+bind('performanceQuick',()=>{
+ if(tab==='performance'&&body.classList.contains('more'))setDock(false)
+ else openTab('performance')
+})
+bind('logMode',()=>{
+ rawLog=!rawLog
+ $('#feed').lastRead=null
+ const mode=$('#logMode')
+ mode.setAttribute('aria-pressed',String(rawLog))
+ mode.title=mode.querySelector('span').textContent=uiText(rawLog?'任务摘要':'原始日志')
+ drawFeed()
+})
+bind('logCopy',async()=>{
+ const id=logKey
+ if(!id)return
+ const text=$('#feed').complete&&logText?logText:(await api('/api/log/'+id)).log
+ if(!text)return say('暂无日志输出')
+ await navigator.clipboard.writeText(text);say('已复制')
+})
 $('#queueList').onclick=$('#feed').onclick=safe(async e=>{
  const next=e.target.closest('[data-priority]')?.dataset.priority
  if(next)return studioAction('order',{id:next,position:'next'})
@@ -2607,17 +2656,17 @@ $('#queueList').onclick=$('#feed').onclick=safe(async e=>{
  if(!job)return say('任务不存在')
  if(task&&(job.pid||'local')===live.pid){
   if(job.status==='done')return openResult(job)
-  if(!finished(job)&&srPage.hidden)return inspectTask(job)
+  if(!finished(job))return inspectTask(job)
   if(job.status==='error'){openTab('log');$('#logChoice').value=id;drawFeed();return}
  }
  const p=job.params
  if(isUpscale(p)){
-  modal(job.label,'<div class="row">'+esc(cfg.upscalers[p.mode].name)+' ×'+esc(String(p.scale??2))+'  '+esc(p.size)+'  '+esc(p.frames)+' 帧</div><div class="row">'+esc(item(p.source)?.name||p.source)+'</div>'+superInfo(p)+'<button id="showLog">运行日志</button>',true)
+  modal(job.label,'<div class="jobTiming">'+esc(taskTiming(job))+'</div><div class="row">'+esc(cfg.upscalers[p.mode].name)+' ×'+esc(String(p.scale??2))+'  '+esc(p.size)+'  '+esc(p.frames)+' 帧</div><div class="row">'+esc(item(p.source)?.name||p.source)+'</div>'+superInfo(p)+'<button id="showLog">运行日志</button>',true)
   bind('showLog',()=>{closeDlg();openTab('log');$('#logChoice').value=id;drawFeed()})
   return
  }
  const imgs=(p.refs||[]).map(v=>item(v.file)).filter(Boolean)
- modal(job.label||id,'<div class="row">'+esc((resultExt(job)==='.png'?[job.who,p.size,p.pro?.checkpoint||cfg.files[p.dit]?.title,p.sampler,p.steps+' 步']:[job.who,p.size,toSeconds(p.pro?.longFrames||p.frames)+' 秒',cfg.files[p.dit]?.title,p.dit,cfg.files[p.lora]?.title,p.loraMode||'branch',p.sampler,p.steps+' 步']).join('  '))+'</div><div class="row">'+imgs.map(a=>'<span class="inspectRef" title="'+esc(a.name)+'">'+thumb(a)+'</span>').join('')+'</div><pre>'+esc(p.prompt)+'</pre><details><summary>完整参数</summary><pre>'+esc(JSON.stringify(p,null,2))+'</pre></details><button id="showLog">运行日志</button>')
+ modal(job.label||id,'<div class="jobTiming">'+esc(taskTiming(job))+'</div><div class="row">'+esc((resultExt(job)==='.png'?[job.who,p.size,p.pro?.checkpoint||cfg.files[p.dit]?.title,p.sampler,p.steps+' 步']:[job.who,p.size,toSeconds(p.pro?.longFrames||p.frames)+' 秒',cfg.files[p.dit]?.title,p.dit,cfg.files[p.lora]?.title,p.loraMode||'branch',p.sampler,p.steps+' 步']).join('  '))+'</div><div class="row">'+imgs.map(a=>'<span class="inspectRef" title="'+esc(a.name)+'">'+thumb(a)+'</span>').join('')+'</div><pre>'+esc(p.prompt)+'</pre><details><summary>完整参数</summary><pre>'+esc(JSON.stringify(p,null,2))+'</pre></details><button id="showLog">运行日志</button>')
  bind('showLog',()=>{closeDlg();openTab('log');$('#logChoice').value=id;drawFeed()})
 })
 $('#tools').onclick=e=>{
@@ -2714,7 +2763,7 @@ document.ondrop=safe(async e=>{
  const bin=e.target.closest('[data-bin]')?.dataset.bin
  if(file&&bin){
    if(bin==='/refs')return add(item(file))
-   if(!pool.some(a=>a.file===file))return say('请先将文件加入素材库')
+   if(!pool.some(a=>a.file===file))return say('请先将文件添加至素材库')
    await act('bins',{folder:bin.startsWith('/')?'':bin,file});selectBin(bin);return
  }
  if(isImagePage()&&e.target.closest('.compose')&&!slot)slot='refs'
@@ -2733,9 +2782,27 @@ function expandPrompt(expanded){
  button.setAttribute('aria-label',button.title)
  button.innerHTML=icon(expanded?'diagonalIn':'diagonal')
 }
-bind('editor',()=>{expandPrompt(!body.classList.contains('expand'));$('#prompt').focus()})
-bind('clear',()=>{if(!d.prompt||askUI('清空提示词？'))set({prompt:''},true)})
-$('#prompt').oninput=e=>{set({prompt:e.target.value});$('#chars').textContent=d.prompt.length+' 字'}
+function activePrompt(){return document.getElementById($('#editor').getAttribute('aria-controls'))}
+bind('editor',()=>{
+ expandPrompt(!body.classList.contains('expand'))
+ activePrompt().focus()
+})
+function promptActions(input,count,clear,question){
+ const sync=()=>{
+  count.textContent=input.value.length+(englishUI?' chars':' 字')
+  clear.disabled=input.disabled||!input.value
+ }
+ input.addEventListener('input',sync)
+ clear.onclick=()=>{
+  if(input.disabled||!input.value||!askUI(question))return
+  input.value=''
+  input.dispatchEvent(new Event('input',{bubbles:true}))
+  input.focus()
+ }
+ return sync
+}
+const syncMainPrompt=promptActions($('#prompt'),$('#chars'),$('#clear'),'清空提示词？')
+$('#prompt').oninput=e=>set({prompt:e.target.value})
 $('#modes').onclick=e=>{let b=e.target.closest('[data-mode]');if(b)changeMode(b.dataset.mode)}
 $('#plan').onchange=e=>choosePlan(cfg.plans.find(p=>p.id===e.target.value),d.mode)
 $$('input[data-key],select[data-key]').forEach(el=>{
@@ -2780,7 +2847,7 @@ $$('input[data-key],select[data-key]').forEach(el=>{
  if(k==='dit'&&!canFold(v)){
    if(d.loraMode==='fold')p.loraMode='branch'
    if(d.pro.extraLoras?.some(r=>r.load==='fold'))p.pro={...d.pro,extraLoras:d.pro.extraLoras.map(r=>r.load==='fold'?{...r,load:'branch'}:r)}
-   if((d.lora&&p.loraMode)||p.pro)say(englishUI?'INT4/NVFP4 uses Branch':'INT4 和 NVFP4 底模已切换到 Branch')
+   if((d.lora&&p.loraMode)||p.pro)say(englishUI?'LoRA switched to Branch':'LoRA 已切换为 Branch')
   }
   if(k==='loraMode'&&d.pro?.loraGate){
    p.pro={...d.pro}
@@ -3301,7 +3368,6 @@ function resultActions(e){
  }
 }
 reel.oncontextmenu=resultActions
-$('#pictureStrip').oncontextmenu=resultActions
 bind('srStart',async()=>{
  if(srBusy||!srSource||srPage.hidden)return
  if(srValidate())return say(srValidate())
@@ -3329,7 +3395,7 @@ async function submit(dry){
  }else if(window.segmentsUI?.active())return window.segmentsUI.submit(dry)
  for(const el of $$('label:not([hidden]) input[data-seconds]'))if(!el.checkValidity()){showInspector('genTab');el.reportValidity();return}
  if(!d.prompt.trim()&&!d.pro?.shots?.length&&!['relay','seed','refmod','quantize','request'].includes(d.pro?.tool))return $('#prompt').focus(),say('请输入提示词')
- if(d.mode==='ref'&&!d.refs.length&&!['still','image','ideogram','relay','seed','quantize','request'].includes(d.pro?.tool)&&!['refmod','modules','first','last','canvas','latentCanvas','control','shots'].some(k=>d.pro?.[k]))return say('从素材库拖入参考，或选择文生视频')
+ if(d.mode==='ref'&&!d.refs.length&&!['still','image','ideogram','relay','seed','quantize','request'].includes(d.pro?.tool)&&!['refmod','modules','first','last','canvas','latentCanvas','control','shots'].some(k=>d.pro?.[k]))return say('请添加参考素材')
  if(!['quantize','request'].includes(d.pro?.tool)&&d.mode==='frames'&&!d.first&&!d.last)return say('请选择首帧或尾帧')
  if(!['quantize','request'].includes(d.pro?.tool)&&['dub','extend'].includes(d.mode)&&!d.source)return say('请选择源视频')
  $('#run').disabled=true
@@ -3349,13 +3415,14 @@ async function submit(dry){
   openTab('queue');await sync(true)
   const task=jobs.find(v=>v.id===j.id)
   if(task?.status==='error')showFailure(task)
-  else if(task?.status!=='done')say(uiText(live.paused?'队列已暂停':'任务已提交'))
+  else if(task?.status!=='done'&&live.paused)say(uiText('队列已暂停'))
  }finally{$('#run').disabled=false}
 }
 bind('cmd',()=>submit(true));bind('run',()=>submit(false))
 document.onkeydown=e=>{
  if(dlg.open||mediaViewer.open||$('#maskEditor').open||runShortcut(e))return
  if(e.key==='Escape'&&taskFocus&&!document.fullscreenElement)return $('#exitTask').click()
+ if(e.key==='Escape'&&srPage.hidden&&window.segmentsUI?.previewing()&&!document.fullscreenElement)return window.segmentsUI.returnToClips()
  if(!srPage.hidden){
   if(e.key==='Escape'&&!document.fullscreenElement)leaveSuper()
   return
@@ -3476,9 +3543,8 @@ function sizing(){
 }
 const resetLayout=sizing()
 const pictureSizing=(()=>{
- const main=$('main'),strip=$('#pictureStrip')
+ const main=$('main')
  const controls=[
-  ['imageShelf','--image-shelf',false],
   ['imageWidth','--image-width',true],
   ['imageHeight','--image-height',false]
  ]
@@ -3493,9 +3559,8 @@ const pictureSizing=(()=>{
    for(const [attr,value] of Object.entries({min,max,now:px}))el.setAttribute('aria-value'+attr,Math.round(value))
    return px
   }
-  dimension(0,54,Math.max(64,Math.min(340,h-242)),Math.min(115,h*.135))
-  dimension(1,Math.min(320,w*.36),Math.max(w*.43,w-485),w*.45)
-  dimension(2,Math.min(178,h*.43),Math.max(180,h-200),Math.max(216,h*.32))
+  dimension(0,Math.min(320,w*.36),Math.max(w*.43,w-485),w*.45)
+  dimension(1,Math.min(178,h*.43),Math.max(180,h-200),Math.max(216,h*.32))
  }
  for(const [id,key,horizontal] of controls){
   const el=$('#'+id)
@@ -3521,10 +3586,6 @@ const pictureSizing=(()=>{
   }
  }
  new ResizeObserver(fit).observe(main)
- strip.onwheel=e=>{
-  if(strip.scrollWidth<=strip.clientWidth||Math.abs(e.deltaX)>=Math.abs(e.deltaY))return
-  e.preventDefault();strip.scrollLeft+=e.deltaY
- }
  return fit
 })()
 async function boot(){

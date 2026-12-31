@@ -15,17 +15,22 @@ def check():
     assert compare('v0.3.0', 'v0.3.0')['status'] == 'current'
     assert compare('0.3.0', 'v0.3.0')['status'] == 'current'
     assert compare('v0.10.0', 'v0.9.9')['status'] == 'ahead'
+    assert compare('v0.6.4', 'v0.6.4.0')['status'] == 'current'
+    assert compare('v0.6.4.1', 'v0.6.4')['status'] == 'ahead'
+    assert compare('v0.6.4.1', 'v0.6.5')['status'] == 'update'
+    assert compare('v0.6.4.9', 'v0.6.4.10')['status'] == 'update'
     for linux,suffix in [(False,'Windows-x64.zip'),(True,'Linux-x64.tar.gz')]:
-        package = 'Tela-Workspace-v0.10.0-'+suffix
+        package = 'Tela-Workspace-v0.6.4.1-'+suffix
         with patch.object(updates.host,'LINUX',linux):
-            result=compare('v0.9.9','v0.10.0',assets=[{'name':package}])
+            result=compare('v0.6.4','v0.6.4.1',assets=[{'name':package}])
+            assert result['status']=='update'
             assert result['download'].endswith('/'+package)
     package = 'Tela-Workspace-v0.10.0-'+('Linux-x64.tar.gz' if updates.host.LINUX else 'Windows-x64.zip')
     info = compare('v0.9.9', 'v0.10.0', assets=[{'name': package}])
     assert info['status'] == 'update' and info['release'] == 'v0.10.0'
     assert info['download'].endswith('/releases/download/v0.10.0/' + package)
     assert 'download' not in compare('v0.3.0', 'v0.3.1')
-    for tag in ('28b84ac0', 'main', 'v0.4.0-rc.1', None):
+    for tag in ('28b84ac0', 'main', 'v0.4.0-rc.1', 'v0.6.4.1-rc', 'v0.6.4.1.2', None):
         assert compare('v0.3.0', tag)['status'] == 'unavailable'
     for flag in ('draft', 'prerelease'):
         assert compare('v0.3.0', 'v0.4.0', **{flag: True})['status'] == 'unavailable'

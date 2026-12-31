@@ -247,7 +247,7 @@ function pairClips(){
 function syncPair(){
  if(!live)return
  const disabled=item(showing)?.type!=='video'||usesSamplingMonitor(live.running)||pairClips().length<2
- $('#videoCompare').disabled=disabled||!!window.segmentsUI?.active()
+ $('#videoCompare').disabled=disabled||!!(window.segmentsUI?.active()&&!window.segmentsUI.previewing())
  window.segmentsUI?.syncButtons()
  if(pairActive&&(disabled||live.pid!==pairProject||!item(wipeFile)||!item($('#pairOriginal').value)))closePair()
 }

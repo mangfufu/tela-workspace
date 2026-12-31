@@ -87,11 +87,13 @@ Open **Images** and choose Ideogram 4.6, H3 Image, or **H3 still**. If you alrea
 
 Text to image, reference editing, inpainting and each video mode save their own prompts. Switching modes restores the corresponding text. Clearing a prompt affects only the current mode.
 
-Monitors start blank when you open or reload the workspace. History thumbnails remain visible. Select a thumbnail to review an image, then click the image to open a lightbox. Click the backdrop or press Esc to close it. In the monitor, scroll to zoom, drag while zoomed in and double-click to reset.
+The **History** panel at the bottom of both Image and Video supports filmstrip and list views. Filters and clearing apply only to the current page. Monitors start blank when you open or reload the workspace. Select a thumbnail to review an image, then click the image to open a lightbox. Click the backdrop or press Esc to close it. In the monitor, scroll to zoom, drag while zoomed in and double-click to reset.
 
 ![Image generation with prompts and parameters on the left, preview and history on the right](images/image-en.png)
 
-Enable **Live preview** at the bottom of **Parameters**. With Tela 0.6.3, the model service can preview H3 images, Ideogram images and H3 videos. The workspace indicates when a separate render is required. If a video progress stream disconnects, the workspace reconnects to the same job. After rendering, click **Free VRAM** to unload the models and keep the workspace open.
+Enable **Live preview** at the bottom of **Parameters**. With Tela 0.6.3, the model service can preview H3 images, Ideogram images and H3 videos. The workspace indicates when a separate render is required. If a video progress stream disconnects, the workspace reconnects to the same job.
+
+Select **Keep model loaded** in **Settings → Service** and click **Apply**. When the queue is idle, click **Load model** to the left of **Free VRAM** on the bottom bar to preload the current checkpoint and LoRAs. You can edit the draft while the model loads. You can also load or unload the model in the **Model status** row in Service settings. If the prompt cache misses, Tela may unload the checkpoint to make room for text encoding and reload it afterward.
 
 <a id="video"></a>
 
@@ -102,7 +104,7 @@ Enable **Live preview** at the bottom of **Parameters**. With Tela 0.6.3, the mo
 3. To extend a video with multiple sources, choose the extension mode and click **Add continuation** under **Shot**. Set the start, frame count and mute option for each source.
 4. Check the command with the terminal icon. Click **Generate** or press **Ctrl+Enter**. While a render is running, the button reads **Add to queue**.
 5. Select a job in the left **Task queue** to review its submitted references and prompt without changing your draft. **Render next** moves a waiting job to the front without interrupting the current render.
-6. Open **History** at the bottom to switch between filmstrip and list views. Hover for a muted preview or click to view the output. Filter and clear history here.
+6. Open **History** at the bottom to switch between filmstrip and list views. Hover for a muted preview or click to view the output. The badge shows the clip length. The timestamp and elapsed time below it show when the job finished and how long it took. Date filters use the local completion date.
 
 Type `@` in the main or clip prompt to pick an asset, or click `@` on a reference thumbnail. Open **H3 template** and describe the whole image under Picture. Select **Create subject** to name a person, setting or object and specify the features to keep. One picture can supply several subjects, and one subject can draw on multiple pictures. Type `@` in a shot to insert a subject or reference.
 
@@ -115,6 +117,10 @@ Expand **Presets** below a picture or shot description. Combine composition, fra
 Place the cursor in a shot and click a name or picture number to insert it. Set **Video duration** in the upper right. The first shot starts at zero. Choose **Add shot** and enter a cut time. A cut at or beyond the end automatically leaves one second for the last shot. **Apply** saves the timing and prompt together. In a free sequence, this resizes just the current clip. For source video, move cuts on the timeline.
 
 Click the magnifier to enter **Inspect mode**. Scroll to zoom at the pointer, drag to pan, and double-click or click the zoom percentage to reset. These controls work during playback and in full screen. **Save as** saves a copy using the browser’s download settings if a file picker is unavailable.
+
+### Check timing and resource use
+
+Click the GPU readout at the bottom right to see the last minute of GPU, VRAM, system RAM and CPU usage. Click again to collapse the panel. In **Logs**, select a job to see reported stage times, peak VRAM and errors. A reused service can still reload the checkpoint. Choose **Raw log** for individual lines. The copy button always copies the full job log.
 
 <a id="projects"></a>
 
@@ -132,7 +138,7 @@ H3 and Ideogram can each keep a model loaded. If VRAM is tight, choose to unload
 
 ## Render clips
 
-In **Video → Parameters → Segments**, choose **Freeform**. Start with a prompt alone or add a shared image in reference mode. Set the total duration and timeline FPS, enter a clip duration and click **Split**. For example, split 15 seconds into four 3.75-second clips.
+In **Video → Parameters → Segments**, choose **Freeform**. Start with a prompt alone or add a shared image in reference mode. Set the total duration and timeline FPS, enter a clip duration and click **Split**. For example, split 15 seconds into four 3.75-second clips. Changing the total duration adjusts the last clip. Workspace asks for confirmation if shortening the timeline would remove clips.
 
 Select a clip in the monitor to edit its prompt and reference images below. Each card shows whether it uses the main prompt or a clip prompt. The monitor shows up to three clips. Use the arrows to move one clip at a time.
 
@@ -146,7 +152,7 @@ For a camera or action change, select the incoming clip while planning a sequenc
 
 **Multi-frame** keeps the reference images and uses the end of the preceding clip. At 24 fps, 1.625 seconds of overlap gives 39 frames. The overlap appears only once in the final video. If motion jumps, select the clip after the join and click **Repair join**. Preview it and check **Apply on merge** to use the new transition. The original clips remain available.
 
-Click **Render all** to process clips in order. Retry individual clips, select the takes you want and set the output frame rate, encoder and quality. Click **Merge**, then switch between **Preview result** and **Edit clips** to review the result.
+Click **Render all** to process clips in order. Retry individual clips, select the takes you want and set the output frame rate, encoder and quality. Click **Merge**. While previewing the source or result, click **Back to clips** or press **Esc** to return to the selected clip.
 
 After a restart, open the unfinished sequence in **History** and click **Resume**. If the task queue is paused, resume it too. Existing takes stay available. Clearing history alone keeps the file links needed for merging. To move the project to another computer, copy the entire project folder.
 
@@ -186,9 +192,9 @@ Start the workspace. Click **Agent** to copy the HTTP or stdio configuration for
 
 Verify the connection with `tela_status`. It returns the current project, revision and queue. Keep a browser tab open for `tela_ui` controls.
 
-- **Read** — Call `tela_read` with `resource="draft"` and `paths=["prompt","refs"]` to get both fields together.
-- **Render** — For an authorized render, call `tela_write` with `pid`, `rev` and `operation="render"`. The workspace validates optional `data.changes` before updating the draft and queuing the job. Set `data.requestId` to a unique string per submission and reuse the same ID and parameters on retries.
-- **Wait** — Pass the job `id` or segment `group` to `tela_wait`. A timeout ends only the wait. Use the same ID to resume.
+- **Read** — Call `tela_read` with `resource="draft"` and `paths=["prompt","refs"]` to get both fields together. History and tasks show uncleared jobs in the current project.
+- **Render** — Call `tela_write` with `pid`, `rev` and any proposed draft fields in `data.changes`. Use `operation="check"` to validate without saving. For authorized generation, `operation="render"` applies changes after validation and queues the job. Set a unique `data.requestId` per submission and reuse the same ID and parameters on retries.
+- **Wait** — Pass the project `pid` and job `id` or segment `group` to `tela_wait`. A timeout ends only the wait. Resume with the same ID and original project `pid`.
 
 For clip and merge options, call `tela_read` with `resource="guide"` and path `en.segments` or `en.merge`.
 

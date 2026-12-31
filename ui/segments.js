@@ -25,28 +25,41 @@ window.segmentsUI=((syncAssets)=>{
  const compose=$('.compose'),editor=document.createElement('section')
  editor.id='sgEditor'
  editor.hidden=true
- editor.innerHTML='<div class="bar"><b id="sgCaption"></b><span class="fill"></span>'+button('Main',T('主提示词','Main prompt'))+'</div>'+
-  '<div id="sgFields"><div id="sgPictures"></div><textarea id="sgPrompt" aria-label="'+emptyPrompt+'"></textarea></div>'
+ editor.innerHTML='<div id="sgFields"><div id="sgPictures"></div><textarea id="sgPrompt" aria-label="'+emptyPrompt+'"></textarea>'+
+  '<div class="minor"><div class="promptStatus"></div><div class="fill promptActions"><span id="sgChars"></span>'+
+  '<button id="sgClear" title="'+T('清空本段提示词','Clear clip prompt')+'">'+icon('trash')+'</button></div></div></div>'
  compose.append(editor)
- compose.querySelector('.bar').insertAdjacentHTML('afterbegin',button('Return',T('返回片段','Back to clip')))
+ const syncClipPrompt=promptActions($('#sgPrompt'),$('#sgChars'),$('#sgClear'),T('清空本段提示词？','Clear this clip prompt?'))
+ const header=compose.querySelector('.bar')
+ header.insertAdjacentHTML('afterbegin','<div class="tabs" id="sgPromptTabs">'+button('Return',emptyPrompt)+button('Main',T('主提示词','Main prompt'))+'</div>')
+ $('#editor').insertAdjacentHTML('beforebegin','<span id="sgCaption"></span>')
  function localEditor(on){
   editor.hidden=!on
   compose.classList.toggle('clipEditing',on)
+  for(const [id,selected] of [['sgReturn',on],['sgMain',!on]]){
+   const tab=document.getElementById(id)
+   tab.classList.toggle('on',selected)
+   tab.setAttribute('aria-pressed',String(selected))
+  }
+  $('#editor').setAttribute('aria-controls',on?'sgPrompt':'prompt')
+  window.h3PromptUI?.refresh()
  }
  $('#sgMain').onclick=()=>{localEditor(false);$('#prompt').focus()}
- $('#sgReturn').onclick=()=>localEditor(true)
+ $('#sgReturn').onclick=()=>{localEditor(true);$('#sgPrompt').focus()}
  function promptPlaceholder(main){
   $('#sgPrompt').placeholder=main?.trim()?T('留空时沿用主提示词','Leave blank to use the main prompt'):T('输入本段提示词…','Enter a clip prompt…')
  }
  function editClip(r,locked){
-  $('#sgCaption').textContent=T('第 '+(focus+1)+' 段提示词','Clip '+(focus+1)+' prompt')+'　'+sec(r.at)+' – '+sec(r.end)+' s'
+  $('#sgReturn').textContent=T('第 '+(focus+1)+' 段提示词','Clip '+(focus+1)+' prompt')
+  $('#sgCaption').textContent=sec(r.at)+' – '+sec(r.end)+' s'
   const input=$('#sgPrompt')
   input.disabled=locked
   input.value=r.pendingPrompt??(locked&&model.status!=='merging'&&!model.repairing&&model.index===focus?r.prompt||d.prompt:selected(r)?.prompt??r.prompt??'')
   promptPlaceholder(d.prompt)
+  syncClipPrompt()
   window.h3PromptUI?.refresh()
   const list=$('#sgPictures')
-  list.innerHTML=images(r).map((file,i)=>'<div class="ref" data-file="'+esc(file)+'" data-index="'+i+'">'+thumb({file,type:'image'})+'<button data-remove="'+i+'" title="'+T('移除本段参考图','Remove clip image')+'"'+disabled(locked)+'>'+icon('x')+'</button>'+(!locked&&window.h3PromptUI?.refCorner(i)||'')+'</div>').join('')+
+  list.innerHTML=images(r).map((file,i)=>'<div class="ref" data-file="'+esc(file)+'" data-index="'+i+'">'+thumb({file,type:'image'})+'<button data-remove="'+i+'" title="'+T('移除本段参考图','Remove clip image')+'"'+disabled(locked)+'>'+icon('x')+'</button>'+(!locked&&window.h3PromptUI?.refCorner(i,true)||'')+'</div>').join('')+
    button('AddImage',icon('plus')+T('参考图','Image'),locked)
   $('#sgAddImage').onclick=()=>{
    const picker=document.createElement('input')
@@ -72,7 +85,7 @@ window.segmentsUI=((syncAssets)=>{
  function addImage(a){
   if(!active()||editor.hidden)return false
   if(a.type!=='image')return false
-  if(busy(model)){say(T('生成中无法修改本段参考图','Clip images are locked during rendering'));return true}
+  if(busy(model)){say(T('生成期间无法更换参考图','Cannot change reference images while rendering'));return true}
   const r=model.parts[focus]
   if(!images(r).includes(a.file))updateImages(r,[...images(r),a.file])
   return true
@@ -131,7 +144,17 @@ window.segmentsUI=((syncAssets)=>{
  toggle.textContent=clipLabel(false)
  film.textContent=T('成片预览','Preview result')
  $('#videoCompare').textContent=T('视频对比','Compare videos')
- film.onclick=()=>watch(false)
+ const previewing=()=>document.body.classList.contains('segmentPreview')
+ film.onclick=()=>previewing()&&$('#videoPair').hidden?returnToClips():watch(false)
+ function returnToClips(){
+  if(!previewing())return
+  loopController?.abort()
+  moving()?.pause()
+  window.closePair?.()
+  document.body.classList.remove('segmentPreview')
+  window.syncPair?.()
+  alignCuts()
+ }
  let loopController,watchingFilm=false
  const levels=new Map()
  function source(){
@@ -139,8 +162,8 @@ window.segmentsUI=((syncAssets)=>{
  }
  function bindSource(){
   const file=source()
-  if(!file||!item(file))return say(T('找不到分段源视频','Source video unavailable'))
-  if(!matchingModels('ref').some(f=>f.id===d.dit))return say(T('分段需要支持全能参考的主模型','Select a reference-capable model for segments'))
+  if(!file||!item(file))return say(T('未找到分段源视频','Source video unavailable'))
+  if(!matchingModels('ref').some(f=>f.id===d.dit))return say(T('请选择支持全能参考的模型','Select a model that supports references'))
   const list=d.refs.slice(),at=list.findIndex(r=>r.type==='video')
   if(!list.some(r=>r.file===file))list.splice(at<0?list.length:at,0,{file,type:'video'})
   const pro={...d.pro}
@@ -176,14 +199,16 @@ window.segmentsUI=((syncAssets)=>{
  }
  function syncButtons(){
   const g=group(),result=filmTarget()
-  const caption=active()&&editing&&model?.source?T('原片预览','Preview source'):T('成片预览','Preview result')
+  const back=previewing()&&$('#videoPair').hidden
+  const caption=back?T('返回分段','Back to clips'):active()&&editing&&model?.source?T('原片预览','Preview source'):T('成片预览','Preview result')
   if(film.textContent!==caption)film.textContent=caption
   const sampling=usesSamplingMonitor(live.running)
   toggle.disabled=false
-  film.disabled=sampling||!result||!item(result)
-  film.setAttribute('aria-pressed',String(!active()&&!film.disabled&&$('#videoPair').hidden&&showing===result))
+  film.disabled=!back&&(sampling||!result||!item(result))
+  film.setAttribute('aria-pressed',String(back||(!active()&&!film.disabled&&$('#videoPair').hidden&&showing===result)))
  }
  function setMode(on){
+  returnToClips()
   if(on){
    window.closePair?.()
    setWindowMode(false)
@@ -217,7 +242,7 @@ window.segmentsUI=((syncAssets)=>{
  async function fresh(fallback=''){
   const source=monitorVideo()||fallback,pid=live.pid,id=++request
   if(!source&&still())return freshFree()
-  if(!source)return say(T('请先在监视器打开视频','Open a video in the monitor first'))
+  if(!source)return say(T('请先在监视器中打开视频','Open a video in the monitor first'))
   const stale=()=>id!==request||pid!==live.pid||source!==(monitorVideo()||fallback)
   await flush()
   if(stale())return
@@ -305,8 +330,8 @@ window.segmentsUI=((syncAssets)=>{
    if(!manual&&prev!==g.index){
     focus=g.index;offset=pos(focus-2)
    }
-   if(finished&&!film.disabled&&!busy(g))return watch(false)
    paint()
+   if(finished&&!film.disabled&&!busy(g))watch(false)
   }
   const label=$('#sgProgress')
   if(label)label.textContent=model.task&&live.running?.id===model.task&&live.running.stage?uiText(live.running.stage):clipStage()
@@ -438,6 +463,7 @@ window.segmentsUI=((syncAssets)=>{
   manual=true;offset=next;focus=delta>0?offset+2:offset;paint()
  }
  function pick(i){
+  returnToClips()
   localEditor(true)
   focus=i;manual=true
   if(i<offset||i>offset+2){offset=pos(i-1);paint();return}
@@ -520,8 +546,12 @@ window.segmentsUI=((syncAssets)=>{
   const g=group(),file=seam?g?.result&&g.result+'.mp4':filmTarget()
   if(!file||!item(file))return
   window.closePair?.()
-  if(active())setMode(false)
-  preview(file,true)
+  loopController?.abort()
+  if(active()){
+   view.querySelectorAll('video').forEach(v=>v.pause())
+   document.body.classList.add('segmentPreview')
+  }
+  preview(file,!active())
   watchingFilm=!!g?.result&&file===g.result+'.mp4'
   syncButtons()
   const v=moving()
@@ -543,6 +573,27 @@ window.segmentsUI=((syncAssets)=>{
   r.end+=delta
   for(const later of model.parts.slice(focus+1)){later.at+=delta;later.start+=delta;later.end+=delta}
   model.seconds=total()/hz()
+  paint()
+ }
+ function resizeTotal(n){
+  if(!Number.isSafeInteger(n)||n<5){
+   settings()
+   return say(T('每段至少 5 帧','Minimum 5 frames per clip'))
+  }
+  if(n===total())return
+  const rows=model.parts
+  // Keep existing cuts. A tail shorter than five frames belongs to the previous clip.
+  const keep=rows.findIndex(r=>n-r.at<5)
+  if(keep!==-1){
+   const count=rows.length-keep
+   if(!confirm(T('缩短后将删除末尾 '+count+' 个片段及其提示词和参考设置，是否继续？',
+    'Remove the last '+count+' clip(s), including their prompts and references?')))return settings()
+   rows.splice(keep)
+   focus=Math.min(focus,keep-1)
+   offset=pos(offset)
+  }
+  rows.at(-1).end=n
+  model.seconds=n/hz()
   paint()
  }
  function settings(){
@@ -616,8 +667,8 @@ window.segmentsUI=((syncAssets)=>{
   if(locked){$('#sgSourceTitle').hidden=true;$('#sgSources').hidden=true}
   if(editing&&(current!=='New'||!monitorVideo()||monitorVideo()===model.source))$('#sg'+current).disabled=true
   on('Free',freshFree)
-  on('New',()=>monitorVideo()||model.source?fresh(model.source):say(T('请先在监视器打开视频','Open a video in the monitor first')))
-  on('Total',b=>{const n=Math.round(b.valueAsNumber*hz());if(n>=5){model.seconds=n/hz();rows.at(-1).end=n;divide()}else settings()},'onchange')
+  on('New',()=>monitorVideo()||model.source?fresh(model.source):say(T('请先在监视器中打开视频','Open a video in the monitor first')))
+  on('Total',b=>resizeTotal(Math.round(b.valueAsNumber*hz())),'onchange')
   on('Carry',b=>{
    o.carry=b.value;o.anchor=o.carry!=='off'
    if(o.carry==='latent'){
@@ -658,7 +709,7 @@ window.segmentsUI=((syncAssets)=>{
   on('Native',()=>changeRate(+model.sourceRate.toFixed(6)))
   on('Divide',()=>{
    const n=Math.round($('#sgStep').valueAsNumber*hz())
-   if(!Number.isFinite(n)||n<5)return say(T('每段至少需要 5 帧','Each clip needs at least 5 frames.'))
+   if(!Number.isFinite(n)||n<5)return say(T('每段至少 5 帧','Minimum 5 frames per clip'))
    step=n;divide()
   })
   on('Length',b=>{
@@ -698,16 +749,17 @@ window.segmentsUI=((syncAssets)=>{
    const k=b.dataset.opt;o[k]=k==='overlap'?(b.checked?Math.max(1,Math.round(hz()/2)):0):b.checked
    if(k==='flowColor'&&b.checked&&!cfg.flowColor){
     b.checked=o[k]=false
-    say(T('请运行启动脚本并加上 --install-flow，然后重启工作台','Run the launcher with --install-flow and restart the workspace'))
+    say(T('请使用 --install-flow 安装光流组件并重启工作台','Install optical flow with --install-flow and restart Workspace'))
    }
    if(k==='overlap')settings()
   }
  }
  async function submit(dry){
   if(!model||submitting||busy(model))return
-  if(dry)return say(T('各段会在入队前单独预检','Each clip is checked before queuing'))
+  if(dry)return say(T('分段任务入队时自动预检','Clips are checked when queued'))
+  returnToClips()
   if(!editing){
-   if(model.parts.every(selected))return say(T('请选择片段重试或新建分段','Retry a clip or start a new sequence'))
+   if(model.parts.every(selected))return say(T('全部片段已生成','All clips rendered'))
    return action('resume')
   }
   const clipImages=model.parts.map(images)
@@ -717,7 +769,7 @@ window.segmentsUI=((syncAssets)=>{
   if(!d.prompt?.trim()&&missing>=0){
    pick(missing);$('#sgPrompt').focus();return say(T('请填写本段提示词或主提示词','Enter a clip or main prompt'))
   }
-  if(!model.parts.every(r=>r.end-r.at>=5))return say(T('请检查片段时长','Check clip lengths'))
+  if(!model.parts.every(r=>r.end-r.at>=5))return say(T('每段至少 5 帧','Minimum 5 frames per clip'))
   submitting=true
   try{
    const cutBefore=model.parts.flatMap((r,i)=>i&&r.hardCut?[i]:[])
@@ -734,6 +786,7 @@ window.segmentsUI=((syncAssets)=>{
   if(Number.isInteger(index)&&model.parts[index]){offset=pos(index-1);focus=index;manual=true;paint()}
  }
  function shortcut(id){
+  if(previewing())return false
   const v=view.querySelector('article.picked video')
   if(!v)return false
   if(id==='play'){if(v.paused)v.play().catch(()=>{});else v.pause()}
@@ -761,5 +814,5 @@ window.segmentsUI=((syncAssets)=>{
    audio,
    fps:hz(),resize:editing&&!model.source&&!busy(model)?resizeFreeClip:null}
  }
- return {promptContext,addImage,refreshCards,enter,leave(){if(active())setMode(false);else ++request},sync,syncButtons,active,submit,open,shortcut,source,browse,monitorChanged(file){watchingFilm=!!group()?.result&&file===group().result+'.mp4'}}
+ return {promptContext,addImage,refreshCards,enter,leave(){if(active())setMode(false);else ++request},sync,syncButtons,active,previewing,returnToClips,submit,open,shortcut,source,browse,monitorChanged(file){watchingFilm=!!group()?.result&&file===group().result+'.mp4'}}
 })(()=>sync(true))
