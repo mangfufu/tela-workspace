@@ -1,5 +1,8 @@
 """Local Tela process bridge. Keep binary preview packets out of job logs."""
 import host
+from contextlib import ExitStack,closing
+import http.client
+import tempfile
 import threading,subprocess,os,re,base64,io,time,atexit,secrets,json,urllib.request,urllib.error,shutil,socket
 from pathlib import Path
 from collections import deque
@@ -9,6 +12,8 @@ signature=None
 frame=None
 recent_frames=deque(maxlen=16)
 _preview_changed=threading.Condition()
+_stream_lock=threading.Lock()
+_stream_sockets={}
 
 def clear_preview():
     global frame
@@ -116,6 +121,13 @@ def cancel(job,proc):
     # Only a one-shot process belongs to the job. Shared workers outlive it.
     if job.get('cancel'):return
     job['cancel']=True
+    # Wake a blocked reader without closing the shared worker. Image streams
+    # cancel on disconnect, video streams still need a DELETE on their job ID.
+    with _stream_lock:
+        sock=_stream_sockets.get(job.get('id'))
+        if sock is not None:
+            try:sock.shutdown(socket.SHUT_RDWR)
+            except OSError:pass
     if proc is None or proc is worker or any(proc is p for p,_ in _parked.copy().values()):return
     if proc.poll() is None:proc.terminate()
 
@@ -271,7 +283,8 @@ def use_service(j,s=None,preview=None):
     if j.get('segment',{}).get('latent') or p['mode']=='decode':return False
     if e.get('resident')!='serve' or p['mode'] not in modes or not compat.resident_pro(s,pro):
         return False
-    if pro.get('tool') in compat.IMAGE_TOOLS:return not preview
+    if pro.get('tool') in compat.IMAGE_TOOLS:
+        return not preview or (compat.supports(s,'serve-image-preview') and not e.get('previewPath'))
     if pro.get('shots') and not shot_paths_supported(s,j.get('argv',[])):return False
     if preview or e.get('preview','off')!='off':
         if e.get('previewPath') or not compat.supports(s,'serve-preview'):return False
@@ -404,15 +417,17 @@ class RequestModels:
 
 def _bare_lora(s,value,models=None):
     if value in ('none','off'):return 'none'
-    parts=value.rsplit(':',2)
+    # Strip only the optional range suffix for path resolution. Retain the drive prefix.
+    base=re.split(r':(?:sigma|blocks)=',value,maxsplit=1)[0]
+    parts=base.rsplit(':',2)
     if len(parts)!=3:return None
     path=Path(parts[0])
     if path.parent.resolve()==(s.MODELS/'loras').resolve() and '..' not in path.name:name=path.name
     elif models is not None:name=models.asset('loras',path)
     else:return None
-    return name+':'+parts[1]+':'+parts[2]
+    return name+value[len(parts[0]):]
 
-def serve_plan(s,j,args,models=None):
+def serve_plan(s,j,args,models=None,temps=None):
     import compat
     opts=j['params']['engine']
     image_job=j['params'].get('pro',{}).get('tool') in compat.IMAGE_TOOLS
@@ -484,7 +499,26 @@ def serve_plan(s,j,args,models=None):
             mime={'.jpg':'jpeg','.jpeg':'jpeg','.webp':'webp','.png':'png'}[image.suffix.lower()]
             body[k]=f'data:image/{mime};base64,'+base64.b64encode(image.read_bytes()).decode('ascii')
         elif k=='ref':body['refs'].append(v)
-        elif k in ('size','audio','spectral'):body[k]=v
+        elif k=='audio':
+            # The HTTP field is a mode. Only the CLI accepts a file path here.
+            # Keep a time lock on the mode and pass the track as an audio ref.
+            path,sep,window=v.rpartition(':')
+            if not sep or not window.endswith('s') or 's-' not in window:
+                path,sep,window=v,'',''
+            if path not in ('forced','generate','none'):
+                if Path(path).suffix.lower() in s.kinds['video']:
+                    # Tela identifies refs by extension. A video used only for
+                    # sound must not become a second visual guide.
+                    if temps is None:raise ValueError('指定视频音轨需要提取音频')
+                    import segments
+                    folder=temps.enter_context(tempfile.TemporaryDirectory(dir=s.DATA))
+                    wav=Path(folder)/'track.wav'
+                    segments.audio_clip(path,wav,0,int(body['frames']))
+                    path=str(wav)
+                body['refs'].append(path)
+                path='forced'
+            body[k]=path+sep+window
+        elif k in ('size','spectral'):body[k]=v
         elif k in ('seed','frames'):body[k]=int(v)
         elif (per_request_lora or shared_h3) and k=='lora':continue
         elif modern and k in ('crf','pix-fmt','video-codec','video-preset'):
@@ -505,7 +539,13 @@ def serve_plan(s,j,args,models=None):
             elif k=='sampler':body['sampler']=v
             else:options.append(k+'='+v)
         elif k not in ('metadata','preview','prompt'):launch+=['--'+k,v]
-    if image_job:body.update(output_format='png',response_format='b64_json')
+    if image_job:
+        body.update(output_format='png',response_format='b64_json')
+        if compat.supports(s,'serve-image-preview'):
+            # Keep cancellation available when previews are disabled. A zero
+            # budget makes Tela skip preview capture and stream only the result.
+            previews=any(k=='preview' and v!='off' for k,v in pairs)
+            body.update(stream=True,partial_images=min(64,body.get('steps') or 64) if previews else 0)
     if not body['refs']:del body['refs']
     if options:body['options']=options
     return port,launch,body
@@ -619,20 +659,110 @@ def switch_checkpoint(previous,config,models,request):
     return None
 
 
+def _sse_data(response):
+    parts=[]
+    for line in response:
+        line=line.rstrip(b'\r\n')
+        if line.startswith(b'data:'):
+            parts.append(line[5:].lstrip(b' '))
+        elif not line and parts:
+            data=b'\n'.join(parts)
+            parts.clear()
+            if data==b'[DONE]':return
+            yield json.loads(data)
+
+def _events(j,port,auth,path,body=None):
+    """One cancellable HTTP connection. Never replay an image POST on disconnect."""
+    conn=http.client.HTTPConnection('127.0.0.1',port,timeout=3600 if body is not None else 75)
+    key=j['id']
+    try:
+        conn.connect()
+        with _stream_lock:
+            if j.get('cancel'):return
+            _stream_sockets[key]=conn.sock
+        headers={'Authorization':'Bearer '+auth,'Accept':'text/event-stream','Content-Type':'application/json','Connection':'close'}
+        conn.request('POST' if body is not None else 'GET',path,
+                     None if body is None else json.dumps(body).encode(),headers)
+        with conn.getresponse() as response:
+            if response.status!=200:raise ValueError(response.read(2000).decode('utf8','replace'))
+            if response.headers.get_content_type()!='text/event-stream':raise ValueError('引擎未返回事件流')
+            yield from _sse_data(response)
+    except (OSError,http.client.HTTPException,ValueError):
+        if not j.get('cancel'):raise
+    finally:
+        with _stream_lock:_stream_sockets.pop(key,None)
+        conn.close()
+
+def _stream_image(j,events,log):
+    seq=0
+    for event in events:
+        if j.get('cancel'):return
+        kind=event.get('type')
+        if kind=='error':
+            error=event.get('error') or event
+            raise ValueError(str(error.get('message',error) if isinstance(error,dict) else error))
+        if kind in ('image_generation.completed','image_edit.completed'):
+            return {'data':[event]}
+        if kind in ('image_generation.partial_image','image_edit.partial_image'):
+            seq+=1
+            try:publish_png(j['id'],seq,base64.b64decode(event['b64_json'],validate=True))
+            except (KeyError,ValueError,OSError):
+                log.write(b'preview skipped\n')
+            if event.get('steps'):
+                percent=max(0,min(99,100*event['step']//event['steps']))
+                log.write(f'serve {percent}%\n'.encode());log.flush()
+    if not j.get('cancel'):raise ValueError('图片预览连接中断，未收到最终图片')
+
+def _video_states(j,port,auth,route,request,stream,preview,log):
+    # A progress subscription is read-only. Reconnect to the same job after
+    # a dropped stream, then fall back to legacy status requests if necessary.
+    if stream:
+        for _ in range(2):
+            if j.get('cancel'):break
+            try:
+                with closing(_events(j,port,auth,route+'/events')) as events:
+                    for state in events:
+                        if j.get('cancel'):break
+                        yield state
+            except (OSError,http.client.HTTPException,ValueError):pass
+            if j.get('cancel'):break
+            yield request(route)
+        if not j.get('cancel'):log.write(b'serve events unavailable, using status\n')
+    while True:
+        if j.get('cancel'):
+            try:
+                request(route,method='DELETE')
+                yield {'status':'cancelled'}
+                return
+            except (ValueError,OSError):
+                # Older workers reject cancelling a running job. Wait for it
+                # to finish before reusing this worker, without saving output.
+                log.write(b'serve cancellation pending\n');log.flush()
+                break
+        yield request(route)
+        time.sleep(.25 if preview else 1)
+    while True:
+        yield request(route)
+        time.sleep(1)
+
 def serve(s,j,args,dst,log):
+    with ExitStack() as temps:
+        return _serve(s,j,args,dst,log,temps)
+
+def _serve(s,j,args,dst,log,temps):
     global worker,signature,image_log
     opts=j['params']['engine']
-    if dst.suffix.lower()=='.png':
+    import compat
+    if dst.suffix.lower()=='.png' and not compat.supports(s,'serve-image-preview'):
         result=picture_serve(s,j,args,dst,log)
         if result is not None:return result
     select_slot('h3')
     # The private read root lives exactly as long as the worker using it.
-    import compat
     models=None
     if compat.supports(s,'serve-lora'):
         models=getattr(worker,'request_models',None)
         if models is None or models.primary!=s.MODELS:models=RequestModels(s)
-    port,launch,body=serve_plan(s,j,args,models)
+    port,launch,body=serve_plan(s,j,args,models,temps)
     env=env_for(s,j)
     # A startup-only preference must not evict an already running model.
     service_args=[arg for arg in launch if arg!='--start-free']
@@ -696,11 +826,15 @@ def serve(s,j,args,dst,log):
             path=s.DATA/'resident.log'
             try:image_log=(j['id'],path,path.stat().st_size)
             except OSError:image_log=None
-            try:result=request('/v1/images/'+endpoint,body,'POST')
+            try:
+                if body.get('stream'):
+                    with closing(_events(j,port,worker.auth,'/v1/images/'+endpoint,body)) as events:
+                        result=_stream_image(j,events,log)
+                else:result=request('/v1/images/'+endpoint,body,'POST')
             finally:image_log=None
+            if j.get('cancel'):return 1
             worker.weights_loaded=True
             log.write(b'export png\n');log.flush()
-            if j.get('cancel'):return 1
             raw=base64.b64decode(result['data'][0]['b64_json'],validate=True)
             if not raw.startswith(b'\x89PNG\r\n\x1a\n') or raw[-8:-4]!=b'IEND':raise ValueError('Invalid PNG response')
             with dst.open('xb') as out:out.write(raw)
@@ -711,18 +845,10 @@ def serve(s,j,args,dst,log):
         want_preview=body.get('preview','off')!='off'
         digest=None
         seq=0
-        delete_sent=False
-        while True:
-            if j.get('cancel') and not delete_sent:
-                # Tela can remove queued jobs. On 409 keep polling until the
-                # active job finishes, then delete its output without saving.
-                delete_sent=True
-                try:
-                    request(route,method='DELETE')
-                    return 1
-                except (ValueError,OSError):
-                    log.write(b'serve cancellation pending\n');log.flush()
-            state=request(route)
+        preview_seq=None
+        states=temps.enter_context(closing(_video_states(j,port,worker.auth,route,request,
+                    compat.version_at_least(s,(0,6,2)),want_preview,log)))
+        for state in states:
             if state['status'] in ('cancelled','canceled'):return 1
             if state['status']=='failed':raise ValueError(str(state.get('error')))
             if state['status']=='completed':
@@ -739,9 +865,11 @@ def serve(s,j,args,dst,log):
             percent=int(state.get('progress') or 0)
             if last!=percent:
                 log.write(f'serve {percent}%\n'.encode());log.flush();last=percent
-            if want_preview and not delete_sent and state.get('preview_available'):
+            if (want_preview and not j.get('cancel') and state.get('preview_available')
+                    and (state.get('preview_seq') is None or state['preview_seq']!=preview_seq)):
                 try:
                     png=request(route+'/preview')
+                    preview_seq=state.get('preview_seq')
                     new=blake2s(png,digest_size=16).digest()
                     if new!=digest:
                         publish_png(j['id'],seq+1,png)
@@ -749,7 +877,7 @@ def serve(s,j,args,dst,log):
                         seq+=1
                 except (OSError,ValueError):
                     pass  # The job may finish between the status and preview requests.
-            time.sleep(.25 if want_preview and not delete_sent else 1)
+        raise ValueError('视频任务状态连接中断')
     except Exception:
         if worker is not None and worker.poll() is not None:stop_current()
         raise

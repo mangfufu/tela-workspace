@@ -56,9 +56,24 @@ def source_args(src, start, hz=FPS):
 
 def clip(src, dst, start, count, audio, hz=FPS):
     # Pad only the model input. The assembly timeline never includes padding.
-    af = ['-af', 'apad', '-c:a', 'aac'] if audio else ['-an']
-    ff(*source_args(src, start, hz), '-vf', f'fps={FPS},tpad=stop_mode=clone:stop_duration=2',
+    # Match audio_clip and assemble, even if a different stream is marked default.
+    af = ['-map', '0:a:0?', '-af', 'apad', '-c:a', 'aac'] if audio else ['-an']
+    ff(*source_args(src, start, hz), '-map', '0:v:0', '-vf', f'fps={FPS},tpad=stop_mode=clone:stop_duration=2',
        '-t', count/FPS, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', 15, '-pix_fmt', 'yuv420p', *af, dst)
+
+
+def audio_clip(src, dst, start, count, hz=FPS):
+    """An audio-only input cannot accidentally add another visual reference."""
+    ff(*source_args(src,start,hz),'-map','0:a:0','-vn','-af','apad','-t',count/FPS,
+       '-ar',48000,'-c:a','pcm_s16le',dst)
+
+
+def track_info(path):
+    raw=run('ffprobe','-v','error','-protocol_whitelist','file','-select_streams','a:0',
+            '-show_entries','stream=codec_name,duration','-of','json',path)
+    streams=json.loads(raw)['streams']
+    require(streams,'指定文件没有音轨')
+    return streams[0]
 
 
 def samples(src, start, n, hz=FPS):
@@ -266,7 +281,7 @@ def guide(path,dst,start,count):
     require(probe(dst)[0]==count,'续写参考不足，请重新生成前段')
 
 
-def assemble(paths, parts, source, audio, join, dest, options=None, bridges=None):
+def assemble(paths, parts, source, audio, join, dest, options=None, bridges=None, soundtrack=None):
     bridges=bridges or {}
     colors=['']
     strength=(options or {}).get('match',0)
@@ -349,8 +364,15 @@ def assemble(paths, parts, source, audio, join, dest, options=None, bridges=None
             track = f't{i}'
     sound = ['-an']
     if audio=='source':
-        args.extend(['-protocol_whitelist','file','-i',source])
-        sound = ['-map',f'{len(paths)}:a:0','-af','apad','-c:a','aac','-b:a','192k']
+        audio_path=soundtrack or source
+        info=track_info(audio_path)
+        args.extend(['-protocol_whitelist','file','-i',audio_path])
+        sound = ['-map',f'{len(paths)}:a:0']
+        # Keep the AAC packets from the original, not the overlapping previews.
+        # If the lengths differ, trim/pad to the actual editing timeline.
+        if info['codec_name']=='aac' and abs(float(info.get('duration') or 0)-float(cuts[-1]/hz))<.001:
+            sound+=['-c:a','copy']
+        else:sound+=['-af','apad','-c:a','aac','-b:a','192k']
     elif audio=='generated':
         sound = ['-map',f'[{track}]','-c:a','aac','-b:a','192k']
     last=0
@@ -382,20 +404,25 @@ def assemble(paths, parts, source, audio, join, dest, options=None, bridges=None
     if regions:
         flow_color.encode(inputs,sound,size,hz,duration,regions,['-vf',f'fps={rate}:round=near',*output],dest,ff)
     else:ff(*inputs,*sound,*output,dest)
-    require(abs(probe(dest,hz)[0]-cuts[-1])<=math.ceil(hz/(2*fps)),f'合成时长异常 {probe(dest,hz)[0]} / {cuts[-1]}')
+    length,has_audio,_=probe(dest,hz)
+    require(abs(length-cuts[-1])<=math.ceil(hz/(2*fps)),f'合成时长异常 {length} / {cuts[-1]}')
+    require(audio=='none' or has_audio,'合成结果缺少音轨')
 
 
-def plan(src, frames, lengths, options, prompts):
+def plan(src, frames, lengths, options, prompts, cut_before=()):
     require(isinstance(lengths,list) and len(lengths)>=1 and
             all(type(n)==int and 5<=n for n in lengths) and sum(lengths)==frames,'请检查片段时长和总时长')
     require(isinstance(prompts,list) and all(isinstance(v,str) and '\0' not in v for v in prompts),'提示词无效')
+    require(isinstance(cut_before,(list,tuple)) and all(type(i)==int and 0<i<len(lengths) for i in cut_before),'切镜位置无效')
+    cuts=set(cut_before)
     require(src or options.get('fps')!='source','文字或图片分段请选择数值帧率')
     opt = {**OPTIONS, **{k:options[k] for k in OPTIONS if k in options}}
     require(type(opt['overlap'])==int and 0<=opt['overlap'] and opt['join'] in ('smart','direct','fade','latent')
             and all(type(opt[k])==bool for k in ('anchor','scenes','follow','auto','flowColor')),'分段设置无效')
     require(type(opt['prefixNoise']) in (float,int) and 0<=opt['prefixNoise']<=0.5,'前缀噪声范围为 0 到 0.5')
     if opt['carry']=='latent':
-        require(len(lengths)<=64,'Tela 连续解码最多支持 64 段')
+        edges=[0,*sorted(cuts),len(lengths)]
+        require(all(b-a<=64 for a,b in zip(edges,edges[1:])),'Tela 连续解码最多支持 64 段')
         opt.update(anchor=True,join='latent',scenes=False,flowColor=False,match=0,seamMatch=0)
     else:require(opt['join']!='latent','连续解码需要潜空间续写')
     require(opt['carry'] in ('single','multi','off','latent') and type(opt['match'])==int and 0<=opt['match']<=100,'衔接设置无效')
@@ -404,13 +431,14 @@ def plan(src, frames, lengths, options, prompts):
     timeline(opt)
     parts,at = [],0
     for i,n in enumerate(lengths):
-        overlap = min(opt['overlap'], lengths[i-1]-1) if i else 0
+        overlap = min(opt['overlap'], lengths[i-1]-1) if i and i not in cuts else 0
         parts.append(dict(at=at,start=at-overlap,end=at+n,prompt=prompts[i] if i<len(prompts) else '',
                           versions=[],selected=-1))
+        if i in cuts:parts[-1]['hardCut']=True
         at+=n
     if opt['carry']=='latent':
         for part,(origin,_,_) in zip(parts,latent_chain.layout(parts,timeline(opt),opt['overlap'])):
-            part['start']=round(origin*timeline(opt)/FPS)
+            if not part.get('hardCut'):part['start']=round(origin*timeline(opt)/FPS)
     return dict(id=secrets.token_hex(6),source=src,options=opt,parts=parts,status='idle',index=0)
 
 
@@ -430,8 +458,7 @@ def source(desk, file):
     project=desk.project
     require(isinstance(file,str) and file and (
         any(m['file']==file and m['type']=='video' for m in project['media']) or
-        any(j['id']+'.mp4'==file and j['status']=='done' and j.get('pid','local')==desk.db['current']
-            for j in desk.history(True))
+        (file.endswith('.mp4') and desk.output_job(desk.db['current'],file))
     ),'请在监视器打开当前项目的视频')
     return file,desk.s.media(file,'video')
 
@@ -484,6 +511,101 @@ def apply_images(d,files,video):
     if not video:
         if files:d['mode']='ref'
         else:bind_stills(d,True)
+
+
+def bind_track(s,group,draft,source_has_audio):
+    """Freeze the selected track and its timeline window for retry/merge."""
+    x=draft['pro']
+    source=group['source']
+    standalone=[r['file'] for r in draft['refs'] if r['type']=='audio']
+    file=x.get('audioFile')
+    if not file and draft.get('forceAudio'):
+        file=standalone[0] if len(standalone)==1 else source
+    window=bool(x.get('audioStart') or x.get('audioEnd'))
+    if not file:
+        require(not window,'请指定音轨或选中沿用原声')
+        group['audio']='generated' if draft.get('sound') else 'none'
+        return
+    require(not standalone or standalone==[file],'指定音轨与音频参考冲突，请只保留一条音轨')
+    if file==source:
+        require(source_has_audio,'原片没有音轨，请关闭沿用原声或指定其他音轨')
+    else:track_info(pro.media(s,file,'sound'))
+    group['audio']='generated' if window else 'source'
+    if window or file!=source:
+        track=group['track']=dict(audioFile=file)
+        if window:
+            start,end=x.get('audioStart') or '0',x.get('audioEnd') or '0'
+            require(float(end)>float(start),'锁定终点必须晚于起点')
+            track.update(audioStart=start,audioEnd=end)
+    if standalone:
+        # The saved prompt may refer to this particular slot by name.
+        ref=next(r for r in draft['refs'] if r['type']=='audio')
+        def matches(r):return r.get('file')==file and r.get('slotId')==ref.get('slotId')
+        group['audioRef']=dict(slotId=ref.get('slotId'),
+            refs=[r for r in x.get('refs',[]) if matches(r)],
+            mentions={name:r for name,r in x.get('mentions',{}).items() if matches(r)})
+
+
+def restore_audio_ref(g,d):
+    """Keep the group's audio binding while allowing visual edits on retry."""
+    if g['audio']!='source' and not g.get('track'):return
+    saved=g.get('audioRef')
+    file=g.get('track',{}).get('audioFile')
+    stale={r['file'] for r in d['refs'] if r['type']=='audio' and (saved or r['file']!=file)}
+    x=d['pro']
+    if stale:
+        d['refs']=[r for r in d['refs'] if r['file'] not in stale]
+        if 'refs' in x:x['refs']=[r for r in x['refs'] if r.get('file') not in stale]
+        if 'mentions' in x:x['mentions']={k:r for k,r in x['mentions'].items() if r['file'] not in stale}
+    if saved:
+        ref=dict(type='audio',file=file)
+        if saved['slotId'] is not None:ref['slotId']=saved['slotId']
+        d['refs'].append(ref)
+        if saved['refs']:x.setdefault('refs',[]).extend(copy.deepcopy(saved['refs']))
+        if saved['mentions']:x.setdefault('mentions',{}).update(copy.deepcopy(saved['mentions']))
+
+
+def audio_window(track,start,count,hz):
+    """Intersect the timeline lock with the guide, including overlap and padding."""
+    offset=float(start/hz)
+    lo=max(0,round(float(track.get('audioStart') or 0)-offset,3))
+    hi=min(round(count/FPS,3),round(float(track['audioEnd'])-offset,3))
+    return dict(audioStart=str(lo),audioEnd=str(hi)) if lo<hi else {}
+
+
+def clip_track(s,g,d,video,wav,start,count,hz):
+    x=d['pro']
+    for k in ('audioFile','audioStart','audioEnd'):x.pop(k,None)
+    d.update(forceAudio=False,sound=g['audio']=='generated')
+    track=g.get('track',{})
+    if g['audio']!='source' and not track:return
+    file=track.get('audioFile',g['source'])
+    if 'audioEnd' in track:
+        window=audio_window(track,start,count,hz)
+        if not window:return
+        x.update(window)
+    if file==g['source']:
+        local=video
+    else:
+        audio_clip(pro.media(s,file,'sound'),s.IN/wav,start,count,hz)
+        local=wav
+        # A video chosen for its soundtrack may also have its own visual slot.
+        # Only standalone audio slots should follow the temporary WAV.
+        if any(r['file']==file and r['type']=='audio' for r in d['refs']):
+            for r in [*d['refs'],*x.get('refs',[]),*x.get('mentions',{}).values()]:
+                if r.get('file')==file:r['file']=local
+    # A single guide can provide the sound directly. With auxiliary
+    # guides the engine needs one explicit, unambiguous audio reference.
+    if file==g['source'] and sum(r['type']=='video' for r in d['refs'])==1:
+        d['forceAudio']=True
+    else:x['audioFile']=local
+    d['sound']=False
+
+
+def merge_audio(g,choice):
+    require(choice in ('plan','source','none') and (choice!='source' or g['source']),'分段音轨无效')
+    if choice=='plan':return g['audio'],g.get('track',{}).get('audioFile')
+    return choice,None
 
 
 def edit(desk, p, who):
@@ -542,7 +664,8 @@ def edit(desk, p, who):
                 file,src = source(desk,p.get('source'))
                 bind_video(draft,file)
                 frames,sound,_ = probe(src,timeline(p.get('options',{})))
-            new = plan(file,frames,p['lengths'],p.get('options',{}),p.get('prompts',[]))
+            new = plan(file,frames,p['lengths'],p.get('options',{}),p.get('prompts',[]),p.get('cutBefore',[]))
+            bind_track(s,new,draft,sound)
             if new['options']['prefixNoise']:
                 require(compat.supports(s,'prefix-noise-aug'),'前缀噪声需要 Tela 0.6.0+')
             if 'clipImages' in p:
@@ -553,7 +676,6 @@ def edit(desk, p, who):
             require(not new['options']['flowColor'] or flow_color.available(),'请运行启动脚本 --install-flow 后重启工作台')
             if group:project.setdefault('segmentArchive',[]).insert(0,group)
             group = project['segments'] = new
-            group['audio']=('source' if sound else 'none') if draft.get('forceAudio') else 'generated' if draft.get('sound') else 'none'
             if text_only:group['textOnly']=True
             group['size']=draft['size']
         else:
@@ -596,7 +718,12 @@ def edit(desk, p, who):
             require(isinstance(chosen,list) and all(any(r.get('bridge',{}).get('id')==key for r in rows) for key in chosen),'修复版本已更改')
             if latent:
                 require(not (flow or strength or seam or chosen or any(v is not None for v in manual)),'连续解码不使用切点、修复或校色')
+            audio_choice=p.get('mergeAudio',group.get('mergeAudio','plan'))
+            merge_audio(group,audio_choice)
+            if audio_choice=='source':
+                track_info(s.media(group['source'],'video'))
             group['options'].update(encoding(settings),join=mode,match=strength,seamMatch=seam,flowColor=flow)
+            group['mergeAudio']=audio_choice
             for r,c in zip(rows,manual):
                 r['manual']=c
                 if r.get('bridge'):r['bridge']['enabled']=r['bridge']['id'] in chosen
@@ -614,6 +741,7 @@ def edit(desk, p, who):
                 if group['source']:
                     desk.s.media(group['source'],'video')
                     bind_video(draft,group['source'])
+                    restore_audio_ref(group,draft)
                 else:bind_stills(draft,group.get('textOnly',False) or
                     ('images' in row and not any(v['type']=='image' for v in draft['refs'])))
                 require(draft['size']==group['size'],'请恢复分段时的分辨率')
@@ -634,27 +762,30 @@ def edit(desk, p, who):
         return desk.snapshot()
 
 
-def prepare(s,g,i,video):
-    row = g['parts'][i]
-    opts = g['options']
-    src = s.media(g['source'],'video') if g['source'] else None
-    at = row['at']
+def guide_span(g,i,is_cut):
+    row,opts=g['parts'][i],g['options']
     hz=timeline(opts)
     if opts['carry']=='latent':
         origin,count,_=latent_chain.layout(g['parts'],hz,opts['overlap'])[i]
-        if src:clip(src,s.IN/video,origin,count,True)
-        return video,row['start'],count,False
-    is_cut = bool(src and i and opts['scenes'] and scene(src,at,hz))
-    start = at if is_cut else row['start']
+        return origin,count,FPS
+    start = row['at'] if is_cut else row['start']
     n = row['end']-start
     required=math.ceil(n*FPS/hz)
     count = 5+17*((required-5+16)//17)
     require(n>=5 and start>=0,'片段区间无效')
-    if src:clip(src,s.IN/video,start,count,True,hz)
-    return video,start,count,is_cut
+    return start,count,hz
 
 
-def render(desk,pid,who,g,draft,i,prepared):
+def prepare(s,g,i,video):
+    row,opts=g['parts'][i],g['options']
+    src=s.media(g['source'],'video') if g['source'] else None
+    is_cut=bool(row.get('hardCut') or src and i and opts['scenes'] and scene(src,row['at'],timeline(opts)))
+    origin,count,hz=guide_span(g,i,is_cut)
+    if src:clip(src,s.IN/video,origin,count,True,hz)
+    return video,row['at'] if is_cut else row['start'],count,is_cut
+
+
+def render(desk,pid,who,g,draft,i,prepared,preparing_at):
     s=desk.s
     video,start,count,is_cut=prepared
     row=g['parts'][i]
@@ -663,10 +794,10 @@ def render(desk,pid,who,g,draft,i,prepared):
     d = copy.deepcopy(draft)
     files=clip_images(row)
     apply_images(d,files,g['source'])
-    d.update(frames=count,forceAudio=g['audio']=='source',sound=g['audio']=='generated',
-             label=f'片段 {i+1:02}',prompt=row['prompt'].strip() or d['prompt'])
+    d.update(frames=count,label=f'片段 {i+1:02}',prompt=row['prompt'].strip() or d['prompt'])
     ref = next((r for r in d['refs'] if r['file']==g['source']),None)
     tail=secrets.token_hex(16)+'.mp4'
+    wav=secrets.token_hex(16)+'.wav'
     d['pro'].pop('extendSources',None)
     d['pro'].pop('prefix-noise-aug',None)
     image=secrets.token_hex(16)+'.png'
@@ -677,10 +808,11 @@ def render(desk,pid,who,g,draft,i,prepared):
             for binding in d['pro'].get('mentions',{}).values():
                 if binding['file']==g['source'] and binding.get('slotId')==ref.get('slotId'):
                     binding['file']=video
-        if d['forceAudio'] and sum(r['type'] in ('audio','video') for r in d['refs'])>1:
-            # Avoid ambiguous 'forced' selection with auxiliary video/audio.
-            d['forceAudio']=False
-            d['pro']['audioFile']=video
+        hz=timeline(opts)
+        if opts['carry']=='latent':
+            origin=latent_chain.layout(g['parts'],hz,opts['overlap'])[i][0]
+            clip_track(s,g,d,video,wav,origin,count,FPS)
+        else:clip_track(s,g,d,video,wav,start,count,hz)
         for r in d['pro'].get('refs',[]):
             if ref and r.get('file')==g['source'] and r.get('slotId')==ref.get('slotId'):
                 r['file']=video
@@ -688,7 +820,7 @@ def render(desk,pid,who,g,draft,i,prepared):
         if i:
             d['pro'].pop('first',None)
             prev = g['parts'][i-1]
-            if opts['carry']=='latent':
+            if opts['carry']=='latent' and not is_cut:
                 require(current(prev),'请先生成上一段')
                 parent=current(prev)['id']
                 latent_chain.checked(path_for(desk,pid,parent))
@@ -708,36 +840,55 @@ def render(desk,pid,who,g,draft,i,prepared):
         if i<len(g['parts'])-1:d['pro'].pop('last',None)
         if not g['source'] and (d['pro'].get('first') or d['pro'].get('extendSources')):
             d['mode']='ref'
-        j=queue_clip(desk,pid,who,g,d,i)
+        take=dict(start=start,scene=is_cut,parent=parent,preparingAt=preparing_at)
+        j=queue_clip(desk,pid,who,g,d,i,take=take)
         with s.lock:
             if not j or g['stop']:return
-            invalidate(g['parts'],i)
-            row.update(start=start,scene=is_cut,selected=len(row['versions']))
-            row['versions'].append(dict(id=j['id'],parent=parent,prompt=d['prompt']))
-            if files is not None:
-                row['versions'][-1]['images']=files
-                row.pop('nextImages',None)
-            g.pop('result',None)
-            g['task']=None
+            record=desk.documents.jobs[pid][j['id']]
+            record_take(g,record)
             desk.record(who,'片段完成',d['label'],pid,job=j['id'])
     finally:
-        for name in (video,image,tail):
+        for name in (image,tail,wav):
             (s.IN/name).unlink(missing_ok=True)
 
 
-def queue_clip(desk,pid,who,g,d,i,repair=False):
+def record_take(g,record):
+    info=record.get('segment',{})
+    take=info.get('take')
+    if not take or info.get('group')!=g['id']:return
+    i=info['index']
+    row=g['parts'][i]
+    if len(row['versions'])+1!=info['version']:return
+    files=clip_images(row)
+    invalidate(g['parts'],i)
+    row.update(start=take['start'],scene=take['scene'],selected=len(row['versions']))
+    row['versions'].append(dict(id=record['id'],parent=take['parent'],prompt=record['params']['prompt'],
+        prepareSeconds=round(max(0,take['queuedAt']-take['preparingAt']),3),
+        queueSeconds=round(max(0,record['start']-take['queuedAt']),3),
+        renderSeconds=round(max(0,record['end']-record['start']),3)))
+    if files is not None:
+        row['versions'][-1]['images']=files
+        row.pop('nextImages',None)
+    g.pop('result',None)
+    g['task']=None
+    return True
+
+
+def queue_clip(desk,pid,who,g,d,i,repair=False,take=None):
     s=desk.s
     row=g['parts'][i]
     with s.lock:
         if g['stop']:return
         require(pid==desk.db['current'],'项目已切换，请返回原项目继续')
         info=dict(group=g['id'],index=i,version=len(row['versions'])+1,repair=repair)
+        if take:info['take']=take
         opt=g['options']
         if opt['carry']=='latent':
             overlap=latent_chain.layout(g['parts'],timeline(opt),opt['overlap'])[i][2]
             info.update(latent=True,overlap=overlap,noise=opt['prefixNoise'],
-                        parent=current(g['parts'][i-1])['id'] if i else None)
-        desk.submit(dict(pid=pid),who,prepared=d,dry=True,segment=info)
+                        parent=current(g['parts'][i-1])['id'] if overlap else None)
+        # submit builds and validates before enqueueing. Do not repeat the
+        # prompt preparation and model catalog scan in a separate dry run.
         j=desk.submit(dict(pid=pid),who,prepared=d,segment=info)
         g.update(task=j['id'],status='rendering')
         desk.record(who,'分段生成',d['label'],pid,job=j['id'])
@@ -745,14 +896,17 @@ def queue_clip(desk,pid,who,g,d,i,repair=False):
         desk.task_changed.wait_for(lambda:not desk.job_in_progress(j['id']))
         if g['stop']:return
         record=desk.documents.jobs[pid][j['id']]
-        require(record['status']=='done',f'第 {i+1} 段未完成，请查看运行日志')
+        if record['status']!='done':
+            # The portable job omits error messages containing local paths.
+            failure='任务已取消' if record['status']=='cancelled' else (s.job_record(j['id']) or {}).get('error')
+            raise ValueError(f'第 {i+1} 段未完成，{failure or "请查看运行日志"}')
         return j
 
 
 def bind_stills(d,text_only):
     if text_only:
         d.update(mode='text',refs=[],forceAudio=False)
-        for k in ('first','last','refs','ref-mask','refmod','audioFile','audioStart','audioEnd','extendSources'):
+        for k in ('first','last','refs','ref-mask','refmod','extendSources'):
             d['pro'].pop(k,None)
         return
     d['refs']=[r for r in d['refs'] if r['type']=='image']
@@ -806,16 +960,21 @@ def assembly_seconds(began,end,rows,jobs):
     return seconds
 
 
-def merge_latents(desk,pid,g,paths,rows,src,tmp):
+def merge_latents(desk,pid,g,paths,rows,src,tmp,soundtrack=None):
     import runtime, host
     s=desk.s
     opts=g['options']
     spans=latent_chain.layout(rows,timeline(opts),opts['overlap'])
-    inputs=[]
+    chains=[]
+    sections=[]
     for i,(path,(_,_,carry)) in enumerate(zip(paths,spans)):
-        if i:
+        if carry:
             require(current(rows[i]).get('parent')==current(rows[i-1])['id'],f'第 {i+1} 段衔接已改变，请重做本段')
-        inputs.append(str(latent_chain.checked(path))+(f':overlap={carry}' if i else ''))
+        else:
+            chains.append([])
+            sections.append(dict(start=rows[i]['at'],at=rows[i]['at'],scene=True))
+        sections[-1]['end']=rows[i]['end']
+        chains[-1].append(str(latent_chain.checked(path))+(f':overlap={carry}' if carry else ''))
     # Recover the selected decoders from the catalog, never a saved command line.
     params=desk.documents.jobs[pid][current(rows[0])['id']]['params']
     opts_engine=desk.db.get('engine',{})
@@ -828,17 +987,21 @@ def merge_latents(desk,pid,g,paths,rows,src,tmp):
     for key in ('device','ram-budget','spill-dir'):
         if opts_engine.get(key):flags+=['--'+key,opts_engine[key]]
     flags+=['--vram-budget',opts_engine.get('vram') or pro.budget(params['vram'])]
-    raw=tmp.with_suffix('.decode.mp4')
-    require(not raw.exists() and not raw.is_symlink(),'解码输出已存在')
-    cmd=latent_chain.decode_args(s.EXE,flags,inputs,raw,final=True)
+    decoded=[]
     with s.lock:runtime.release()
     try:
-        result=subprocess.run(cmd,cwd=s.ENGINE,env=runtime.env_for(s,dict(params=dict(engine=opts_engine))),
-            stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,creationflags=host.NO_WINDOW)
-        require(not result.returncode,result.stdout.decode('utf8','replace')[-430:] or '连续解码失败')
-        # A single trim removes H3 tail padding. No per-clip MP4 enters this join.
-        assemble([raw],[dict(start=0,at=0,end=rows[-1]['end'])],src,g['audio'],'direct',tmp,opts)
-    finally:raw.unlink(missing_ok=True)
+        for n,inputs in enumerate(chains):
+            raw=tmp.with_suffix(f'.decode-{n}.mp4')
+            require(not raw.exists() and not raw.is_symlink(),'解码输出已存在')
+            decoded.append(raw)
+            cmd=latent_chain.decode_args(s.EXE,flags,inputs,raw,final=True)
+            result=subprocess.run(cmd,cwd=s.ENGINE,env=runtime.env_for(s,dict(params=dict(engine=opts_engine))),
+                stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,creationflags=host.NO_WINDOW)
+            require(not result.returncode,result.stdout.decode('utf8','replace')[-430:] or '连续解码失败')
+        # Trim H3 padding once per continuous take, never at an internal overlap.
+        assemble(decoded,sections,src,g['audio'],'direct',tmp,opts,soundtrack=soundtrack)
+    finally:
+        for raw in decoded:raw.unlink(missing_ok=True)
 
 
 def merge(desk,pid,who,g,draft):
@@ -850,7 +1013,9 @@ def merge(desk,pid,who,g,draft):
         g.update(status='merging',task=None)
         desk.record(who,'合成片段',pid=pid)
         paths=[path_for(desk,pid,current(r)['id']) for r in g['parts']]
-        src=s.media(g['source'],'video') if g['audio']=='source' or g['options'].get('fps')=='source' else None
+        audio,track=merge_audio(g,g.get('mergeAudio','plan'))
+        soundtrack=pro.media(s,track,'sound') if track and audio=='source' else None
+        src=s.media(g['source'],'video') if (audio=='source' and not soundtrack or g['options'].get('fps')=='source') else None
         dest,naming=desk.output_plan(pid,dict(draft,mode='ref',pro={}),key,s.scan()) if pid=='general' else (desk.outputs_dir(pid),None)
         require(dest.resolve()==dest and dest.is_dir(),'项目目录无效')
         tmp=dest/(key+'.tmp.mp4')
@@ -870,8 +1035,8 @@ def merge(desk,pid,who,g,draft):
                 require(not g['stop'],'合成已取消')
                 waited=time.monotonic()-queued
                 desk.record(who,'连续解码',pid=pid)
-            merge_latents(desk,pid,g,paths,rows,src,tmp)
-        else:assemble(paths,rows,src,g['audio'],g['options']['join'],tmp,g['options'],bridges)
+            merge_latents(desk,pid,dict(g,audio=audio),paths,rows,src,tmp,soundtrack)
+        else:assemble(paths,rows,src,audio,g['options']['join'],tmp,g['options'],bridges,soundtrack)
         with s.lock:
             params=dict(mode='ref',size=g['size'],frames=rows[-1]['end'],prompt='',label='分段合成',
                         engine={'name':desk.db.get('engine',{}).get('name','')})
@@ -898,8 +1063,6 @@ def merge(desk,pid,who,g,draft):
 
 def worker(desk,pid,who,g,draft,indices,op):
     state='done'
-    inputs={}
-    prepared={}
     try:
         with desk.s.lock:g['began']=time.time()
         if op=='repair':
@@ -907,33 +1070,32 @@ def worker(desk,pid,who,g,draft,indices,op):
             repair_join(desk,pid,who,g,draft,indices[0])
             if g['stop']:state='cancelled'
             return
-        # Split the full reference batch in the workspace before any GPU job starts.
+        # Prepare only the clip about to be queued. A pause or cancellation
+        # should not cut the rest of a long video or leave temporary clips.
         for i in indices:
             with desk.s.lock:
-                if g['stop'] or g['pause'] or desk.db['current']!=pid:break
-                if g['source']:desk.record(who,'切分参考视频',f'{len(prepared)+1}/{len(indices)}',pid)
-            inputs[i]=secrets.token_hex(16)+'.mp4'
-            prepared[i]=prepare(desk.s,g,i,inputs[i])
-        for i in indices:
-            with desk.s.lock:
-                if i not in prepared or g['stop'] or g['pause'] or desk.db['current']!=pid:
+                if g['stop'] or g['pause'] or desk.db['current']!=pid:
                     state='paused'
                     break
-                g.update(index=i,status='preparing')
-                desk.record(who,'准备片段',str(i+1),pid)
-            render(desk,pid,who,g,draft,i,prepared[i])
+                preparing_at=time.time()
+                g.update(index=i,status='preparing',task=None)
+                desk.record(who,'切分参考视频' if g['source'] else '准备片段',f"{i+1}/{len(g['parts'])}",pid)
+            video=secrets.token_hex(16)+'.mp4'
+            try:
+                prepared=prepare(desk.s,g,i,video)
+                with desk.s.lock:
+                    if g['stop'] or g['pause'] or desk.db['current']!=pid:
+                        state='paused'
+                        break
+                render(desk,pid,who,g,draft,i,prepared,preparing_at)
+            finally:(desk.s.IN/video).unlink(missing_ok=True)
         if g['stop']:state='cancelled'
-        elif not all(current(r) for r in g['parts']):state='paused'
+        elif state=='paused' or not all(current(r) for r in g['parts']):state='paused'
         elif op=='merge' or g['options']['auto'] and not g['pause']:merge(desk,pid,who,g,draft)
     except Exception as exc:
         state='cancelled' if g['stop'] else 'error'
         with desk.s.lock:g['error']=str(exc)[:500] if state=='error' else ''
     finally:
-        for name in inputs.values():
-            try:(desk.s.IN/name).unlink(missing_ok=True)
-            except OSError as exc:
-                g['error']=str(exc)[:500]
-                state='error'
         with desk.s.lock:
             g.update(status=state,task=None,pause=False,repairing=False)
             desk.segment_owner=None
@@ -949,9 +1111,28 @@ def validate_document(project):
                 (g['source']=='' or re.fullmatch(r'(?:[0-9a-f]{32}|H3_[0-9a-f_]+)\.(?:mp4|mov|webm|mkv|avi|m4v)',g['source'])),'无效的分段来源')
         rows=g['parts']
         lengths=[r['end']-r['at'] for r in rows]
-        expected=plan(g['source'],sum(lengths),lengths,g['options'],[r['prompt'] for r in rows])
+        require(all(type(r.get('hardCut',False))==bool for r in rows),'切镜位置无效')
+        expected=plan(g['source'],sum(lengths),lengths,g['options'],[r['prompt'] for r in rows],
+                      [i for i,r in enumerate(rows) if r.get('hardCut')])
+        if 'track' in g:
+            track=g['track']
+            require(isinstance(track,dict) and set(track) in ({'audioFile'},{'audioFile','audioStart','audioEnd'})
+                    and re.fullmatch(r'(?:[a-f0-9]{32}|H3_[0-9a-f_]+)\.(?:mp4|mov|webm|mkv|avi|m4v|mp3|wav|m4a|flac)',track['audioFile']),
+                    '分段音轨无效')
+            pro.validate(track)
+            if 'audioEnd' in track:require(float(track['audioEnd'])>float(track['audioStart']),'分段音轨无效')
+        if 'audioRef' in g:
+            saved=g['audioRef']
+            file=g.get('track',{}).get('audioFile','')
+            require(file.endswith(('.mp3','.wav','.m4a','.flac')) and isinstance(saved,dict)
+                    and set(saved)=={'slotId','refs','mentions'}
+                    and (saved['slotId'] is None or isinstance(saved['slotId'],str)),'分段音轨无效')
+            pro.validate(dict(refs=saved['refs'],mentions=saved['mentions']))
+            require(all(r.get('file')==file and r.get('slotId')==saved['slotId']
+                        for r in [*saved['refs'],*saved['mentions'].values()]),'分段音轨无效')
         require(expected['options']=={**OPTIONS,**g['options']} and g['audio'] in ('source','none','generated')
                 and type(g['index'])==int and 0<=g['index']<len(rows),'分段设置无效')
+        merge_audio(g,g.get('mergeAudio','plan'))
         for i,(r,e) in enumerate(zip(rows,expected['parts'])):
             for record in [r,*r['versions']]:
                 for field in ('images','nextImages'):

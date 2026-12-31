@@ -108,6 +108,8 @@ Check **Models → Local models** and click **Rescan** after adding files. **Rec
 
 Choose a LoRA under **Parameters**. Use the next row to add another and adjust each strength independently. Choose **Branch** for INT4 or NVFP4 H3 checkpoints. Tela servers that support per-request LoRAs can also switch adapters stored in subfolders. Changing the checkpoint or startup options may still reload the model.
 
+On Tela 0.6.3 or later, open **Active range** and choose **Split into two stages** to give the same LoRA two strengths. Higher sigma runs first. Setting sigma switches the adapter to **Branch**. **Blocks** accepts single indices and ranges such as `0,5..12`. Leave it blank for all eligible blocks.
+
 ### Generate your first video
 
 1. Start in General mode or choose a project next to Agent. Drop in your media. Click a thumbnail to preview it and use **+** to add a reference.
@@ -173,7 +175,7 @@ Click a project name to switch projects or its folder icon to browse files. To c
 <details>
 <summary>Preview and GPU memory</summary>
 
-Video, Images and Upscale each show their own progress and results. Enable H3 live previews at the bottom of **Parameters**. Tela 0.5.26 and later support H3 video previews in the model service. Workspace shows a notice when a preview requires a separate render. Ideogram shows sampling progress. Once jobs finish, click **Free VRAM** in the status bar to unload models while keeping the workspace open.
+Enable **Live preview** at the bottom of **Parameters**. With Tela 0.6.3, the model service can preview H3 images, Ideogram images and H3 videos. The workspace indicates when a separate render is required. If a video progress stream disconnects, the workspace reconnects to the same job. After rendering, click **Free VRAM** to unload the models and keep the workspace open.
 
 With Tela 0.5.26 or later, the first request loads H3 with the selected LoRAs by default. To load the base model at service startup, turn off **Load on first request** under **Settings → Service**.
 
@@ -240,7 +242,7 @@ Tela Workspace is licensed under the [Apache License, Version 2.0](LICENSE).
 
 Copyright 2026 mangfufu
 
-This is an independent interface. The Tela engine and model weights are separate downloads. [Tela's license](https://github.com/sfumato-ai/tela/blob/v0.6.1/LICENSE) applies to the engine. Each model has its own terms.
+This is an independent interface. The Tela engine and model weights are separate downloads. [Tela's license](https://github.com/sfumato-ai/tela/blob/v0.6.3/LICENSE) applies to the engine. Each model has its own terms.
 
 ## Community
 

@@ -181,6 +181,46 @@ def render_engine(p,settings):
     need(type(overrides)==dict and set(overrides)<=RENDER_OVERRIDES,'原生参数无效')
     return {**settings,**validate(overrides,True)}
 
+def check_lora_gate(gate):
+    need(type(gate)==dict and set(gate)<={'sigma','blocks'},'LoRA 生效范围无效')
+    sigma=gate.get('sigma','')
+    blocks=gate.get('blocks','')
+    need(all(type(v)==str and len(v)<=1024 for v in (sigma,blocks)),'LoRA 生效范围无效')
+    limits=(0.,1.)
+    if sigma:
+        value=r'(?:0(?:\.[0-9]+)?|1(?:\.0+)?)'
+        need(re.fullmatch(value+r'\.\.'+value,sigma),'Sigma 范围应为 0 到 1 之间的两个值')
+        limits=tuple(map(float,sigma.split('..')))
+        need(limits[0]<=limits[1],'Sigma 下限不能高于上限')
+    layers=set()
+    if blocks:
+        for token in blocks.split(','):
+            need(re.fullmatch(r'[0-9]{1,3}(?:\.\.[0-9]{1,3})?',token),'层号格式无效，请使用 0,5..12')
+            pair=token.split('..')
+            lo,hi=int(pair[0]),int(pair[-1])
+            need(lo<=hi<256,'层号范围应在 0 到 255 之间，起点不能高于终点')
+            layers.update(range(lo,hi+1))
+    return limits,layers
+
+def lora_suffix(s,mode,gate):
+    check_lora_gate(gate)
+    if not any(gate.values()):return ''
+    need(compat.supports(s,'lora-gates'),'LoRA 生效范围需要 Tela 0.6.3 或更高版本')
+    need(mode in ('fold','branch'),'Ref 不支持 LoRA 生效范围')
+    need(mode=='branch' or not gate.get('sigma'),'Sigma 范围需要 Branch 加载方式')
+    return ''.join(':'+k+'='+gate[k] for k in ('sigma','blocks') if gate.get(k))
+
+def check_lora_stack(rows):
+    # The same weights may be bound to disjoint sigma intervals or block sets.
+    seen={}
+    for row in rows:
+        (lo,hi),layers=check_lora_gate(row.get('gate',{}))
+        others=seen.setdefault(row['id'],[])
+        for a,b,other in others:
+            need(hi<a or b<lo or (layers and other and layers.isdisjoint(other)),
+                 '请勿重复选择 LoRA，同一 LoRA 的生效范围不能重叠')
+        others.append((lo,hi,layers))
+
 def validate(o,glob=False):
     need(type(o)==dict and len(json.dumps({k:v for k,v in o.items() if k not in ('negative','shots')},ensure_ascii=False))<95000,'设置过长')
     for k,v in o.items():
@@ -200,11 +240,15 @@ def validate(o,glob=False):
                 need(type(row.get('at',0))==int and abs(row.get('at',0))<=2147483647 and
                      (row.get('frames') is None or type(row['frames'])==int and 0<row['frames']<=2147483647),'续写起点或帧数无效')
             continue
+        if not glob and k in ('loraGate','pictureGate'):
+            check_lora_gate(v)
+            continue
         if not glob and k=='pictureLoras':
             need(type(v)==list,'图片 LoRA 列表无效')
             for r in v:
-                need(type(r)==dict and {'id','strength'}<=set(r)<={'id','strength','load'} and r.get('load','fold') in ('fold','branch') and isinstance(r['id'],str) and r['id'] and isinstance(r['strength'],str) and r['strength'],'图片 LoRA 格式无效')
+                need(type(r)==dict and {'id','strength'}<=set(r)<={'id','strength','load','gate'} and r.get('load','fold') in ('fold','branch') and isinstance(r['id'],str) and r['id'] and isinstance(r['strength'],str) and r['strength'],'图片 LoRA 格式无效')
                 validate(dict(pictureLora=r['id'],pictureStrength=r['strength']))
+                check_lora_gate(r.get('gate',{}))
             continue
         if not glob and k in ('extraLoras','refs','shots'):
             need(type(v)==list and all(type(r)==dict for r in v),'列表格式错误')
@@ -213,7 +257,7 @@ def validate(o,glob=False):
                     need(isinstance(row.get('id'),str) and row['id'] and row.get('load') in ('branch','fold','ref'),'LoRA 格式无效')
                     strength=row.get('strength')
                     need(type(strength) in (int,float) and abs(strength)<=3.4028234e38,'LoRA 强度无效')
-                need(len({row['id'] for row in v})==len(v),'请勿重复选择 LoRA')
+                    check_lora_gate(row.get('gate',{}))
             continue
         need(k in FIELDS and (FIELDS[k][0] in GLOBAL)==glob,'未知设置 '+k)
         _,title,a=FIELDS[k]
@@ -282,9 +326,13 @@ def inventory(s):
             if preset.is_file() and preset.resolve().is_relative_to(folder.resolve()):
                 found['preset'].setdefault(preset.name,str(preset))
     if s.desk:
-        for job in s.desk.history(True):
-            if job.get('status')=='done' and job['params'].get('pro',{}).get('tool')=='refmod':
-                found['refmod'][job['id']+'.safetensors']=str(s.job_dir(job)/label_file(job))
+        with s.lock:
+            for pid,key in s.desk.documents.refmods:
+                project=s.desk.db['projects'].get(pid)
+                if not project or project.get('deletedAt'):continue
+                job=s.desk.job(pid,key)
+                if job and job['status']=='done':
+                    found['refmod'][key+'.safetensors']=str(s.job_dir(job)/label_file(job))
     return found
 def pull_recipes(s):
     if not compat.version_at_least(s,(0,5,26)):return {}
@@ -297,6 +345,7 @@ def pull_recipes(s):
 def settings(s):
     weights=inventory(s)
     return dict(latentChain=compat.supports(s,'latentChain'),pullRecipes=pull_recipes(s),checkpointFamilies={k:catalog.family(v) for k,v in weights['extra'].items()},windowDisablesCaches=compat.version_at_least(s,(0,5,24)),taoModels=[key for key,path in weights['latent'].items() if taomate(path)],imageNegativeSupported=compat.supports(s,'prompt-neg'),ideogramMask=compat.version_at_least(s,(0,5,24)),groups=compat.settings_groups(s,GROUPS),globalGroups=GLOBAL,weights=weights,root=str(s.MODELS),
+                loraGates=compat.supports(s,'lora-gates'),serveImagePreview=compat.supports(s,'serve-image-preview'),
                 servePreview=compat.supports(s,'serve-preview'),previewSupported=compat.supports(s,'preview'),imagePreviewSupported=compat.supports(s,'preview'),sparkSupported=compat.supports(s,'spark'),
                 spectralSupported=compat.supports(s,'spectral'),spectralSpeed=compat.supports(s,'spectral-speed'),serveLoraSupported=compat.supports(s,'serve-lora'),
                 residentSupported=compat.supports(s,'resident'),detected=bool(getattr(s,'CAPS',None)),queueNext=True)
@@ -418,6 +467,7 @@ def decorate(s,p,key,files,args,dst):
         if x.get('quantMerge')=='on':
             adapters=list(x.get('extraLoras',[]))
             if p.get('lora'):adapters.insert(0,dict(id=p['lora'],strength=p.get('strength',1)))
+            need(not x.get('loraGate') and not any(r.get('gate') for r in adapters),'量化合并不支持 LoRA 生效范围')
             need(adapters and len({r['id'] for r in adapters})==len(adapters),'请检查要合并的 LoRA')
             for row in adapters:
                 s.number(row['strength'],-3.4028234e38,3.4028234e38,'LoRA 强度')
@@ -461,14 +511,15 @@ def decorate(s,p,key,files,args,dst):
             put('checkpoint',w)
             need(not p.get('lora'),'请关闭视频 LoRA，再使用专用底模')
         if tool in ('ideogram','image') and (x.get('pictureLora') or x.get('pictureLoras')):
-            rows=([dict(id=x['pictureLora'],strength=x.get('pictureStrength') or '1')] if x.get('pictureLora') else [])+x.get('pictureLoras',[])
-            need(len({r['id'] for r in rows})==len(rows),'请勿重复选择 LoRA')
+            rows=([dict(id=x['pictureLora'],strength=x.get('pictureStrength') or '1',gate=x.get('pictureGate',{}))] if x.get('pictureLora') else [])+x.get('pictureLoras',[])
+            check_lora_stack(rows)
             if '--lora' in args and args[args.index('--lora')+1]=='none':
                 i=args.index('--lora');del args[i:i+2]
             for row in rows:
                 path=weights['pictureLora'].get(row['id'])
                 need(path,'找不到图片 LoRA '+row['id'])
-                args.extend(['--lora',path+':'+row['strength']+':'+row.get('load',x.get('pictureLoad','fold'))])
+                load=row.get('load',x.get('pictureLoad') or 'fold')
+                args.extend(['--lora',path+':'+row['strength']+':'+load+lora_suffix(s,load,row.get('gate',{}))])
         if tool=='remake':
             need(sum(r['type']=='video' for r in p['refs'])==1 and (x.get('refmod') or x.get('modules') or any(r['type']=='image' for r in p['refs'])),'Remake 需要一段视频和人物图片')
             put('remake','on')
@@ -492,7 +543,9 @@ def decorate(s,p,key,files,args,dst):
     if tool in ('image','still') and x.get('image-vae'):
         put('image-vae','off' if x['image-vae']=='off' else weight('image-vae'))
     if e.get('vram'):put('vram-budget',e['vram'])
-    if compat.supports(s,'preview') and tool in ('still','image'):
+    stream_ideogram=(tool=='ideogram' and compat.supports(s,'serve-image-preview') and
+                     e.get('resident')=='serve' and compat.resident_pro(s,x) and not e.get('previewPath'))
+    if compat.supports(s,'preview') and (tool in ('still','image') or stream_ideogram):
         put('preview','linear' if e.get('preview-image','on')=='on' else 'off')
     elif compat.supports(s,'preview') and tool not in ('wav','ideogram'):
         serve_eligible=e.get('resident')=='serve' and compat.supports(s,'resident') and (mode in ('ref','text') or compat.version_at_least(s,(0,5,24))) and compat.resident_pro(s,x)
@@ -599,13 +652,14 @@ def decorate(s,p,key,files,args,dst):
     if x.get('controlnet'):
         need(e.get('step-cache','off')==e.get('ref-cache','off')=='off','结构控制需要关闭采样缓存和参考缓存')
     if x.get('extraLoras'):
-        need(all(r['id']!=p.get('lora') for r in x['extraLoras']),'请勿重复选择 LoRA')
+        primary=[dict(id=p['lora'],gate=x.get('loraGate',{}))] if p.get('lora') else []
+        check_lora_stack(primary+x['extraLoras'])
         if '--lora' in args and args[args.index('--lora')+1]=='none':
             i=args.index('--lora');del args[i:i+2]
         for r in x['extraLoras']:
             path=model(r['id'],'lora')
             if r['load']=='fold':compat.check_fold(files.get(p.get('dit'),{}))
-            args+=['--lora',path+':'+s.number(r['strength'],-3.4028234e38,3.4028234e38,'LoRA 强度')+':'+s.option(r['load'],['fold','branch','ref'],'加载方式')]
+            args+=['--lora',path+':'+s.number(r['strength'],-3.4028234e38,3.4028234e38,'LoRA 强度')+':'+s.option(r['load'],['fold','branch','ref'],'加载方式')+lora_suffix(s,r['load'],r.get('gate',{}))]
     if mode=='ref':
         if x.get('refmod'):args+=['--refmod',weight('refmod')+':'+x.get('retention','1')+':'+x.get('copies','1')]
         if x.get('first') or x.get('last') or x.get('pins'):
@@ -620,12 +674,24 @@ def decorate(s,p,key,files,args,dst):
             need(not size or raw['type']=='image' or (raw['type']=='video' and size not in ('match','max')),'参考尺寸不适用')
             args[i]+= (':'+size if size else '')+(':w'+window if window else '')+(':prompt' if r.get('prompt') else '')
     else:need(not any(x.get(k) for k in ('refmod','pins','ref-mask')),'请切换到全能参考或清除额外的关键帧设置')
-    if x.get('audioFile') or 'audioEnd' in x or 'audioStart' in x:
-        need(mode!='dub' and ('audioFile' in x or p.get('forceAudio')),'请指定音轨或选中沿用原声')
-        track=m('audioFile') if x.get('audioFile') else 'forced'
-        if 'audioEnd' in x or 'audioStart' in x:
-            need(float(x.get('audioEnd',0))>float(x.get('audioStart',0)),'锁定终点必须晚于起点')
-            track+=':'+x.get('audioStart','0')+'s-'+x['audioEnd']+'s'
+    if x.get('audioFile') or x.get('audioEnd') or x.get('audioStart') or mode=='ref' and p.get('forceAudio'):
+        file=x.get('audioFile')
+        need(mode!='dub' and (file or mode=='ref' and p.get('forceAudio')),'请指定音轨或选中沿用原声')
+        track='forced'
+        refs=p['refs'] if mode=='ref' else []
+        audio=[r['file'] for r in refs if r['type']=='audio']
+        guides=[r['file'] for r in refs if r['type']=='video']
+        prompt_only={r.get('file') for r in x.get('refs',[]) if r.get('prompt')}
+        if not file and not audio and len(guides)==1 and guides[0] in prompt_only:file=guides[0]
+        if file:
+            # Reuse a guide's own soundtrack (or a supplied audio ref) exactly
+            # once. A second copy would change reference indices and conditioning.
+            need(not audio or audio==[file],'指定音轨与音频参考冲突，请只保留一条音轨')
+            if not audio and (guides!=[file] or file in prompt_only):track=media(s,file,'sound')
+        if x.get('audioEnd') or x.get('audioStart'):
+            start=x.get('audioStart') or '0'
+            need(float(x.get('audioEnd') or 0)>float(start),'锁定终点必须晚于起点')
+            track+=':'+start+'s-'+x['audioEnd']+'s'
         put('audio',track)
     if mode=='extend':
         args[args.index('--extend')+1]+=':at='+x.get('at','0') if x.get('at') else ''
@@ -743,8 +809,8 @@ def ops(desk,p,who):
             finally:desk.replaying=False
         if a=='inspect':
             name=p['file']
-            need(any(m['file']==name for m in pr['media']) or any(j.get('pid','local')==pid and target(j.get('params',{}),j['id'])==name for j in desk.history(True)),'请选本项目素材')
-            own=next((j for j in desk.history(True) if j.get('pid','local')==pid and target(j.get('params',{}),j['id'])==name),None)
+            own=desk.output_job(pid,name)
+            need(own or any(m['file']==name for m in pr['media']),'请选本项目素材')
             if own and own.get('params',{}).get('mode') in ('text','ref','frames','dub','extend') and not own.get('assembly'):
                 saved={k:v for k,v in own['params'].items() if k in pr['draft'] and k not in
                        ('view','label','promptSlots','upscaleSource','upscaleModel') and not k.startswith('upscale')}
@@ -788,8 +854,12 @@ def ops(desk,p,who):
             if changed_root:
                 need(not s.active and not desk.queue and not getattr(desk,'decoding_chain',None),'请在队列空闲时切换模型目录')
                 root(s,opts)
-            # The next job compares its complete launch settings. Saving preferences does not evict the worker.
+            # An explicit opt-out applies immediately when idle. An active
+            # render will release its worker before dispatching the next job.
             desk.db['engine']=opts
+            if opts.get('resident')=='render' and not s.active and not getattr(desk,'decoding_chain',None):
+                import runtime
+                runtime.release()
             desk.record(who,'引擎设置','已应用')
         elif a=='order':
             q=desk.queue
@@ -812,8 +882,9 @@ def ops(desk,p,who):
         elif a in ('batch','retry'):
             checkrev()
             if a=='retry':
-                entry=next((j for j in desk.history() if j['id']==p['id'] and j.get('pid','local')==pid and j['status'] in ('error','interrupted','cancelled','done')),None)
-                need(entry,'任务不可重试')
+                entry=desk.job(pid,p['id'])
+                need(entry and entry['status'] in ('error','interrupted','cancelled','done')
+                     and entry['id'] not in desk.db.get('clearedHistory',{}).get(pid,()),'任务不可重试')
                 original=entry['params'];variants=[{}]
                 if original.get('mode')=='decode':original=dict(original,decodeProject=pid)
             else:
@@ -924,7 +995,7 @@ def progress(log,start):
 def archive(desk,who,import_name=None):
     """Portable zip with project manifest and media. Do not extract archive paths."""
     import zipfile
-    from project_files import draft_outputs,restore_drafts
+    from project_files import draft_outputs,restore_drafts,output_path
     from workspace import blank
     s=desk.s
     with s.lock:
@@ -936,12 +1007,16 @@ def archive(desk,who,import_name=None):
             linked={m['file'] for m in project['media']}
             extras=draft_outputs(project)-linked
             for f in extras:
-                project['media'].append(dict(file=f,name=f,referenceOnly=True,type={'.mp4':'video','.png':'image','.wav':'audio'}[Path(f).suffix]))
+                kind=next(k for k,exts in s.kinds.items() if Path(f).suffix in exts)
+                project['media'].append(dict(file=f,name=f,referenceOnly=True,type=kind))
                 project.setdefault('hidden',[]).append(f)
             out=folder/('project_'+datetime.now().strftime('%Y%m%d_%H%M%S')+'_'+secrets.token_hex(3)+'.zip')
             with zipfile.ZipFile(out,'x') as z:
                 z.writestr('project.json',json.dumps(project,ensure_ascii=False))
-                for m in project['media']:z.write(s.media(m['file'],m['type']),'media/'+m['file'])
+                for m in project['media']:
+                    key=m['file']
+                    path=output_path(s,key) if key.startswith('H3_') and m['type']=='latent' else s.media(key,m['type'])
+                    z.write(path,'media/'+key)
             desk.record(who,'导出项目',out.name)
             return str(out)
         need(re.fullmatch(r'project_[\w-]+\.zip',import_name),'项目文件名无效')

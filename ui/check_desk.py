@@ -40,6 +40,14 @@ def test():
         assert rpc.call_count==3 and rpc.call_args.args[2].is_set()
         assert tela_mcp.endpoint.get()==initial
     print('PASS desk wait, segment timeout, argument validation and interrupt')
+    d=dict(mode='ref',pro={},keepAudio=True,forceAudio=False)
+    def api(path,p=None):
+        if path=='/api/live':return dict(pid='p1',project=dict(rev=1,draft=d))
+        assert path=='/api/edit' and p['changes']=={'forceAudio':True},p
+        return dict(project=dict(rev=2),events=['saved'])
+    with patch.object(desk.opener,'open',return_value=io.BytesIO(b'name="tela-local-ui" content="abc"')),patch.object(desk,'request',api):
+        assert run('stage','{"keepAudio":true}','--project','p1','--rev','1')['rev']==2
+    print('PASS explicit source audio despite an unchanged extension default')
 
 
 if __name__=='__main__':test()

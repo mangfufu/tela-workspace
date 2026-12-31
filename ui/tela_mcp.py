@@ -56,7 +56,7 @@ write operation data:
 project {act:new|switch|rename|delete|restore|purge,name,target}; project-info {target}; purge requires confirm:true plus original token,deletedAt,recycleFolder in data. project-open {path} absolute project directory, omit for native folder picker.
 library {act:remove|restore,file}; bins {folder,file?,displayName?}; edit {changes:{refs:[{type,file}],view,prompt,pro,...}}.
 decode-check/decode {inputs:[{file},{file,overlap:"auto"|22}], format:"mp4"|"png"|"safetensors"}. Read latents for file IDs. Use source in extend mode for continuation.
-segments {act:probe|start|pause|resume|cancel|retry|select|repair|restore|merge|open,group?,source?,textOnly?,imageOnly?,clipImages?,images?,lengths?,options?,prompts?,index?,version?,prompt?,gap?,cuts?,bridges?,id?}. Read guide en.segments or zh.segments for timing and carry, en.merge or zh.merge for repair and flowColor.
+segments {act:probe|start|pause|resume|cancel|retry|select|repair|restore|merge|open,group?,source?,textOnly?,imageOnly?,clipImages?,images?,lengths?,cutBefore?,options?,prompts?,index?,version?,prompt?,gap?,cuts?,bridges?,mergeAudio?,id?}. Read guide en.segments or zh.segments for timing and carry, en.merge or zh.merge for repair and flowColor.
 studio {act:undo|redo|inspect|packages|export|import|engine|order|batch|retry|duplicate|archive|folder|move|hide|release}. For engine send {act:engine,base:currentEngine,options:updatedEngine}. For batch send variants; retry uses id. Use read state path studio.groups to enumerate controls.
 upscale-check/upscale {source} after editing upscaleSource and upscaleModel; pause {value:boolean}; cancel {id}; clear-history {ids,recycleIds}; note {text}; folder {id}; output-folder {base,path}; browse-output {}; manual {}.
 ui steps: list optional target (container), selector, search, offset, limit. read target returns options, text, bounds. click/double/context/hover/focus/blur; set target,value (select option value, checkbox boolean, input or slider), optional blur:false. key key/code/ctrl/alt/shift; drag dx/dy pixels; drop to selector; scroll or wheel dx/dy; point x,y fractions. media target play/volume/muted/loop/currentTime/playbackRate. wait ms; action delay in ms. list defaults to current dialog. Read back effects, not just clicks. Browser file choosers, clipboard, autoplay or fullscreen may require a user gesture. Use import for uploads.
@@ -148,7 +148,7 @@ def call(name,a,stop):
         key=a['resource']
         if key=='guide':
             section=a.get('path','')
-            if not section:return {'path':'zh.start or en.start','topics':'start assets edit render wait segments merge latents ui projects'}
+            if not section:return {'path':'zh.start or en.start','topics':'start assets edit lora render wait segments merge latents ui projects'}
             lang,_,topic=section.partition('.')
             if lang not in ('zh','en') or not topic:raise ValueError('Expected zh.topic or en.topic')
             return json.loads(Path(__file__).with_name('mcp-guide.json').read_text('utf8'))[lang][topic]
@@ -217,7 +217,10 @@ def rpc_result(req,stop):
                 content=dict(type='image',mimeType='image/jpeg',data=base64.b64encode(data).decode())
             else:
                 content=dict(type='text',text='No preview' if isinstance(data,bytes) else data if isinstance(data,str) else json.dumps(data,ensure_ascii=False))
-            result=dict(content=[content],isError=bool(isinstance(data,dict) and data.get('error')))
+            # Transport and tool failures raise. A successful read or wait may
+            # legitimately return an error field belonging to a failed job.
+            failed=params['name']=='tela_ui' and isinstance(data,dict) and bool(data.get('error'))
+            result=dict(content=[content],isError=failed)
         else:
             return dict(id=ident,error=dict(code=-32601,message='Unknown method'))
         return dict(id=ident,result=result)

@@ -70,6 +70,11 @@ def check():
         d.sync_project_folder(force=True)
         assert all(d.resolve_asset(x).parent==d.assets_dir() for x in ids)
         clip='a'*32+'.mp4'
+        from segments import ff
+        voice='b'*32+'.wav'
+        ff('-f','lavfi','-i','color=s=96x64:d=2:r=24','-f','lavfi','-i','sine=duration=2',
+           '-c:v','libx264','-threads',1,'-c:a','aac',s.IN/clip,'-map','1:a:0',s.IN/voice)
+        d.uploaded('general','Test',dict(file=voice,type='audio',name='voice.wav'))
         d.uploaded('general','Test',dict(file=clip,type='video',name='clip.mp4'))
         srv=s.LocalServer(('127.0.0.1',0),s.Handler)
         s.URL='http://127.0.0.1:'+str(srv.server_port)

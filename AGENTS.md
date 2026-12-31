@@ -10,6 +10,8 @@ Start the workspace and use its MCP tools directly. Click **Agent** to copy the 
 4. Use `operation="check"` for preflight alone. Only when the user requests generation, use `operation="render"` with optional `data.changes` to apply changes, preflight and submit in one call. Save the returned job ID. To avoid duplicates, assign a unique string to `data.requestId` for each submission. Check the queue and history after a timeout. Retry with the same request ID and payload.
 5. Call `tela_wait` with the job `id` or segment `group`. Set `seconds` below the client's tool timeout. On timeout or reconnect, resume waiting with the same ID. Stopping a wait leaves rendering active.
 
+For reference edits set `forceAudio=true` to keep the original audio. An explicit `pro.audioFile` selects the soundtrack. To start a new take at clip 3, pass `cutBefore:[2]` at the top level of the segment start data. Read the returned task or group `status` and `error` even when the MCP call succeeds.
+
 If your client only supports text parameters for `tela_write`, pass the JSON string as `dataJson` instead of `data`. For segment settings, call `tela_read` with `resource="guide"` and `path="en.segments"` or `path="en.merge"`. Check `state.flowColor` before enabling motion-guided color. Keep local state, logs and private media confidential.
 
 ## CLI
@@ -32,6 +34,8 @@ Pass `--agent Studio --project PROJECT_ID --rev REVISION` with changes. Use `ass
 2. 写入时附上最新的 `pid` 和 `rev`。用 `tela_write` 的 `edit` 只修改变化的字段。发生冲突时重读相关字段，保留用户修改。
 3. 只需预检时用 `check`。用户要求生成时，可在 `render` 中附上 `data.changes`，一次完成修改、预检和提交。可为每次提交设置唯一字符串 `data.requestId` 防止重复生成。提交超时先查队列和历史，重试时沿用原请求编号和参数。
 4. 用 `tela_wait` 等待任务 `id` 或分段组 `group`。将 `seconds` 设为小于客户端工具超时的值。等待超时或断线后，沿用原编号继续等待。停止等待不会取消生成。
+
+参考替换用 `forceAudio=true` 沿用原声，指定的 `pro.audioFile` 优先。第 3 段需要切镜时，在分段 start 的 data 顶层传 `cutBefore:[2]`。MCP 调用成功后，仍需检查任务或分段组的 `status` 和 `error`。
 
 如果客户端无法传递 `data` 对象，可改用 `dataJson` 传入 JSON 字符串。分段与合成参数可用 `tela_read` 查询 `resource="guide"`，路径为 `zh.segments` 或 `zh.merge`。开启光流局部校色前请检查 `state.flowColor`。请勿分享本地状态文件、日志或私人素材。
 

@@ -44,6 +44,49 @@ def draft_outputs(project):
             if isinstance(name,str) and re.fullmatch(r'H3_[0-9a-f_]+\.safetensors',name):ids.add(name)
     return ids
 
+def segment_outputs(project):
+    """Segments store generated takes by job ID, but source media by filename."""
+    files=set()
+    for group in [project.get('segments'),*project.get('segmentArchive',[])]:
+        if not group:continue
+        files.update((group.get('source'),group.get('track',{}).get('audioFile')))
+        if group.get('task'):files.add(group['task']+'.mp4')
+        if group.get('result'):files.add(group['result']+'.mp4')
+        for row in group.get('parts',[]):
+            if row.get('bridge'):files.add(row['bridge']['id']+'.mp4')
+            for version in row.get('versions',[]):
+                files.add(version['id']+'.mp4')
+            for item in [row,*row.get('versions',[])]:
+                files.update(item.get('images',[]))
+                files.update(item.get('nextImages',[]))
+    return {f for f in files if f}
+
+def linked_jobs(project):
+    """IDs needed for media resolution after a history-only clear."""
+    refs=segment_outputs(project)
+    refs.update(m['file'] for m in project['media'])
+    ids={name.partition('.')[0] for name in refs if name.startswith('H3_')}
+    drafts=[project['draft'],project.get('inactiveDraft',{}).get('draft',{})]
+    ids.update(re.findall(r'(H3_[0-9a-f_]+)\.(?:mp4|png|wav|safetensors)',json.dumps(drafts)))
+    return ids
+
+def output_path(s,key):
+    if key.endswith('.safetensors'):
+        from latent_chain import resolve
+        return resolve(s,key)[0]
+    return s.clip_path(key)
+
+def cleared_job(job):
+    """Keep only the output identity and the decoder settings needed for reuse."""
+    p=job['params']
+    params={k:p[k] for k in ('mode','decodeFormat') if k in p}
+    options=p.get('pro',{})
+    keep={k:options[k] for k in ('tool','latentOutput') if k in options}
+    if keep:params['pro']=keep
+    if job.get('segment',{}).get('latent'):
+        params.update({k:p[k] for k in ('video','audio','vram') if k in p})
+    return dict(job,label='',who='',params=params)
+
 def restore_drafts(s,project,src):
     # Both pages own a draft. Upscaling belongs to the project and stays shared.
     defaults=project['draft']
@@ -82,19 +125,14 @@ def duplicate(desk):
     mapping={}
     # A generated clip used in the draft may never have been added to the library.
     linked_ids={m['file'] for m in clone['media']}
-    def output(key):
-        if key.endswith('.safetensors'):
-            from latent_chain import resolve
-            return resolve(desk.s,key)[0]
-        return desk.s.clip_path(key)
     for key in draft_outputs(clone)-linked_ids:
-        if not output(key).is_file():continue
+        if not output_path(desk.s,key).is_file():continue
         kind=next(k for k,exts in desk.s.kinds.items() if Path(key).suffix in exts)
         clone['media'].append(dict(file=key,name=key,type=kind,referenceOnly=True))
         clone.setdefault('hidden',[]).append(key)
     for item in clone['media']:
         key=item['file']
-        src=output(key) if key.startswith('H3_') else desk.resolve_asset(key) or desk.s.IN/key
+        src=output_path(desk.s,key) if key.startswith('H3_') else desk.resolve_asset(key) or desk.s.IN/key
         if not src.is_file():continue
         rel=item.get('diskPath') or safe_filename(item['name'],src.suffix)
         path=dest/ASSETS/rel
@@ -112,6 +150,7 @@ class Documents:
     def __init__(self,desk):
         self.desk=desk
         self.jobs={}
+        self.refmods=set()
         self.warnings={}
         self.saved={}
         self.ready=False
@@ -122,6 +161,10 @@ class Documents:
         job.get('params',{}).pop('engine',None)
         if job.get('status')=='missing':job['status']='done'
         self.jobs.setdefault(pid,{})[j['id']]=job
+        if job.get('params',{}).get('pro',{}).get('tool')=='refmod':
+            self.refmods.add((pid,j['id']))
+        else:self.refmods.discard((pid,j['id']))
+        if self.ready:self.desk.task_updated(pid,j['id'])
         self.saved.pop(pid,None)
 
     def save(self):
@@ -149,14 +192,13 @@ class Documents:
                 # Cleared tasks may still resolve a clip used by this draft. Do not
                 # export their old prompts or settings in the portable project.
                 cleared=set(data['cleared'])
-                refs=set(re.findall(rb'H3_[0-9a-f_]+[.](?:mp4|png|wav|safetensors)',encode(data['project'])))
+                refs=linked_jobs(p) if cleared else set()
                 data['history']=[]
                 for key,job in self.jobs.get(pid,{}).items():
                     if key not in cleared:
                         data['history'].append(job)
-                    elif pro.target(job['params'],key).encode() in refs:
-                        tool=job['params'].get('pro',{}).get('tool')
-                        data['history'].append(dict(job,label='',who='',params={'pro':{'tool':tool}} if tool else {}))
+                    elif key in refs:
+                        data['history'].append(cleared_job(job))
                 raw=encode(data)
                 if existing!=raw:
                     temp=tempfile.NamedTemporaryFile(dir=base,delete=False)
@@ -210,6 +252,10 @@ class Documents:
             require(re.fullmatch('H3_[0-9a-f_]+',j['id']) and isinstance(j['params'],dict))
             j['params'].pop('engine',None)
             filename=pro.label_file(j)
+            # Early manifests dropped the type along with the cleared job's prompt.
+            if not j['params'] and j['id'] in data['cleared'] and isinstance(filename,str):
+                if filename.lower().endswith(('.safetensors','.png')):
+                    j['params']=dict(mode='decode',decodeFormat=Path(filename).suffix[1:].lower())
             require(pro.valid_output_filename(filename,pro.extension(j['params'])))
             require(j['status'] in ('done','error','cancelled','interrupted','queued','running','missing'))
             if j['status'] in ('queued','running'):j['status']='interrupted'

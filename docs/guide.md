@@ -51,6 +51,10 @@ Place H3 checkpoints under `diffusion_models/`. The workspace uses weight metada
 
 Choose a LoRA under **Parameters**. Use the next row to add another and adjust each strength independently. Choose **Branch** for INT4 or NVFP4 H3 checkpoints. Tela servers that support per-request LoRAs can also switch adapters stored in subfolders. Changing the checkpoint or startup options may still reload the model.
 
+On Tela 0.6.3 or later, open **Active range** and choose **Split into two stages** to give the same LoRA two strengths. Higher sigma runs first. Setting sigma switches the adapter to **Branch**. **Blocks** accepts single indices and ranges such as `0,5..12`. Leave it blank for all eligible blocks.
+
+The two starting intervals are `0.76..1` and `0..0.75`. Both endpoints count. Steps outside those intervals skip the adapter. Ranges on the same block must not overlap. **Fold** accepts a block filter only. **Ref** has no range controls.
+
 To change where Tela writes caches, create a folder such as `local-ui/cache/` and select it in **Settings → Paths → Cache folder**. Leave the field blank for the engine default. New jobs use the new location. Existing caches stay where they are.
 
 The workspace checks the engine’s supported options at startup. Restart the workspace after changing Tela versions.
@@ -87,7 +91,7 @@ Monitors start blank when you open or reload the workspace. History thumbnails r
 
 ![Image generation with prompts and parameters on the left, preview and history on the right](images/image-en.png)
 
-Video, Images and Upscale each show their own progress and results. Enable H3 live previews at the bottom of **Parameters**. Tela 0.5.26 supports H3 video previews in the model service. Workspace shows a notice when a preview requires a separate render. Ideogram shows sampling progress. Once jobs finish, click **Free VRAM** in the status bar to unload models while keeping the workspace open.
+Enable **Live preview** at the bottom of **Parameters**. With Tela 0.6.3, the model service can preview H3 images, Ideogram images and H3 videos. The workspace indicates when a separate render is required. If a video progress stream disconnects, the workspace reconnects to the same job. After rendering, click **Free VRAM** to unload the models and keep the workspace open.
 
 <a id="video"></a>
 
@@ -136,9 +140,19 @@ Select a clip in the monitor to edit its prompt and reference images below. Each
 
 Each clip receives its own range of the original video and keeps auxiliary references. Leave a clip prompt blank to inherit the main prompt. **Overlap** gives adjacent clips a shared span for a smart cut or dissolve. Faces and motion can still change across a cut.
 
+For video edits, choose **Keep audio** to reuse the original sound or **Audio track** to select a different video or audio file. Each clip receives its own range. The merge uses the full soundtrack once. A selected track takes precedence over the main audio switches.
+
+For a camera or action change, select the incoming clip while planning a sequence and check **Hard cut before clip**. This clip starts at the cut with its own references. Later clips continue as configured. **Latent continuation** decodes each continuous take separately.
+
 **Multi-frame** keeps the reference images and uses the end of the preceding clip. At 24 fps, 1.625 seconds of overlap gives 39 frames. The overlap appears only once in the final video. If motion jumps, select the clip after the join and click **Repair join**. Preview it and check **Apply on merge** to use the new transition. The original clips remain available.
 
 Click **Render all** to process clips in order. Retry individual clips, select the takes you want and set the output frame rate, encoder and quality. Click **Merge**, then switch between **Preview result** and **Edit clips** to review the result.
+
+After a restart, open the unfinished sequence in **History** and click **Resume**. If the task queue is paused, resume it too. Existing takes stay available. Clearing history alone keeps the file links needed for merging. To move the project to another computer, copy the entire project folder.
+
+Enter the audio lock on the full timeline. The H3 template converts it to clip time, including overlap. If scene detection changes the start of a clip, the prompt uses the actual cut when rendering.
+
+To restore sound on an existing sequence, open it from History, select **Merge audio → Source** and click **Merge**. Your previous output stays available.
 
 Enable **Motion-guided color** when merging segments to reduce local brightness and color jumps near cuts. This runs on the CPU and needs no extra model or rerender. If NumPy or OpenCV is missing, run `start.bat --install-flow` on Windows or `./start.sh --install-flow` on Linux from the workspace directory, then restart the workspace.
 

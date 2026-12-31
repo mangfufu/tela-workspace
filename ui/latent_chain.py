@@ -6,16 +6,21 @@ from pathlib import Path
 def layout(parts, rate, overlap):
     # H3 encodes 5 + 17*k frames. Each additional latent span adds 17*k frames.
     room = math.floor(overlap * 24 / rate)
-    if len(parts) > 1 and room < 5:
+    if room < 5 and any(not p.get('hardCut') for p in parts[1:]):
         raise ValueError('潜空间续写至少需要 5 帧重叠（24 fps）')
     result = []
-    previous = 0
+    previous = base = 0
     for i, part in enumerate(parts):
-        end = 5 + 17 * max(0, math.ceil((part['end'] * 24 / rate - 5) / 17))
+        # A hard cut starts its own latent sequence. Round only within
+        # that sequence, so padding from the old shot never shifts the new one.
+        if part.get('hardCut'):
+            base = part['at']
+            previous = 0
+        end = 5 + 17 * max(0, math.ceil(((part['end']-base) * 24 / rate - 5) / 17))
         if end <= previous:
             raise ValueError(f'第 {i+1} 段太短，无法增加一个完整的 17 帧区间')
-        carry = min(previous, 5 + 17 * ((room - 5) // 17)) if i else 0
-        result.append((previous - carry, end - previous + carry, carry))
+        carry = min(previous, 5 + 17 * ((room - 5) // 17)) if previous else 0
+        result.append((round(base * 24 / rate) + previous - carry, end - previous + carry, carry))
         previous = end
     return result
 

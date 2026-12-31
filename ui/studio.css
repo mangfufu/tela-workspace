@@ -41,6 +41,18 @@ dialog:has(.studioShell){width:min(850px,96vw)}
 .shotFields .opRow:has(:disabled){opacity:.45}
 .inspectorBar .tabs button{padding-inline:0!important}
 #loraStack:empty{display:none}
+.loraRange{min-width:0}
+.loraRange summary{gap:8px;font-size:.95rem}
+.loraRange summary span{margin-left:auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.loraRange summary::after{content:"";width:.47em;height:.47em;flex:none;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:-.25em 5px 0 1px}
+.loraRange[open] summary::after{transform:rotate(225deg);margin-top:.25em}
+.rangeControls{display:grid;gap:8px;margin-block:6px 2px}
+#genPanel :is(#loraGroup,#pictureStack) .loraRange .rangeControls label{grid-template-columns:5em minmax(0,1fr)}
+.rangeControls label span,.rangeActions{display:flex;gap:5px;align-items:center}
+.rangeControls input{min-width:0}
+.rangeActions{justify-content:flex-end}
+.rangeActions:has(button[hidden]+button[hidden]){display:none}
+.rangeActions button{height:var(--bh);padding-inline:9px}
 #nextLora{grid-column:2;color:var(--sub)}
 #nextLora option{color:var(--ink)}
 #loraStack,.stackRow{display:grid;gap:inherit}

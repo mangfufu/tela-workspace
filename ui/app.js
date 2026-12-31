@@ -257,17 +257,37 @@ const notifyFinished=(()=>{
   if(unread!==before)document.title=(englishUI?'('+unread+') ':'（'+unread+'）')+title
  }
 })()
+let taskCursor
 async function apply(a,force){
  const changed=force||!live||live.pid!==a.pid||live.project.rev!==a.project.rev
  const done=live?.running&&a.running?.id!==live.running.id?live.running.id:''
- const stamp=JSON.stringify([a.pid,a.historyRev,a.running?.id,a.queue.map(j=>j.id),a.events.find(e=>e.job)?.at])
+ const stamp=JSON.stringify([a.pid,a.taskRev,a.historyRev,a.running?.id,a.queue.map(j=>j.id),a.events.find(e=>e.job)?.at])
  const mStamp=JSON.stringify([a.pid,a.project.folders,a.project.hidden,a.project.locations,a.project.media.map(m=>[m.file,m.name,m.folder,m.diskPath])])
  const update=changed||stamp!==jobStamp||mStamp!==mediaStamp||a.seq!==live.seq
- const incomingJobs=force||stamp!==jobStamp?await api('/api/tasks'):jobs
+ const cursor=taskCursor?.pid===a.pid?taskCursor.rev:null
+ const refreshTasks=a.taskRev==null?(force||stamp!==jobStamp):cursor==null||cursor!==a.taskRev
+ const page=refreshTasks?await api(a.taskRev==null?'/api/tasks':
+  '/api/tasks?pid='+encodeURIComponent(a.pid)+(cursor==null?'':'&since='+cursor)):null
  if(update&&done)cfg=await api('/api/state')
  if(writing||Object.keys(pending).length||conflict||a.seq<(live?.seq||0))return
  if(a.seq<targetSeq&&!force)return
- notifyFinished(incomingJobs!==jobs?incomingJobs:[],a.clock,a.project.segments)
+ let incomingJobs=jobs,notices=[]
+ if(Array.isArray(page)){
+  incomingJobs=notices=page;taskCursor=null
+ }else if(page){
+  if(!page.reset&&taskCursor?.pid!==a.pid)return
+  if(taskCursor?.pid===a.pid&&taskCursor.rev>page.rev&&live?.sessionStarted===a.sessionStarted)return
+  if(page.reset)incomingJobs=page.items
+  else if(page.items.length||page.removed.length){
+   const merged=new Map(jobs.map(j=>[j.id,j]))
+   for(const key of page.removed)merged.delete(key)
+   for(const job of page.items)merged.set(job.id,job)
+   incomingJobs=[...merged.values()].sort((a,b)=>a.id===b.id?0:a.id>b.id?-1:1)
+  }
+  notices=page.items.concat(page.notices)
+  taskCursor={pid:a.pid,rev:page.rev}
+ }
+ notifyFinished(notices,a.clock,a.project.segments)
  if(incomingJobs!==jobs)restoreAssemblyTimes(incomingJobs)
  jobs=incomingJobs;jobStamp=stamp;mediaStamp=mStamp
  const incoming=live?a.events.filter(e=>e.at>lastEvent&&isAgent(e.who)):[]
@@ -1211,6 +1231,7 @@ async function upload(files,slot,target=selectedBin,imagesOnly=false){
 function choosePlan(p,mode){
  const m=mode||(cfg.files[p.dit].mode==='fl'?'text':'ref')
  const pro={...d.pro}
+ delete pro.loraGate
  if(pro.extraLoras){
   pro.extraLoras=pro.extraLoras.filter(r=>r.id!==p.lora)
   if(!pro.extraLoras.length)delete pro.extraLoras
@@ -1332,7 +1353,7 @@ function fillControls(){
   let choices=models.sort((a,b)=>Number(b.kind===k)-Number(a.kind===k)).map(o=>[o.id,o.title+' '+o.code])
   if(['text','audio','video'].includes(k))choices.unshift(['','自动'])
  if(k==='lora'){
-  choices=choices.filter(([id])=>!d.pro?.extraLoras?.some(r=>r.id===id))
+  choices=choices.filter(([id])=>id===d.lora||!d.pro?.extraLoras?.some(r=>r.id===id))
   choices.unshift(['',d.lora?'无':'选择 LoRA'])
  }
  if(!choices.some(x=>x[0]===d[k]))choices.unshift([d[k],'未安装',true])
@@ -1383,6 +1404,7 @@ $('#pictureFamily').onchange=e=>pictureTool(e.target.value)
 $('#pictureArea').onchange=e=>{if(e.target.reportValidity())pictureField('area',e.target.value)}
 function pictureField(key,value){
  const pro={...d.pro,[key]:value}
+ if(key==='pictureLoad')assignGate(pro,'pictureGate',gateForLoad({gate:pro.pictureGate},value))
  if(key==='canvas'&&value!==d.pro.canvas)delete pro.mask
  set({pro},true)
 }
@@ -1394,18 +1416,19 @@ for(const key of ['pictureText','pictureVae','pictureQuant','pictureLoad','image
 $('#snapback').onchange=e=>pictureField('snapback',e.target.checked?'on':'off')
 function pictureLoraRows(){
  const p=d.pro
- return [...(p.pictureLora?[{id:p.pictureLora,strength:p.pictureStrength||'1',load:p.pictureLoad||'fold'}]:[]),...(p.pictureLoras||[])]
+ return [...(p.pictureLora?[{id:p.pictureLora,strength:p.pictureStrength||'1',load:p.pictureLoad||'fold',gate:p.pictureGate}]:[]),...(p.pictureLoras||[])]
 }
+const pictureStackKey=(files=Object.keys(cfg.studio.weights.pictureLora||{}),rows=pictureLoraRows())=>JSON.stringify([live.pid,files,rows,cfg.studio.loraGates])
 function drawPictureStack(){
  const stack=$('#pictureStack')
  stack.hidden=!['ideogram','image'].includes(d.pro?.tool)
  if(stack.hidden)return
  const files=Object.keys(cfg.studio.weights.pictureLora||{}),rows=pictureLoraRows()
  const choices=files.filter(id=>!rows.some(r=>r.id===id))
- const sig=JSON.stringify([files,rows])
+ const sig=pictureStackKey(files,rows)
  if(stack.signature===sig)return
  stack.signature=sig
- const firstLoad=$('#pictureLoad').parentElement
+ const firstLoad=$('#pictureLoad').parentElement,expanded=expandedRanges(stack)
  stack.replaceChildren()
  if(!rows.length){firstLoad.hidden=true;stack.append(firstLoad)}
  for(let i=0;i<rows.length+Number(!rows.length||choices.length>0);i++){
@@ -1436,16 +1459,25 @@ function drawPictureStack(){
    mode.onchange=()=>updatePictureLora(i,r.id,r.strength,mode.value)
    stack.append(field)
   }
+  appendLoraRange(stack,true,i,rows,expanded)
  }
 }
 function updatePictureLora(i,id,strength,load){
- const rows=pictureLoraRows(),pro={...d.pro}
- if(id)rows[i]={id,strength,load:load||rows[i]?.load||pro.pictureLoad||'fold'}
- else rows.splice(i,1)
+ const rows=pictureLoraRows(),current=rows[i]
+ if(id){
+  const mode=load||current?.load||d.pro.pictureLoad||'fold'
+  rows[i]={id,strength,load:mode}
+  if(current?.id===id)assignGate(rows[i],'gate',gateForLoad(current,mode))
+ }else rows.splice(i,1)
+ savePictureRows(rows)
+}
+function savePictureRows(rows,redraw=true){
+ const pro={...d.pro}
  delete pro.pictureLora;delete pro.pictureStrength;delete pro.pictureLoras
+ assignGate(pro,'pictureGate',rows[0]?.gate)
  if(rows.length){pro.pictureLoad=rows[0].load||pro.pictureLoad||'fold';pro.pictureLora=rows[0].id;pro.pictureStrength=rows[0].strength}
  if(rows.length>1)pro.pictureLoras=rows.slice(1)
- set({pro},true)
+ set({pro},redraw)
 }
 $('#pictureInvert').onchange=e=>pictureField('invert',e.target.checked?'on':'off')
 $('#pictureDenoise').oninput=e=>{range(e.target);$('#pictureAmount').textContent=e.target.value}
@@ -1461,7 +1493,7 @@ $('#imageModes').onclick=e=>{
 }
 function imageModeChanges(mode,pro){
  const changes=pro.tool==='still'?stillSelection(mode):{}
- if(changes.dit)delete pro.extraLoras
+ if(changes.dit){delete pro.extraLoras;delete pro.loraGate}
  return {mode,pro,...changes}
 }
 function setupMaskEditor(){
@@ -1786,7 +1818,10 @@ function paint(){
  $('#anchorRow').hidden=$('#audioRow').hidden=d.mode!=='extend'
  $('#resolution').hidden=['dub','extend'].includes(d.mode)
  $('#soundRow').hidden=d.mode==='dub'
- $('#soundRow input').disabled=d.mode==='ref'&&d.forceAudio
+ const hasTrack=!!d.pro.audioFile
+ $('#soundRow input').disabled=hasTrack||d.mode==='ref'&&d.forceAudio
+ $('#forcedRow input').disabled=hasTrack
+ for(const id of ['#forcedRow','#soundRow'])$(id).title=hasTrack?uiText('指定音轨')+' · '+(item(d.pro.audioFile)?.name||d.pro.audioFile):''
  $('[data-key=spark]').closest('label').hidden=cfg.studio.sparkSupported===false
  const spectral=$('[data-key=spectral]')
  spectral.closest('label').hidden=cfg.studio.spectralSupported===false
@@ -2378,7 +2413,7 @@ async function chooseHistoryClear(){
  const scope=historyScope(),filter=historyFilters.get(scope)
  const visible=new Set(filteredHistory().filter(finished).map(j=>j.id))
  // The user may have moved outputs since the last render event.
- const current=await api('/api/history')
+ const current=await api('/api/history?pid='+encodeURIComponent(live.pid))
  if(dlg.open||scope!==historyScope()||filter!==historyFilters.get(scope))return
  const entries=current.filter(j=>(j.pid||'local')===live.pid&&visible.has(j.id)&&clearStatuses.includes(j.status))
  if(!entries.length)return say('没有可清除的记录')
@@ -2434,8 +2469,10 @@ function confirmHistoryClear(job,entries=[job]){
   closeDlg()
   // A restored file must not be silently cleared as missing.
   if(selected.some(j=>j.status==='missing')){
-   const missing=new Set((await api('/api/history')).filter(j=>j.status==='missing').map(j=>j.id))
+   const missing=new Set((await api('/api/history?pid='+encodeURIComponent(live.pid))).filter(j=>j.status==='missing').map(j=>j.id))
    if(selected.some(j=>j.status==='missing'&&!missing.has(j.id))){
+     // Files restored externally do not produce a task transition.
+     taskCursor=null
     await sync(true)
     return say('任务状态已变化，请刷新生成记录')
    }
@@ -2467,7 +2504,8 @@ bind('recipes',()=>openPanel('生成预设'))
 bind('batchOptions',()=>openPanel('批量生成'))
 function drawPreviewParams(){
  const tool=d.pro?.tool,engine=live.engine||{},spec=cfg.studio
- const image=['image','still'].includes(tool)&&spec.imagePreviewSupported
+ const image=spec.imagePreviewSupported&&(['image','still'].includes(tool)||
+  (tool==='ideogram'&&spec.serveImagePreview&&engine.resident==='serve'&&!engine.previewPath&&!d.pro?.area))
  const video=!isImagePage()&&tool!=='wav'&&spec.previewSupported
  $('#previewParams').hidden=!image&&!video
  $('#picturePreviewToggle').hidden=!image
@@ -2476,7 +2514,7 @@ function drawPreviewParams(){
  $('#videoPreview').value=engine.preview||''
  const nestedShots=d.pro?.shots?.length&&[d.dit,d.text,d.video,d.audio].some(id=>/[\\/]/.test((cfg.files[id]?.relative||'').replace(/^(diffusion_models|vae|text_encoders)[\\/]/,'')))
  const enabled=image?$('#picturePreview').checked:video&&!!engine.preview&&engine.preview!=='off'
- $('#previewNotice').hidden=!(enabled&&spec.residentSupported&&engine.resident==='serve'&&(image||!spec.servePreview||nestedShots||engine.previewPath||d.pro?.latentCanvas||d.pro?.preset||d.pro?.['plato-key']||d.pro?.['dwd-adapter']))
+ $('#previewNotice').hidden=!(enabled&&spec.residentSupported&&engine.resident==='serve'&&((image?!spec.serveImagePreview:!spec.servePreview)||nestedShots||engine.previewPath||d.pro?.latentCanvas||d.pro?.preset||d.pro?.['plato-key']||d.pro?.['dwd-adapter']))
 }
 function previewControl(selector,key){
  const input=$(selector)
@@ -2744,11 +2782,17 @@ $$('input[data-key],select[data-key]').forEach(el=>{
    if(d.pro.extraLoras?.some(r=>r.load==='fold'))p.pro={...d.pro,extraLoras:d.pro.extraLoras.map(r=>r.load==='fold'?{...r,load:'branch'}:r)}
    if((d.lora&&p.loraMode)||p.pro)say(englishUI?'INT4/NVFP4 uses Branch':'INT4 和 NVFP4 底模已切换到 Branch')
   }
+  if(k==='loraMode'&&d.pro?.loraGate){
+   p.pro={...d.pro}
+   assignGate(p.pro,'loraGate',gateForLoad({gate:d.pro.loraGate},v))
+  }
   if(k==='lora'){
+   if(d.pro?.loraGate){p.pro={...d.pro};delete p.pro.loraGate}
    if(!v&&d.pro?.extraLoras?.length){
     const [first,...rest]=d.pro.extraLoras
     if(first.load!=='ref'){
      const pro={...d.pro}
+     assignGate(pro,'loraGate',first.gate)
      if(rest.length)pro.extraLoras=rest
      else delete pro.extraLoras
      return set({pro,lora:first.id,strength:first.strength,loraMode:first.load},true)

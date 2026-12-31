@@ -73,9 +73,10 @@ def check_continuation():
             assert Path(args[2]).is_file()
             seg.ff('-f','lavfi','-i','color=gray:size=96x64:rate=24','-frames:v',job['params']['frames'],'-threads','1',args[-1])
         else:
-            if job['segment']['index']:
+            if job['segment'].get('overlap'):
                 assert args[args.index('--extend')+1].endswith('.safetensors:22:no-audio')
                 assert args[args.index('--prefix-noise-aug')+1]=='0.05'
+            else:assert '--extend' not in args
             Path(args[-1]).write_bytes(b'latent')
         return 0
     def decode(args,*pos,**kw):
@@ -152,6 +153,17 @@ def check_continuation():
                 assert events==['aa','merge','bb','cc'],events
                 assert g['status']=='error' and g['error']=='mock decode failure' and not desk.decoding_chain
             print('PASS queued merge, pause, cancellation, FIFO and failure recovery')
+            seg.edit(desk,dict(pid='local',rev=desk.project['rev'],act='start',group=g['id'],textOnly=True,
+                     lengths=[39,38,39,38],cutBefore=[2],options=dict(carry='latent',overlap=22,auto=True,prefixNoise=.05)),'Test')
+            for _ in range(400):
+                if not desk.segment_owner:break
+                time.sleep(.05)
+            g=desk.project['segments']
+            assert g['status']=='done',g.get('error') or g['status']
+            assert [bool(seg.current(r)['parent']) for r in g['parts']]==[False,True,False,True]
+            assert seg.probe(s.clip_path(g['result']+'.mp4'))[0]==154
+            seg.validate_document(desk.project)
+            print('PASS two independent latent takes, cut, restore and exact trim')
 
 
 def check():
@@ -248,7 +260,8 @@ def check():
             assert desk.project['segments']['source']==other and desk.project['draft']['refs'][0]['file']==file
             with desk.task_changed:
                 desk.task_changed.wait_for(lambda:desk.queue or not desk.segment_owner,timeout=30)
-            assert len(desk.queue)==1 and len(list(s.IN.glob('*.mp4')))==3,(
+            # One original and only the current temporary reference, even while paused.
+            assert len(desk.queue)==1 and len(list(s.IN.glob('*.mp4')))==2,(
                 len(desk.queue),len(list(s.IN.glob('*.mp4'))),desk.project['segments']['status'],desk.project['segments'].get('error'))
             req['group']=desk.project['segments']['id']
             seg.edit(desk,dict(req,act='cancel'),'Test')
@@ -257,6 +270,7 @@ def check():
                 if not desk.segment_owner:break
                 time.sleep(.05)
             assert not desk.queue and desk.project['segments']['status']=='cancelled'
+            assert list(s.IN.glob('*.mp4'))==[s.IN/file]
             desk.db['paused']=False
             seg.edit(desk,dict(req,act='open',id=g['id']),'Test')
             assert desk.project['segments']['result']==g['result']
@@ -546,6 +560,7 @@ def browser(desk):
             page.check('#sgUse')
             assert page.input_value('#sgSeamMatch')=='100'
             page.fill('#sgSeamMatch','65')
+            page.select_option('#sgMergeAudio','none')
             if seg.flow_color.available():page.check('[data-opt="flowColor"]')
             page.click('#sgMerge')
             page.wait_for_selector('#sgWatch:enabled',timeout=30000)
@@ -556,6 +571,7 @@ def browser(desk):
             assert toolbar()==positions
             assert page.locator('#sgWatch').get_attribute('aria-pressed')=='false'
             assert desk.project['segments']['options']['flowColor']==seg.flow_color.available()
+            assert desk.project['segments']['mergeAudio']=='none'
             assert desk.project['segments']['options']['seamMatch']==65
             assert page.input_value('#pairOriginal')==desk.project['segments']['source']
             assert page.input_value('#pairOutput')==desk.project['segments']['result']+'.mp4'
@@ -632,6 +648,15 @@ def browser(desk):
             page.press('#sgTotal','Tab')
             assert page.locator('#sgStrip article').count()==2
             assert page.input_value('#sgCarry')=='multi'
+            assert not page.locator('#sgHardCut').count()
+            page.click('#sgStrip article[data-index="1"] header')
+            page.check('#sgHardCut')
+            assert ('Hard cut' if lang=='en-US' else '切镜') in page.locator('#sgStrip article[data-index="1"] header').inner_text()
+            page.click('#sgStrip article[data-index="0"] header')
+            page.click('#sgStrip article[data-index="1"] header')
+            assert page.is_checked('#sgHardCut')
+            page.uncheck('#sgHardCut')
+            page.click('#sgStrip article[data-index="0"] header')
             assert not page.locator('#sgAddRef').is_visible()
             first=page.locator('article[data-index="0"] .sgPlaceholder')
             second=page.locator('article[data-index="1"] .sgPlaceholder')

@@ -122,6 +122,20 @@ def run(srv,desk,paths):
             assert json.loads(json.loads(proc.stdout.readline())['result']['content'][0]['text'])==result
             subscribers(0)
             assert call(12,'wait',**args)==result
+            with s.lock:
+                desk.project['segments']=dict(id='failed',index=0,status='error',error='clip failed')
+            for i,(tool,params) in enumerate([
+                ('read',dict(resource='segments')),
+                ('read',dict(resource='segments',paths=['status','error'])),
+                ('wait',dict(group='failed',seconds=1)),
+            ],20):
+                expected=call(i,tool,**params)
+                assert expected['status']=='error' and expected['error']=='clip failed'
+                send(msg(i,tool,**params))
+                reply=json.loads(proc.stdout.readline())['result']
+                assert not reply['isError'] and json.loads(reply['content'][0]['text'])==expected
+            assert call(23,'read',fail=True,resource='segments',path='missing')
+            assert call(24,'wait',fail=True,group='unknown',seconds=1)
         finally:
             proc.stdin.close()
             proc.wait(timeout=10)

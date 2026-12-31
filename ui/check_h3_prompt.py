@@ -37,8 +37,40 @@ def check_formats():
     except ValueError:pass
     else:raise AssertionError('stale binding')
     p['refs']=[dict(type='video',file='v'),dict(type='audio',file='b'),dict(type='image',file='a')]
-    with patch('segments.probe',return_value=(5,True,None)):
+    with patch('segments.probe',return_value=(5,True,None)) as probe:
         assert '<Audio 2>抬头' in h3.compose(p,lambda *args:None)
+        probe.reset_mock()
+        kept=h3.compose(dict(p,forceAudio=True),lambda *args:None)
+        assert 'Reuse <Audio 1> unchanged.' in kept and '<Audio 2>' not in kept
+        assert '<Audio 1>抬头' in kept and kept.count('fully_copy')==1
+        timed=dict(p,pro=dict(p['pro'],audioFile='b',audioStart='1',audioEnd='2'))
+        ambient='Wind in the trees.'
+        text=h3.compose(timed,None,template=True,sound=ambient)
+        assert 'Reuse <Audio 1> from 1s to 2s.' in text and '<Audio 2>' not in text
+        assert 'fully_copy' not in text and 'unchanged' not in text and ambient in text
+        assert 'partially_preserved' in text
+        from types import SimpleNamespace
+        def clip_prompt(lengths,cuts,**opt):
+            spec=dict(lengths=lengths,cuts=cuts,options=opt)
+            return h3.preview(SimpleNamespace(media=None),dict(draft=timed,clip=spec,sound=ambient))['prompt']
+        assert clip_prompt([12,48],[1]).count('from 0.5s to 1.5s.')==2
+        assert clip_prompt([30,60],[],overlap=15,timelineFps='30').count('from 0.5s to 1.5s.')==2
+        assert clip_prompt([48,48],[],overlap=22,carry='latent').count('from 0s to 0.583s.')==2
+        outside=clip_prompt([48,48],[1])
+        assert ambient in outside and 'audio reuse' not in outside and 'partially_preserved' not in outside
+        assert timed['pro']['audioStart']=='1'
+        video=dict(p,prompt='Rain.',refs=p['refs'][:1],forceAudio=True,pro=dict(audioEnd='1.25'))
+        text=h3.compose(video,None,template=True,sound=ambient)
+        assert 'Reuse <Audio 1> from 0s to 1.25s.' in text and ambient in text
+        external=dict(video,forceAudio=False,pro=dict(audioFile='other'))
+        assert 'Reuse <Audio 1> unchanged.' in h3.compose(external,None,template=True)
+        probe.assert_not_called()
+        prompt_only=dict(p,forceAudio=True,pro=dict(p['pro'],refs=[dict(file='v',prompt=True)]))
+        assert 'Reuse <Audio 2> unchanged.' in h3.compose(prompt_only,lambda *args:None)
+        guides=[*p['refs'],dict(type='video',file='another')]
+        assert 'Reuse <Audio 3> unchanged.' in h3.compose(dict(p,refs=guides,forceAudio=True),lambda *args:None)
+        assert 'Reuse <Audio 3> unchanged.' in h3.compose(dict(external,refs=[guides[0],guides[-1]],
+            pro=dict(audioFile='another')),lambda *args:None,template=True)
 
 def browser(page,server):
     p=page
@@ -61,8 +93,25 @@ def browser(page,server):
     p.click('#h3Restore')
     assert p.input_value('#h3Output')=='Manual version'
     p.click('#close')
+    p.evaluate("""()=>set({mode:'ref',prompt:'The door opens.',forceAudio:true,
+        pro:{audioStart:'1',audioEnd:'2'},refs:['video','audio'].map(type=>({
+            type,file:live.project.media.find(m=>m.type===type).file}))},true)""")
+    p.click('#entry [data-template]')
+    preview()
+    assert p.inner_text('#h3Sources .h3Media:has(audio) b')=='Audio 1'
+    assert '音频 1' in p.inner_text('#h3Insert')
+    p.fill('#h3-sound','Distant thunder.')
+    preview()
+    timed=p.input_value('#h3Output')
+    assert 'Reuse <Audio 1> from 1s to 2s.' in timed and 'Distant thunder.' in timed
+    assert '<Audio 2>' not in timed and 'fully_copy' not in timed
+    p.click('#h3Apply')
+    p.click('#entry [data-template]')
+    preview()
+    assert p.input_value('#h3Output')==timed
+    p.click('#close')
     # Reference prompts always show both section editors beside the full preview.
-    p.evaluate("""()=>set({mode:'ref',prompt:'A turn',forceAudio:false,refs:
+    p.evaluate("""()=>set({mode:'ref',prompt:'A turn',forceAudio:false,pro:{},refs:
         ['image','video'].map(type=>({type,file:live.project.media.find(m=>m.type===type).file}))},true)""")
     p.click('#entry [data-template]')
     preview()

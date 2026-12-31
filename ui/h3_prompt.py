@@ -24,14 +24,23 @@ def validate(aliases):
                 or row.get('role','visual') not in ROLES):
             raise ValueError('素材标记无效')
 
+def audio_offset(p,media):
+    """Number standalone audio after the video soundtracks Tela actually keeps."""
+    videos=[r for r in p.get('refs',[]) if r['type']=='video'] if p['mode']=='ref' else []
+    pro=p.get('pro',{})
+    if len(videos)==1 and (p.get('forceAudio') or pro.get('audioFile')):
+        # Forced audio (including a partial lock) replaces the single guide's
+        # audio unless the guide is prompt-only. It occupies Audio 1.
+        if not any(r.get('file')==videos[0]['file'] and r.get('prompt') for r in pro.get('refs',[])):
+            return 0
+    from segments import probe
+    return sum(probe(media(r['file'],'video'))[1] for r in videos)
+
 def references(p,media):
     refs=p.get('refs',[]) if p['mode']=='ref' else []
     counts={'image':0,'video':0,'audio':0}
-    if any(r['type']=='audio' for r in refs) or p.get('forceAudio'):
-        from segments import probe
-        for r in refs:
-            if r['type']=='video' and probe(media(r['file'],'video'))[1]:
-                counts['audio']+=1
+    if any(r['type']=='audio' for r in refs):
+        counts['audio']=audio_offset(p,media)
     rows=[]
     for r in refs:
         k=r['type']
@@ -158,6 +167,10 @@ def compose(p,media,*,template=False,style='',sound='',music='',bindings=None,la
         definitions,retained,summary=picture_plan(layout,refs,lines,bindings,aliases)
     count=0
     tasks=['reference generation']
+    track=pro.get('audioFile')
+    if not track and p.get('forceAudio'):
+        track=next((r['file'] for r,_ in refs if r['type']=='audio'),None)
+        if not track:track=next((r['file'] for r,_ in refs if r['type']=='video'),None)
     for row,label in refs:
         if layout is not None and (row['type']=='image' or layout['existing']):continue
         if row['type']=='image':
@@ -183,21 +196,61 @@ def compose(p,media,*,template=False,style='',sound='',music='',bindings=None,la
             summary.append(f'Follow the movement in {label}.')
         else:
             definitions.append(f'{label} is the audio reference.')
-            if not p.get('forceAudio'):
+            if row['file']!=track:
                 retained.append(f'{label}: reference - Follow its rhythm and sound.')
                 summary.append(f'Use {label} as an audio reference.')
                 tasks.append('audio reference')
-        if row['type'] in ('video','audio') and p.get('forceAudio'):
-            if row['type']=='video':definitions.append(f'<Audio 1> is the soundtrack of {label}.')
-            retained.append('<Audio 1>: fully_copy - Keep the original audio track.')
-            summary.append('Reuse <Audio 1> unchanged.')
-            ambient='Original soundtrack from <Audio 1>.'
-            tasks.append('audio reuse')
+    if track and not (layout and layout['existing']):
+        audio=next((label for r,label in refs if r['type']=='audio' and r['file']==track),None)
+        if not audio:
+            # The selected file may be a video or an external track supplied
+            # through --audio, with no separate chip in the reference list.
+            audio=f'<Audio {audio_offset(p,media)+1}>'
+            video=next((label for r,label in refs if r['type']=='video' and r['file']==track),None)
+            definitions.append(f'{audio} is the soundtrack of {video}.' if video else f'{audio} is the audio reference.')
+        if pro.get('audioEnd'):
+            span=f"from {pro.get('audioStart') or '0'}s to {pro['audioEnd']}s"
+            retained.append(f'{audio}: partially_preserved - Keep the original audio {span}.')
+            summary.append(f'Reuse {audio} {span}.')
+            ambient=sound.strip() or 'Natural ambience outside the locked interval.'
+        else:
+            retained.append(f'{audio}: fully_copy - Keep the original audio track.')
+            summary.append(f'Reuse {audio} unchanged.')
+            ambient=sound.strip() or f'Original soundtrack from {audio}.'
+        tasks.append('audio reuse')
     if style.strip():lines.insert(0,style.strip())
     overview=(layout or {}).get('summary') or '['+' + '.join(dict.fromkeys(tasks))+'] '+' '.join(summary)
     values=['\n'.join(definitions),overview,
             '\n'.join(retained),'\n'.join(lines),ambient,score]
     return '\n\n'.join(key+':\n'+value for key,value in zip(FULL,values))
+
+def clip_audio(text,pro):
+    """Align a preformatted H3 template to the render's actual audio lock.
+
+    The editor stores the original timeline. Recalculate from the engine
+    options on every render, including overlap, scene cuts and retries.
+    """
+    if 'retention_analysis:' not in text:return text
+    span=f"from {pro.get('audioStart') or '0'}s to {pro['audioEnd']}s" if pro.get('audioEnd') else ''
+    slot=r'(<Audio \d+>)'
+    interval=r'from [\d.]+s to [\d.]+s'
+    fields=re.split(r'(?m)^('+'|'.join(FULL)+r'):',text)
+    for i in range(1,len(fields),2):
+        key,body=fields[i:i+2]
+        if key=='summary':
+            body,n=re.subn(r'Reuse '+slot+r' (?:unchanged|'+interval+r')\.',
+                           lambda m:f'Reuse {m[1]} {span}.' if span else '',body)
+            if n and not span:body=body.replace(' + audio reuse]',']')
+        elif key=='retention_analysis':
+            pattern=slot+r': (?:partially_preserved - Keep the original audio '+interval+r'|fully_copy - Keep the original audio track)\.'
+            body=re.sub(r'(?m)^'+pattern+r'[ \t]*(?=\r?$)',
+                        lambda m:f'{m[1]}: partially_preserved - Keep the original audio {span}.' if span else '',body)
+        elif key=='overall_soundscape':
+            if re.fullmatch(r'Original soundtrack from '+slot+r'\.',body.strip()) or body.strip()=='Natural ambience outside the locked interval.':
+                body=body.replace(body.strip(),'Natural ambience outside the locked interval.' if span else
+                                  'Natural ambience and sounds synchronized with the visible actions.')
+        fields[i+1]=body
+    return fields[0]+''.join(fields[i]+':'+fields[i+1] for i in range(1,len(fields),2))
 
 def preview(s,p):
     draft=p['draft']
@@ -217,4 +270,13 @@ def preview(s,p):
            not isinstance(layout.get('pictures'),list) or not all(isinstance(layout.get(k),str) for k in ('definitions','retention','summary'))):
         raise ValueError('请检查主体定义')
     result=compose(draft,s.media,template=True,bindings=bindings,layout=layout,style=p.get('style',''),sound=p.get('sound',''),music=p.get('music',''))
+    if p.get('clip') and pro.get('audioEnd'):
+        # The preview uses known cuts. Auto-detected scene cuts are resolved
+        # while preparing the actual guide, then reapplied at submission.
+        import segments
+        spec=p['clip']
+        lengths=spec['lengths']
+        g=segments.plan('',sum(lengths),lengths,spec['options'],[],spec['cuts'])
+        span=segments.guide_span(g,len(lengths)-1,bool(g['parts'][-1].get('hardCut')))
+        result=clip_audio(result,segments.audio_window(pro,*span))
     return dict(prompt=result,bindings=bindings)

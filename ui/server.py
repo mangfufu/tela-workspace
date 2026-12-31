@@ -222,7 +222,7 @@ def build(p,job,files,destination=None):
         l=pick('lora','lora')
         lora_mode=option(p.get('loraMode','branch'),('branch','fold','ref'),'LoRA 加载方式')
         if lora_mode=='fold':compat.check_fold(dit)
-        args+=['--lora',l['path']+':'+number(p['strength'],-3.4028234e38,3.4028234e38,'LoRA 强度')+':'+lora_mode]
+        args+=['--lora',l['path']+':'+number(p['strength'],-3.4028234e38,3.4028234e38,'LoRA 强度')+':'+lora_mode+pro.lora_suffix(sys.modules[__name__],lora_mode,p.get('pro',{}).get('loraGate',{}))]
         k=KNOTS.get(p['lora'])
         if k and p.get('schedule') and int(steps)==k[0]: args+=['--knots',k[1]]
     else: args+=['--lora','none']
@@ -234,8 +234,10 @@ def build(p,job,files,destination=None):
     if mode=='ref':
         refs=p.get('refs',[])
         check(isinstance(refs,list) and (len(refs)>=1 or (not refs and (tool in ('image','ideogram','still') or any(p.get('pro',{}).get(k) for k in ('refmod','modules','first','last','canvas','latentCanvas','control','shots','extendSources'))))),'请添加参考素材')
-        if p.get('forceAudio'):
-            check(sum(x['type'] in ('video','audio') for x in refs)==1,'沿用原声需要一条带声音的视频或音频参考')
+        if p.get('forceAudio') and not p.get('pro',{}).get('audioFile'):
+            audio=sum(x['type']=='audio' for x in refs)
+            videos=sum(x['type']=='video' for x in refs)
+            check(audio==1 or not audio and videos==1,'沿用原声需要一条带声音的视频或音频参考')
         for ref in refs:
             typ=option(ref['type'],('image','video','audio'),'素材类型')
             args+=['--ref',media(ref['file'],typ)]
@@ -275,14 +277,29 @@ def tail(key,limit=5200):
         if limit:f.seek(max(0,fn.stat().st_size-limit))
         return re.sub(r'\x1b\[[\d;?]*[a-zA-Z]','',f.read().decode('utf8','replace')).strip()
 def relay_audio(source,dst,log,audio='copy'):
-    # Native export can re-encode AAC and move its first packet. Preserve the source stream timestamps.
+    # Use the actual rendered picture as the duration limit. A short soundtrack
+    # must not truncate it, and an overlong soundtrack must not extend it.
+    import segments
     with tempfile.TemporaryDirectory(dir=dst.parent,prefix='relay-') as tmp:
         fixed=Path(tmp)/'final.mp4'
-        subprocess.run(['ffmpeg','-nostdin','-v','error','-n','-copyts','-i',str(dst),'-i',source,
-                        '-map','0:v:0',*(['-map','1:a?'] if audio=='copy' else ['-an']),'-c','copy','-movflags','+faststart',str(fixed)],
-                       check=True,stdout=log,stderr=subprocess.STDOUT,creationflags=host.NO_WINDOW)
+        cmd=['ffmpeg','-nostdin','-v','error','-y','-copyts','-start_at_zero','-i',str(dst)]
+        if audio=='copy':
+            duration=segments.probe(dst,details=True)['seconds']
+            cmd+=['-i',str(source),'-map','0:v:0','-map','1:a?','-t',str(duration)]
+        else:cmd+=['-map','0:v:0','-an']
+        def mux(*codec):
+            subprocess.run([*cmd,'-c:v','copy',*codec,'-movflags','+faststart',str(fixed)],
+                           check=True,stdout=log,stderr=subprocess.STDOUT,creationflags=host.NO_WINDOW)
+        try:
+            mux('-c:a','copy')
+            message=b'source audio copied' if audio=='copy' else b'muted'
+        except subprocess.CalledProcessError:
+            if audio!='copy':raise
+            # Some AVI/MKV codecs cannot be stream-copied into MP4.
+            mux('-c:a','aac','-b:a','192k')
+            message=b'source audio converted to AAC'
         fixed.replace(dst)
-    log.write(b'\nUpscale: source audio copied.\n' if audio=='copy' else b'\nUpscale: muted.\n')
+    log.write(b'\nUpscale: '+message+b'.\n')
 
 def failure_reason(path,rc):
     if not rc:return '引擎已退出，但没有生成有效文件'
@@ -332,10 +349,33 @@ def local_reference_error():
     return None
 
 def run_cli(j,args,log,preview=False):
+    workdir=MODELS if '--upscaler' in args and MODELS.is_dir() else ENGINE
+    target=Path(args[-1])
+    if (os.name!='nt' or args[1]!='render' or args[-2]!='-o'
+            or target.suffix.lower()!='.safetensors' or str(target).isascii()):
+        return _run_cli(j,args,log,preview,workdir)
+    # Windows Tela 0.6.1 can interpret render -o as an ANSI path. Pass an
+    # ASCII leaf in a private working directory, then let Python move the
+    # completed tensor on the same volume. Input paths remain absolute.
+    folder=Path(tempfile.mkdtemp(prefix='.tela-',dir=target.parent))
+    out=folder/'clip.safetensors'
+    try:
+        rc=_run_cli(j,[*args[:-1],out.name],log,preview,folder)
+        if rc:return rc
+        check(out.is_file() and not out.is_symlink() and out.stat().st_size,'未生成潜空间文件')
+        out.rename(target)
+        meta=out.with_suffix('.json')
+        if meta.is_file() and not target.with_suffix('.json').exists():meta.rename(target.with_suffix('.json'))
+        return 0
+    finally:
+        # Preserve an unclaimed result if another file appeared during sampling.
+        try:folder.rmdir()
+        except OSError:log.write(f'\nTemporary output retained in {folder}\n'.encode())
+
+def _run_cli(j,args,log,preview,workdir):
     global process
     with lock:
         if j.get('cancel'):return 1
-        workdir=MODELS if '--upscaler' in args and MODELS.is_dir() else ENGINE
         process=subprocess.Popen(args,cwd=workdir,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE if preview else log,
             stderr=subprocess.STDOUT,env=runtime.env_for(sys.modules[__name__],j),creationflags=host.NO_WINDOW)
     if preview:runtime.capture(process.stdout,log,j['id'])
@@ -361,7 +401,8 @@ def run(j,args):
                 runtime.clear_preview()
                 preview='--preview' in args and args[args.index('--preview')+1]!='off'
                 service=runtime.use_service(j,sys.modules[__name__],preview) and compat.supports(sys.modules[__name__],'resident')
-                if pro.latent_output(j['params']):
+                if (pro.latent_output(j['params']) or latent or j['params'].get('engine',{}).get('resident')=='render'
+                        or (j['params'].get('mode')=='decode' and dst.suffix!='.safetensors')):
                     service=False
                     runtime.release()
                 engine_id=None
@@ -375,7 +416,6 @@ def run(j,args):
                         runtime.release()
                         log.write(b'Local rule: standalone render for reference input\n')
                         log.flush()
-                if latent or (j['params'].get('mode')=='decode' and dst.suffix!='.safetensors'):runtime.release()
             if service:
                 try:rc=runtime.serve(sys.modules[__name__],j,args,dst,log)
                 except ValueError as exc:
@@ -389,7 +429,7 @@ def run(j,args):
             else:
                 rc=run_cli(j,args,log,preview)
                 if latent and not rc:
-                    decode=latent_chain.decode_args(EXE,args,[str(raw)],dst)
+                    decode=latent_chain.decode_args(EXE,args,[str(latent_chain.checked(dst))],dst)
                     rc=run_cli(j,decode,log)
             if rc==0 and j['params'].get('mode')=='decode' and dst.is_file():
                 if dst.suffix=='.safetensors':
@@ -410,6 +450,8 @@ def run(j,args):
         with lock:
             if j.get('cancel'):j['status']='cancelled'
             process=active=None
+            if desk and desk.db.get('engine',{}).get('resident')=='render' and runtime.loaded():
+                runtime.release()
             runtime.clear_preview()
             j['end']=time.time()
             persist(j)
@@ -604,8 +646,14 @@ class Handler(BaseHTTPRequestHandler):
                 if urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('rescan')==['1']:
                     pro.catalog.clear_index()
                 return self.send(state())
-            if path=='/api/history':return self.send(desk.history() if desk else history())
-            if desk and path=='/api/tasks':return self.send(desk.history(include_cleared=True))
+            if path in ('/api/history','/api/tasks') and desk:
+                query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                pid=query.get('pid',[None])[0]
+                if path=='/api/tasks' and pid:
+                    since=query.get('since',[''])[0]
+                    return self.send(desk.task_page(pid,int(since) if since else None))
+                return self.send(desk.history(include_cleared=path=='/api/tasks',pid=pid))
+            if path=='/api/history':return self.send(history())
             if re.fullmatch('/api/log/H3_[0-9a-f_]+',path):return self.send({'log':tail(path.split('/')[-1],None)})
             if path=='/api/current':
                 with lock:return self.send({**active,'log':tail(active['id'])} if active else {})
@@ -636,18 +684,10 @@ class Handler(BaseHTTPRequestHandler):
                     if ext=='.safetensors':
                         fp.flush()
                         latent_chain.inspect_file(fp.name)
-                disk_path=''
-                display_name=Path(original).name[:180]
                 if desk:
-                    name,display_name,disk_path=desk.save_upload(pid,folder,original,ext,stream_to)
-                else:
-                    with (IN/name).open('xb') as fp:stream_to(fp)
-                asset=dict(file=name,name=display_name,type=next(k for k,v in kinds.items() if ext in v))
-                if disk_path:asset['diskPath']=disk_path
-                if desk:
-                    if folder:asset['folder']=folder
-                    desk.uploaded(pid,who,asset,ref_only)
-                return self.send(asset)
+                    return self.send(desk.save_upload(pid,folder,original,ext,stream_to,who,ref_only))
+                with (IN/name).open('xb') as fp:stream_to(fp)
+                return self.send(dict(file=name,name=Path(original).name[:180],type=next(k for k,v in kinds.items() if ext in v)))
             # Mode switches can carry both old and new UTF-8 prompt banks.
             check(0<n<(64*1024*1024 if path in ('/api/edit','/api/studio','/api/segments','/api/ui','/api/h3-prompt') else 300000),'请求大小无效')
             p=json.loads(self.rfile.read(n))

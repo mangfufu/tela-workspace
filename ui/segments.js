@@ -245,7 +245,8 @@ window.segmentsUI=((syncAssets)=>{
   for(let at=0;at<n;){
    let end=Math.min(at+step,n)
    if(n-end<5)end=n
-   rows.push({at,start:at,end,prompt:model.parts[rows.length]?.prompt||'',images:model.parts[rows.length]?.images});at=end
+   const prev=model.parts[rows.length]
+   rows.push({at,start:at,end,prompt:prev?.prompt||'',images:prev?.images,hardCut:!!prev?.hardCut});at=end
   }
   model.parts=rows;focus=offset=0;paint()
  }
@@ -308,8 +309,17 @@ window.segmentsUI=((syncAssets)=>{
    paint()
   }
   const label=$('#sgProgress')
-  if(label&&model.task&&live.running?.id===model.task)label.textContent=live.running.stage
+  if(label)label.textContent=model.task&&live.running?.id===model.task&&live.running.stage?uiText(live.running.stage):clipStage()
+  if(busy(model)&&$('#sgStage'))$('#sgStage').textContent=clipStage()
   mirror()
+ }
+ function clipStage(){
+  const waiting=model.task&&live.queue.some(j=>j.id===model.task)
+  if(waiting&&live.paused)return T('队列已暂停','Queue paused')
+  if(model.status==='merging')return waiting?T('等待合成','Queued for merge'):T('正在合成','Merging')
+  if(model.status==='preparing')return model.source&&!model.repairing?T('准备原片','Preparing source'):T('准备片段','Preparing clip')
+  if(waiting)return T('等待渲染','Queued')
+  return T('正在生成','Rendering')
  }
  function mirror(){
   const img=$('#sgPreview'),sample=$('#sampleFrame')
@@ -329,7 +339,7 @@ window.segmentsUI=((syncAssets)=>{
   const empty=!key&&!model.source
   const old=v?.parent&&selected(model.parts[i-1])?.id!==v.parent
   const fix=model.options.carry!=='latent'&&i&&key&&selected(model.parts[i-1])&&!busy(model)?'<button data-join="'+i+'">'+(r.bridge?T('预览修复','Preview fix'):T('接缝','Join'))+'</button>':''
-  const status=isRunning?'<span id="sgProgress">'+T('生成中','Rendering')+'</span>':old?T('上段已变更','Previous take changed'):r.scene?T('转场','Scene cut'):key?'V'+(r.selected+1):empty?T('待生成','Pending'):T('原片','Source')
+  const status=isRunning?'<span id="sgProgress">'+clipStage()+'</span>':old?T('上段已变更','Previous take changed'):r.hardCut?T('切镜','Hard cut'):r.scene?T('转场','Scene cut'):key?'V'+(r.selected+1):empty?T('待生成','Pending'):T('原片','Source')
   return '<article data-index="'+i+'" class="'+(i===focus?'picked ':'')+(isRunning?'rendering':'')+'"><header><b>'+String(i+1).padStart(2,'0')+'</b>'+fix+'<span>'+Number(sec(r.end-r.at).toFixed(2))+' s</span><span class="fill"></span>'+status+'</header><div>'+(empty?'<div class="sgPlaceholder">'+placeholder(r)+'</div>':playSrc(src,from,from+r.end-r.at))+(isRunning?'<img id="sgPreview" hidden alt="">':'')+'</div></article>'
  }
  function ruler(){
@@ -474,7 +484,7 @@ window.segmentsUI=((syncAssets)=>{
   on('AddRef',bindSource);syncSource()
   on('Pause',()=>action(model.pause?'resume':'pause'));on('Cancel',()=>action('cancel'))
   on('Start',()=>submit(false));on('Resume',()=>submit(false))
-  on('Merge',()=>action('merge',{join:model.options.join,options:model.options,bridges:rows.filter(r=>r.bridge?.enabled).map(r=>r.bridge.id),cuts:rows.map(r=>r.manual??null)}))
+  on('Merge',()=>action('merge',{join:model.options.join,mergeAudio:model.mergeAudio||'plan',options:model.options,bridges:rows.filter(r=>r.bridge?.enabled).map(r=>r.bridge.id),cuts:rows.map(r=>r.manual??null)}))
   const line=$('#sgRuler')
   line.onclick=e=>{if(e.target.dataset.pick)pick(+e.target.dataset.pick)}
   line.onpointerdown=e=>{
@@ -551,7 +561,14 @@ window.segmentsUI=((syncAssets)=>{
   const overlap=5+17*Math.max(0,Math.floor((o.overlap*24/hz()-5)/17))
   const joins=['smart','direct','fade'].map((k,i)=>'<option value="'+k+'"'+(k===o.join?' selected':'')+'>'+[T('智能切点','Smart cut'),T('直接拼接','Direct'),T('叠化','Dissolve')][i]+'</option>').join('')
   const ready=rows.every(selected)
-  const stage=editing?T('编辑分段','Editing clips'):model.status==='merging'?(model.task?T('等待合成','Queued for merge'):T('正在合成','Merging')):locked?T('正在生成','Rendering'):model.status==='error'?T('任务失败','Failed'):model.result?T('已合成','Merged'):ready?T('待合成','Ready to merge'):T('未完成','Incomplete')
+  const audioChoices=[]
+  if(model.audio==='generated')audioChoices.push(['plan',T('片段声音','Clip audio')])
+  if(model.audio==='source'&&model.track)audioChoices.push(['plan',T('指定音轨','Selected track')])
+  if(model.source)audioChoices.push(['source',T('原片','Source')])
+  audioChoices.push(['none',T('静音','Mute')])
+  const audioSelected=model.mergeAudio&&model.mergeAudio!=='plan'?model.mergeAudio:
+   audioChoices.some(([key])=>key==='plan')?'plan':model.audio
+  const stage=editing?T('编辑分段','Editing clips'):locked?clipStage():model.status==='error'?T('任务失败','Failed'):model.result?T('已合成','Merged'):ready?T('待合成','Ready to merge'):T('未完成','Incomplete')
   const fallback=editing&&rows.length>1&&o.anchor&&o.carry==='multi'&&o.overlap*24/hz()<5
   panel.innerHTML=(model.error?'<p role="alert">'+esc(model.error)+'</p>':'')+
    '<div class="sgSummary"><b id="sgStage">'+stage+'</b><span class="fill"></span>'+T(rows.length+' 段','Clips '+rows.length)+'　'+sec(total())+' s</div>'+
@@ -564,6 +581,7 @@ window.segmentsUI=((syncAssets)=>{
    (editing?'<div><label for="sgStep">'+T('每段秒数','Seconds per clip')+'</label>'+num('Step',sec(step))+button('Divide',T('按秒均分','Split'))+'</div>':'')+
    '<hr><div><b>'+T('片段 ','Clip ')+(focus+1)+'</b><span class="fill"></span>'+sec(r.at)+' – '+sec(r.end)+' s</div>'+
    (editing?row(T('时长（秒）','Seconds'),num('Length',sec(r.end-r.at)))+
+   (focus?row(T('从这里切镜','Hard cut before clip'),'<input type="checkbox" id="sgHardCut"'+checked(r.hardCut)+'>'):'')+
    '<div>'+button('Split',T('拆分','Split'),r.end-r.at<10)+button('Remove',T('移除切点','Remove cut'),rows.length<2)+'</div>':'')+
    (!editing?'<div>'+(take?'<select id="sgVersion">'+r.versions.map((v,i)=>'<option value="'+i+'"'+(i===r.selected?' selected':'')+'>V'+(i+1)+'</option>').join('')+'</select><a download href="/clip/'+esc(take.id)+'.mp4">'+icon('download')+'</a>':'')+button('Retry',take?T('重做本段','Redo clip'):T('生成本段','Render clip'))+'</div>':'')+
    (editing?'<hr>'+row(T('衔接方式','Continuity'),'<select id="sgCarry">'+carries.map((k,i)=>'<option value="'+k+'"'+(o.carry===k?' selected':'')+'>'+[T('独立生成','Independent'),T('单帧锚定','First frame'),T('多帧续写','Multi-frame'),T('潜空间续写','Latent continuation')][i]+'</option>').join('')+'</select>')+
@@ -580,6 +598,7 @@ window.segmentsUI=((syncAssets)=>{
     (r.bridge?'<video id="sgBridge" controls loop playsinline preload="metadata" style="width:100%;max-height:30vh" src="/clip/'+esc(r.bridge.id)+'.mp4"></video>'+
     row(T('合成时使用修复','Apply on merge'),'<input type="checkbox" id="sgUse"'+checked(r.bridge.enabled)+'>')+button('Restore',T('移除修复','Discard repair')):''):'')+
    '<hr>'+row(T('合成方式','Join'),latent?T('连续解码','Continuous decode'):'<select id="sgJoin">'+joins+'</select>')+
+   (!editing&&audioChoices.length>1?row(T('合成音轨','Merge audio'),'<select id="sgMergeAudio">'+audioChoices.map(([key,label])=>'<option value="'+key+'"'+(audioSelected===key?' selected':'')+'>'+label+'</option>').join('')+'</select>'):'')+
    (!latent&&(o.overlap||rows.some(part=>part.bridge))?row(T('颜色匹配','Color match'),'<input type="range" id="sgMatch" min="0" max="100" value="'+(o.match??0)+'"><output>'+(o.match??0)+'%</output>'):'')+
    (!latent&&rows.length>1?row(T('接缝校色','Seam correction'),'<input type="range" id="sgSeamMatch" min="0" max="100" value="'+(o.seamMatch??100)+'"><output>'+(o.seamMatch??100)+'%</output>'):'')+
    (!latent&&rows.length>1?box('flowColor',T('光流局部校色','Motion-guided color')):'')+
@@ -591,6 +610,7 @@ window.segmentsUI=((syncAssets)=>{
    (!latent&&!editing&&focus&&r.start<r.at?row(T('切点偏移（帧）','Offset (frames)'),'<input type="number" min="'+(r.start-r.at)+'" max="0" id="sgCut" placeholder="'+(r.cut??T('自动','Auto'))+'" value="'+(r.manual??'')+'">'):'')+
    (model.result&&focus?button('Seam',T('循环预览接点','Loop join')):'')+'</fieldset>'
   const on=(id,fn,event='onclick')=>{const b=$('#sg'+id);if(b)b[event]=safe(()=>fn(b))}
+  on('MergeAudio',b=>{model.mergeAudio=b.value},'onchange')
   const current=model.source?'New':'Free'
   if(editing)$('#sg'+current).setAttribute('aria-pressed','true')
   if(locked){$('#sgSourceTitle').hidden=true;$('#sgSources').hidden=true}
@@ -649,9 +669,10 @@ window.segmentsUI=((syncAssets)=>{
    else change(focus+1,r.at+n)
    paint()
   },'onchange')
+  on('HardCut',b=>{r.hardCut=b.checked;paint()},'onchange')
   on('Split',()=>{
    const at=Math.floor((r.at+r.end)/2)
-   rows.splice(focus+1,0,{...r,at,start:at});r.end=at;paint()
+   rows.splice(focus+1,0,{...r,at,start:at,hardCut:false});r.end=at;paint()
   })
   on('Remove',()=>{
    const i=focus||1
@@ -699,7 +720,8 @@ window.segmentsUI=((syncAssets)=>{
   if(!model.parts.every(r=>r.end-r.at>=5))return say(T('请检查片段时长','Check clip lengths'))
   submitting=true
   try{
-   await action('start',{...(cfg.clipImages?{clipImages}:{}),textOnly,imageOnly:!model.source&&!textOnly,source:model.source,lengths:model.parts.map(r=>r.end-r.at),prompts:model.parts.map(r=>r.prompt),options:model.options})
+   const cutBefore=model.parts.flatMap((r,i)=>i&&r.hardCut?[i]:[])
+   await action('start',{...(cfg.clipImages?{clipImages}:{}),textOnly,imageOnly:!model.source&&!textOnly,source:model.source,cutBefore,lengths:model.parts.map(r=>r.end-r.at),prompts:model.parts.map(r=>r.prompt),options:model.options})
   }finally{submitting=false}
  }
  async function open(id,index){
@@ -727,7 +749,16 @@ window.segmentsUI=((syncAssets)=>{
  function promptContext(){
   if(!active()||editor.hidden||!model?.parts[focus])return null
   const row=model.parts[focus]
+  const track=editing?d.pro:model.track
+  let audio
+  if(track?.audioEnd){
+   const parts=model.parts.slice(0,focus+1),{carry,overlap,timelineFps}=model.options
+   audio={audioFile:track.audioFile,audioStart:track.audioStart,audioEnd:track.audioEnd,
+    clip:{lengths:parts.map(r=>r.end-r.at),cuts:parts.flatMap((r,i)=>i&&(r.hardCut||r.scene)?[i]:[]),
+     options:{carry,overlap,timelineFps}}}
+  }
   return {row,files:images(row),seconds:sec(row.end-row.at),video:model.source,locked:busy(model),
+   audio,
    fps:hz(),resize:editing&&!model.source&&!busy(model)?resizeFreeClip:null}
  }
  return {promptContext,addImage,refreshCards,enter,leave(){if(active())setMode(false);else ++request},sync,syncButtons,active,submit,open,shortcut,source,browse,monitorChanged(file){watchingFilm=!!group()?.result&&file===group().result+'.mp4'}}

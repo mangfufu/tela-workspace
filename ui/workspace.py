@@ -2,9 +2,10 @@
 import host
 import project_files, agent_bridge, agent_tasks
 import upscale as sr, production as pro, runtime
-import copy,hashlib,json,time,os,re,shutil,subprocess,secrets,threading
+import copy,hashlib,json,time,os,re,shutil,subprocess,secrets,threading,tempfile
 from pathlib import Path
 from datetime import datetime
+from collections import deque
 ASSETS_SUB='素材'
 OUTPUTS_SUB='成片'
 DEFAULT_BINS=('角色','场景')
@@ -21,12 +22,12 @@ def safe_filename(raw,ext):
     return clean+ext.lower()
 def unique_path(folder,filename):
     cand=folder/filename
-    if not cand.exists():return cand
+    if not os.path.lexists(cand):return cand
     stem,ext=cand.stem,cand.suffix
     i=2
     while True:
         cand=folder/f'{stem} ({i}){ext}'
-        if not cand.exists():return cand
+        if not os.path.lexists(cand):return cand
         i+=1
 def blank(name,blackwell=None):
     from catalog import scan, reference_plan, installed_defaults
@@ -68,7 +69,10 @@ class Desk:
         self.s=s
         self.start_general=start_general
         self.session_started=time.time()
+        self.task_rev=int(self.session_started*1000000)
+        self.task_changes=deque(maxlen=1024)
         self.documents=project_files.Documents(self)
+        self.segment_owner=None
         self.queue=[]
         self.task_waiters=set()
         self.task_changed=threading.Condition(s.lock)
@@ -112,24 +116,34 @@ class Desk:
                 self.ensure_project_dirs(pid,migrate=True)
         self.sync_project_folder(self.db['current'],force=True)
         for j in sorted(s.history(),key=lambda entry:entry.get('start',0)):
-            self.documents.observe(j)
             if j.get('requestId'):self.request_jobs[(j.get('pid','local'),j['requestId'])]=j['id']
             if j['status']=='queued' and j.get('argv'):
                 try:
                     s.check(re.fullmatch(r'H3_[0-9a-f_]+',j['id']),'任务编号无效')
-                    s.check(not j.get('segment',{}).get('latent'),'请从分段记录继续潜空间任务')
+                    # Only the group worker can recreate the temporary guides
+                    # and associate the result with its version after a restart.
+                    s.check(not j.get('segment'),'请从分段记录继续任务')
                     j['argv']=s.build(j['params'],j['id'],s.scan(),s.job_dir(j))
                     j['argv'][-1]=str(s.job_dir(j)/pro.label_file(j))
                     j['cmd']=host.command_line(j['argv'])
                     self.queue.append(j)
                 except (ValueError,KeyError,TypeError,OSError):
                     j.update(status='interrupted',end=time.time());s.persist(j)
+            self.documents.observe(j)
         self.queue.sort(key=lambda j:j.get('position',1e6))
         if self.queue:self.db['paused']=True
-        for project in self.db['projects'].values():
+        for pid,project in self.db['projects'].items():
             group=project.get('segments')
             if group and group.get('status') in ('preparing','rendering','merging'):
-                group.update(status='paused',task=None,pause=False)
+                # Persisted by the renderer just before the worker saved its take.
+                job=self.documents.jobs.get(pid,{}).get(group.get('task'))
+                complete=False
+                if job and job['status']=='done' and not group.get('stop'):
+                    import segments
+                    saved=s.job_record(job['id'])
+                    if saved and saved['status']=='done' and segments.record_take(group,saved):
+                        complete=all(row['versions'] for row in group['parts'])
+                group.update(status='done' if complete else 'paused',task=None,pause=False,repairing=False)
         self.documents.ready=True
         self.record('系统','工作台已连接',s.VERSION)
         threading.Thread(target=self.monitor,daemon=True).start()
@@ -252,21 +266,44 @@ class Desk:
                         return cand
                 except OSError:continue
         return None
-    def save_upload(self,pid,folder,original,ext,writer):
+    def save_upload(self,pid,folder,original,ext,writer,who,reference_only=False):
         adir=self.assets_dir(pid)
         self.s.check(adir.is_dir() and pid not in self.documents.warnings,'项目已移动，请重新打开文件夹')
         tdir=(adir/folder) if folder else adir
         tdir.mkdir(parents=True,exist_ok=True)
         self.s.check(tdir.resolve().is_relative_to(adir.resolve()),'目标目录无效')
-        dst=unique_path(tdir,safe_filename(original,ext))
+        # Keep the slow transfer out of the queue lock and out of the asset scan.
+        pending=tempfile.NamedTemporaryFile(dir=tdir,prefix='.tela-upload-',delete=False)
+        temp=Path(pending.name)
         try:
-            with dst.open('xb') as fp:writer(fp)
-        except Exception:
-            dst.unlink(missing_ok=True)
-            raise
-        rel=dst.relative_to(adir).as_posix()
-        file_id=secrets.token_hex(16)+ext.lower()
-        return file_id,dst.name,rel
+            with pending as fp:writer(fp)
+            with self.s.lock:
+                project=self.db['projects'].get(pid)
+                self.s.check(project and not project.get('deletedAt') and self.assets_dir(pid)==adir
+                             and pid not in self.documents.warnings and tdir.resolve().is_relative_to(adir.resolve()),
+                             '项目已移动，请重新打开文件夹')
+                while True:
+                    dst=unique_path(tdir,safe_filename(original,ext))
+                    try:
+                        if os.name=='nt':temp.rename(dst)  # refuses an existing destination
+                        else:
+                            try:os.link(temp,dst)
+                            except FileExistsError:raise
+                            except OSError:
+                                # Filesystems without hard links still require exclusive creation.
+                                with temp.open('rb') as src,dst.open('xb') as out:
+                                    try:shutil.copyfileobj(src,out)
+                                    except Exception:
+                                        dst.unlink(missing_ok=True)
+                                        raise
+                        break
+                    except FileExistsError:continue
+                kind=next(k for k,v in self.s.kinds.items() if ext in v)
+                asset=dict(file=secrets.token_hex(16)+ext,name=dst.name,type=kind,diskPath=dst.relative_to(adir).as_posix())
+                if folder:asset['folder']=folder
+                self.uploaded(pid,who,asset,reference_only)
+                return asset
+        finally:temp.unlink(missing_ok=True)
     def sync_project_folder(self,pid=None,force=False):
         pid=pid or self.db['current']
         now=time.monotonic()
@@ -353,20 +390,70 @@ class Desk:
                 time.sleep(3 if active else 6)
             else:
                 time.sleep(5)
-    def history(self,include_cleared=False):
-        # Only the history list is filtered. Logs, previews and draft references
-        # can still resolve the original jobs via the task index.
+    def job(self,pid,key):
+        if not isinstance(key,str) or key not in self.documents.jobs.get(pid,{}):return None
+        job=self.s.job_record(key)
+        if job and job.get('pid','local')==pid:return job
+    def output_job(self,pid,name):
+        if not isinstance(name,str):return None
+        job=self.job(pid,name.partition('.')[0])
+        if job and job['status']=='done' and pro.target(job['params'],job['id'])==name:return job
+    def history(self,include_cleared=False,pid=None):
+        # Legacy list clients. Filter IDs before opening any per-job files.
         with self.s.lock:
-            hidden={k:set(v) for k,v in self.db.get('clearedHistory',{}).items()}
             records=[]
-            for job in self.s.history():
-                owner=self.db['projects'].get(job.get('pid','local'))
-                if owner is None or owner.get('deletedAt'):continue
-                if job['id'] in hidden.get(job.get('pid','local'),()):
-                    if not include_cleared:continue
-                    job['cleared']=True
-                records.append(job)
-            return records
+            for owner,index in self.documents.jobs.items():
+                if pid is not None and pid!=owner:continue
+                project=self.db['projects'].get(owner)
+                if not project or project.get('deletedAt'):continue
+                hidden=set(self.db.get('clearedHistory',{}).get(owner,()))
+                for key in index:
+                    if key in hidden:
+                        if include_cleared:
+                            records.append(dict(project_files.cleared_job(index[key]),pid=owner,cleared=True))
+                        continue
+                    job=self.job(owner,key)
+                    if job:records.append(job)
+            return sorted(records,key=lambda j:j['id'],reverse=True)
+    def task_updated(self,pid,key):
+        self.task_rev+=1
+        self.task_changes.append((pid,key))
+    def task_page(self,pid,since=None):
+        """Current project and cross-project queue. Slow clients can rebase."""
+        with self.s.lock:
+            project=self.db['projects'].get(pid)
+            self.s.check(project and not project.get('deletedAt'),'项目不可用')
+            delta=self.task_rev-since if since is not None else -1
+            reset=not 0<=delta<=len(self.task_changes)
+            result=dict(rev=self.task_rev,reset=reset,items=[],removed=[],notices=[])
+            if not delta:return result
+            hidden=set(self.db.get('clearedHistory',{}).get(pid,()))
+            index=self.documents.jobs.get(pid,{})
+            linked=None
+            if reset:
+                keys={(pid,key) for key in index if key not in hidden}
+                if hidden:
+                    linked=project_files.linked_jobs(project)
+                    keys.update((pid,key) for key in linked & hidden)
+                keys.update((j['pid'],j['id']) for j in [self.s.active,*self.queue] if j and 'mergeSlot' not in j)
+            else:
+                from itertools import islice
+                keys=set(islice(reversed(self.task_changes),delta))
+            for owner,key in sorted(keys,key=lambda v:v[1],reverse=True):
+                job=None
+                if owner!=pid:
+                    other=self.documents.jobs.get(owner,{}).get(key,{})
+                    if other.get('status') in ('queued','running'):job=self.job(owner,key)
+                    elif other.get('status')=='done' and key not in self.db.get('clearedHistory',{}).get(owner,()):
+                        result['notices'].append(dict(id=key,status='done',end=other.get('end'),pid=owner))
+                elif key in hidden:
+                    if linked is None:linked=project_files.linked_jobs(project)
+                    if key in linked and key in index:
+                        job=dict(project_files.cleared_job(index[key]),pid=pid,cleared=True)
+                else:job=self.job(pid,key)
+                if job:result['items'].append(job)
+                elif not reset:result['removed'].append(key)
+            return result
     def notify_tasks(self):
         # Job/segment transitions only. GPU telemetry does not wake MCP clients.
         with self.task_changed:
@@ -439,7 +526,7 @@ class Desk:
                 gpu=self.gpu,seq=self.counter,clock=time.time(),sessionStarted=self.session_started,outputs=str(self.db.get('outputDir') or s.OUT),projectDir=str(self.project_dir(pid)),projectWarning=self.documents.warnings.get(pid,''),
                 generalOutput=str(self.general_root()),generalDefault=str(s.OUT.parent/'output'),
                 generalName=self.db.get('generalName','{model}_{date}_{seq}'),generalFolders=self.db.get('generalFolders','{category}/{day}'),
-                historyRev=len(self.db.get('clearedHistory',{}).get(pid,[]))))
+                taskRev=self.task_rev,historyRev=len(self.db.get('clearedHistory',{}).get(pid,[]))))
     def set_output(self,p,who,target):
         s=self.s
         with s.lock:
@@ -571,14 +658,14 @@ class Desk:
                 all(isinstance(i,str) for i in ids),'请选择当前项目的生成记录')
         s.check(isinstance(recycle,list) and all(isinstance(i,str) for i in recycle)
                 and set(recycle)<=set(ids),'请选择需要回收的成片')
-        allowed={j['id']:j['status'] for j in s.history() if j.get('pid','local')==pid
-                 and j.get('status') in ('done','error','cancelled','interrupted','missing')}
-        s.check(set(ids)<=allowed.keys(),'任务状态已变化，请刷新生成记录')
+        records={key:self.job(pid,key) for key in set(ids)}
+        s.check(all(j and j['status'] in ('done','error','cancelled','interrupted','missing')
+                    for j in records.values()),'任务状态已变化，请刷新生成记录')
         groups=self.db.setdefault('clearedHistory',{})
         hidden=set(groups.get(pid,[]))
         added=set(ids)-hidden
         requested=set(recycle)
-        s.check(all(allowed[i]=='done' and i in added and re.fullmatch(r'H3_[0-9a-f_]+',i)
+        s.check(all(records[i]['status']=='done' and i in added and re.fullmatch(r'H3_[0-9a-f_]+',i)
                     for i in requested),'视频状态已变化，请刷新生成记录')
         result=dict(recycled=0,protected=0,failed=0,cleared=0)
         if requested:
@@ -590,16 +677,12 @@ class Desk:
                            [j.get('params',{}) for j in self.queue+([s.active] if s.active else [])]):
                 used.update(params.get(k) for k in ('first','last','source','upscaleSource') if isinstance(params.get(k),str))
                 used.update(f for f in params.get('pro',{}).values() if isinstance(f,str))
-                used.update(r['file'] for r in params.get('pro',{}).get('extendSources',[]) if isinstance(r,dict) and r.get('file'))
-                used.update(r['file'] for r in params.get('refs',[]) if isinstance(r,dict) and isinstance(r.get('file'),str))
+                for rows in (params.get('pro',{}).get('extendSources',[]),params.get('refs',[]),params.get('decodeInputs',[])):
+                    used.update(r['file'] for r in rows if isinstance(r,dict) and isinstance(r.get('file'),str))
             for other_id,project in self.db['projects'].items():
                 if other_id!=pid:used.update(m['file'] for m in project['media'])
-                for group in [project.get('segments'),*project.get('segmentArchive',[])]:
-                    if not group:continue
-                    used.add(group.get('source'))
-                    used.update(r['bridge']['id']+'.mp4' for r in group.get('parts',[]) if r.get('bridge'))
-                    used.update(v['id']+'.mp4' for r in group.get('parts',[]) for v in r.get('versions',[]) if v.get('id'))
-            names={j['id']:pro.target(j['params'],j['id']) for j in s.history() if j['id'] in requested}
+                used.update(project_files.segment_outputs(project))
+            names={key:pro.target(records[key]['params'],key) for key in requested}
             targets={}
             for ident in requested:
                 name=names[ident]
@@ -632,6 +715,7 @@ class Desk:
                         proj['rev']+=1
         if added:
             groups[pid]=sorted(hidden|added)
+            for key in added:self.task_updated(pid,key)
             result['cleared']=len(added)
             detail=f"已回收 {result['recycled']} 个文件" if result['recycled'] else '文件已保留'
             self.record(who,'清除生成记录',str(len(added))+' 条 '+detail)
@@ -690,6 +774,7 @@ class Desk:
             self.changes.pop(target,None)
             self.documents.saved.pop(target,None)
             self.documents.jobs.pop(target,None)
+            self.documents.refmods={entry for entry in self.documents.refmods if entry[0]!=target}
             self.documents.warnings.pop(target,None)
             return
         if op=='restore':
@@ -754,13 +839,13 @@ class Desk:
                 target=p.get('target')
                 dest=self.db['projects'].get(target)
                 s.check(pid=='general' and target!='general' and dest and not dest.get('deletedAt') and target not in self.documents.warnings,'请选择有效项目')
-                job=next((j for j in self.history() if j.get('id')==p.get('job') and j.get('pid')==pid and j['status']=='done'),None)
-                s.check(job and pro.extension(job['params']) in ('.mp4','.png','.wav'),'请选择有效作品')
+                job=self.job(pid,p.get('job'))
+                s.check(job and job['status']=='done' and job['id'] not in self.db.get('clearedHistory',{}).get(pid,())
+                        and pro.extension(job['params']) in ('.mp4','.png','.wav'),'请选择有效作品')
                 source=s.clip_path(pro.target(job['params'],job['id']))
                 s.check(source.is_file() and source.resolve()==source,'文件不可用')
                 with source.open('rb') as inp:
-                    file,name,rel=self.save_upload(target,'',source.name,source.suffix,lambda out:shutil.copyfileobj(inp,out))
-                self.uploaded(target,who,dict(file=file,name=name,diskPath=rel,type={'.mp4':'video','.png':'image','.wav':'audio'}[source.suffix]))
+                    self.save_upload(target,'',source.name,source.suffix,lambda out:shutil.copyfileobj(inp,out),who)
             elif path=='project':
                 self.project_action(p,who)
             elif path=='clear-history':
@@ -771,7 +856,7 @@ class Desk:
                 s.check(op in ('remove','restore') and isinstance(file,str) and file,'素材操作无效')
                 asset=next((m for m in proj['media'] if m['file']==file),None)
                 if not asset:
-                    job=next((j for j in s.history() if j.get('pid','local')==pid and j['status']=='done' and pro.target(j['params'],j['id'])==file),None)
+                    job=self.output_job(pid,file)
                     if job:
                         asset=dict(file=file,name=job.get('label') or file,type={'.png':'image','.wav':'audio','.mp4':'video'}[Path(file).suffix],time=time.time())
                         if op=='restore':
@@ -838,6 +923,12 @@ class Desk:
             elif path=='edit':
                 patch=p['changes']
                 s.check(type(patch)==dict and all(k in d and (type(v)==type(d[k]) or type(d[k]) in (int,float) and type(v) in (int,float)) for k,v in patch.items()),'草稿参数无效')
+                # Accept keepAudio from clients explicitly editing reference mode.
+                # Its stored default belongs to extension and must not unmute old drafts.
+                if ('keepAudio' in patch and 'forceAudio' not in patch and not self.replaying
+                        and patch.get('mode',d['mode'])=='ref' and not patch.get('pro',d['pro']).get('tool')):
+                    patch=dict(patch)
+                    patch['forceAudio']=patch.pop('keepAudio')
                 s.check(isinstance(patch.get('prompt',''),str) and '\0' not in patch.get('prompt','') and isinstance(patch.get('refs',[]),list),'提示词或参考素材超出限制')
                 if 'size' in patch:s.resolution(patch['size'])
                 if 'loraMode' in patch:s.option(patch['loraMode'],['branch','fold','ref'],'LoRA 加载')
@@ -850,7 +941,7 @@ class Desk:
                     clip=patch['upscaleSource']
                     s.check(isinstance(clip,str) and Path(clip).suffix in s.kinds['image']|s.kinds['video'] and (
                         any(m['file']==clip and m['type'] in ('video','image') for m in proj['media']) or
-                        any(pro.target(j['params'],j['id'])==clip and j['status']=='done' and j.get('pid','local')==pid for j in self.history(True))
+                        self.output_job(pid,clip)
                     ),'请选择当前项目的图片或视频')
                 if 'refs' in patch:
                     for ref in patch['refs']:s.media(ref['file'],s.option(ref['type'],('image','audio','video'),'素材'))
@@ -969,8 +1060,7 @@ class Desk:
                 s.check(file and file==p.get('source'),'请先选择图片或视频')
                 chosen=next((m for m in self.project['media'] if m['file']==file and m['type'] in ('video','image')),None)
                 if not chosen:
-                    chosen=next((j for j in self.history(True) if j.get('pid','local')==pid and
-                                 j['status']=='done' and pro.target(j['params'],j['id'])==file),None)
+                    chosen=self.output_job(pid,file)
                 s.check(chosen is not None,'请选择当前项目的图片或视频')
                 draft=self.project['draft']
                 p=s.upscale_params(file,chosen.get('name') or chosen.get('label') or file,draft)
@@ -997,6 +1087,8 @@ class Desk:
                 if not p.get('prompt','').strip() and (tool in ('relay','seed','refmod','request','quantize') or p.get('pro',{}).get('shots')):
                     p['prompt']=p['pro']['shots'][0]['prompt'] if p['pro'].get('shots') else tool
             prompt=pro.h3_prompt.compose(p,s.media) if not upscale else ''
+            if segment and not segment.get('repair') and 'audioEnd' in self.project.get('segments',{}).get('track',{}):
+                prompt=pro.h3_prompt.clip_audio(prompt,p['pro'])
             if isinstance(p.get('label'),str):p['label']=pro.clean_name(p['label'])
             if not upscale and p['seed']==-1:p['seed']=secrets.randbelow(2147483647)
             key=datetime.now().strftime('H3_%Y%m%d_%H%M%S_')+secrets.token_hex(3)
@@ -1040,7 +1132,9 @@ class Desk:
             label=pro.clean_name(label) or key
             j=dict(id=key,outputName=filename,who=who,params=p,pid=pid,outputDir=str(destination),label=label,start=time.time(),status='queued',started=False,cmd=cmd,argv=args)
             if not upscale and prompt!=p['prompt']:j['enginePrompt']=prompt
-            if segment:j.update(segment=segment,outputSubdir=sub)
+            if segment:
+                if 'take' in segment:segment['take']['queuedAt']=j['start']
+                j.update(segment=segment,outputSubdir=sub)
             # A combined edit/render shares the normal build and validation.
             # A failed preflight must not replace the visible draft.
             if edit:self.action('edit',edit,who)

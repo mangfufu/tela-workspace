@@ -425,7 +425,10 @@ window.h3PromptUI=(()=>{
  function referenceEditor(pane,refs,parsed,reset,overrides){
   const pics=refs.filter(r=>r.type==='image'),left=pane.querySelector('#h3Sources'),middle=pane.querySelector('#h3People')
   const videos=refs.filter(r=>r.type==='video'),audio=refs.filter(r=>r.type==='audio')
-  let audioOffset=videos.length&&audio.length?null:0
+  // A forced track replaces the sound on a single non-prompt guide in Tela.
+  const attached=videos.length===1&&audio.length===1&&(d.forceAudio||d.pro.audioFile)&&
+   !d.pro.refs?.some(r=>r.file===videos[0].file&&r.prompt)
+  let audioOffset=videos.length&&audio.length&&!attached?null:0
   const labels=pics.map((r,i)=>'<Picture '+(i+1)+'>')
   const roleNames={character:T('人物','Person'),scene:T('场景','Scene'),object:T('物品','Object'),outfit:T('服装','Outfit'),style:T('风格','Style'),visual:T('其他','Other')}
   const keepNames={fully_preserved:T('完整保留','Keep all'),partially_preserved:T('部分保留','Keep part'),attribute_transfer:T('特征迁移','Transfer attributes'),weak_reference:T('只作参考','Loose reference')}
@@ -461,11 +464,15 @@ window.h3PromptUI=(()=>{
   }
   // Rebuild default media clauses with the current references, but keep imported prose.
   const generatedMedia=definitions.every(line=>/^(?:<Video \d+> provides the motion and camera reference|<Audio \d+> is the (?:soundtrack of <Video \d+>|audio reference))\.$/.test(line))&&
-   preserved.every(line=>/^(?:<Video \d+>: weak_reference - Follow its motion and timing|<Audio \d+>: (?:fully_copy - Keep the original audio track|reference - Follow its rhythm and sound))\.$/.test(line))
+   preserved.every(line=>/^(?:<Video \d+>: weak_reference - Follow its motion and timing|<Audio \d+>: (?:fully_copy - Keep the original audio track|partially_preserved - Keep the original audio from [\d.]+s to [\d.]+s|reference - Follow its rhythm and sound))\.$/.test(line))
   const summary=normalize(fields.summary||'')
-  const generated=generatedMedia&&/^\[reference generation(?: \+ audio (?:reuse|reference))?\](?: (?:Use <Subject \d+> as the (?:character|setting|object|outfit|visual style|visual subject)|Follow the composition of <Picture \d+>|Follow the movement in <Video \d+>|Reuse <Audio \d+> unchanged|Use <Audio \d+> as an audio reference)\.)+$/.test(summary)
+  const generated=generatedMedia&&/^\[reference generation(?: \+ audio (?:reuse|reference))?\](?: (?:Use <Subject \d+> as the (?:character|setting|object|outfit|visual style|visual subject)|Follow the composition of <Picture \d+>|Follow the movement in <Video \d+>|Reuse <Audio \d+> (?:unchanged|from [\d.]+s to [\d.]+s)|Use <Audio \d+> as an audio reference)\.)+$/.test(summary)
   const rebuildMedia=generated&&(videos.length>0||audio.length>0)
-  if(rebuildMedia){definitions.length=0;preserved.length=0}
+  if(rebuildMedia){
+   definitions.length=0;preserved.length=0
+   const ambient=$('#h3-sound')
+   if(/^(?:Original soundtrack from <Audio \d+>|Natural ambience outside the locked interval)\.$/.test(normalize(ambient.value)))ambient.value=''
+  }
   // Free-form retention replaces the entire block, including any omitted subject defaults.
   if(!generatedMedia&&preserved.length)overrides.retention_analysis=retained
   const numbers=[...existing.matchAll(/<Subject (\d+)>/g)].map(m=>+m[1])
@@ -617,7 +624,7 @@ window.h3PromptUI=(()=>{
   if(videos.length||audio.length)dlg.addEventListener('close',()=>{
    for(const player of left.querySelectorAll('audio,video'))player.pause()
   },{once:true})
-  // Tela numbers the soundtracks of video references before standalone audio.
+  // Only independent audio slots need the number of existing soundtracks.
   if(audioOffset===null){
    Promise.all(videos.map(r=>api('/api/segments',{act:'probe',source:r.file,pid:live.pid,rev:live.project.rev}))).then(info=>{
     if(!pane.isConnected||!dlg.open)return
@@ -654,7 +661,7 @@ window.h3PromptUI=(()=>{
   const source=original.trim()||c&&d.prompt||''
   const snapshot=()=>{
    const clip=context(el)
-   return JSON.stringify([live.pid,d.mode,d.frames,d.pro,d.first,d.last,d.forceAudio,d.sound,d.prompt,targetRefs(el),clip?.seconds,clip?.fps,!!clip?.resize])
+   return JSON.stringify([live.pid,d.mode,d.frames,d.pro,d.first,d.last,d.forceAudio,d.sound,d.prompt,targetRefs(el),clip?.seconds,clip?.fps,clip?.audio,!!clip?.resize])
   }
   const before=snapshot()
   const fields=['style','sound','music']
@@ -896,8 +903,14 @@ window.h3PromptUI=(()=>{
    }
    if(before!==snapshot()||context(el)?.row!==c?.row)return alert.textContent=T('草稿已变化，请重新预览','Draft changed. Reopen the preview.')
    const draft={mode:c?(refs.length?'ref':'text'):mode,refs,first:d.first,last:d.last,prompt:text,forceAudio:d.forceAudio,sound:d.sound,
-    frames:renderFrames,pro:{mentions:d.pro.mentions,longFrames:clock.kind==='window'?String(count):undefined}}
+    frames:renderFrames,pro:{mentions:d.pro.mentions,refs:d.pro.refs,audioFile:d.pro.audioFile,
+     audioStart:d.pro.audioStart,audioEnd:d.pro.audioEnd,longFrames:clock.kind==='window'?String(count):undefined}}
    const options=Object.fromEntries(fields.map(k=>[k,$('#h3-'+k)?.value||'']))
+    if(c?.audio){
+     const {clip,...track}=c.audio
+     Object.assign(draft.pro,track)
+     options.clip={...clip,lengths:[...clip.lengths.slice(0,-1),count]}
+    }
    if(collect){
     try{options.layout=collect()}catch(e){alert.textContent=e.message;return}
    }

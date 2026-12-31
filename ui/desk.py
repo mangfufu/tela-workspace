@@ -103,15 +103,21 @@ def main():
         result=[m for m in result if (m['file'] in hidden)==(act=='removed')]
     elif act in ('remove','restore'):
         result=request('/api/library',dict(p,act=act,file=v))['events'][0]
-    elif act=='history':result=[j for j in request('/api/history') if j.get('pid','local')==p['pid']]
+    elif act=='history':result=[j for j in request('/api/history?pid='+quote(p['pid'])) if j.get('pid','local')==p['pid']]
     elif act=='stage':
         # Apply explicit draft changes in observable, revision-checked groups. Never render here.
         changes=json.loads(v)
         if not isinstance(changes,dict) or not changes.keys()<=proj['draft'].keys():raise SystemExit('只接受草稿字段')
+        # Resolve the reference-mode alias before filtering unchanged fields.
+        draft=proj['draft']
+        if ('keepAudio' in changes and 'forceAudio' not in changes and changes.get('mode',draft['mode'])=='ref'
+                and not changes.get('pro',draft['pro']).get('tool')):
+            changes['forceAudio']=changes.pop('keepAudio')
         groups=[('label','mode','pro'),('refs','first','last','source','view',*[k for k in proj['draft'] if k.startswith('upscale')]),('dit','lora','loraMode','strength','text','video','audio'),('size','frames','anchor','sound','keepAudio','forceAudio'),('sampler','cfg','shift','steps','schedule','spark','spectral','vram','seed'),('prompt',)]
         result=[]
         for group in groups:
             part={k:changes[k] for k in group if k in changes and changes[k]!=proj['draft'][k]}
+            if 'keepAudio' in part and 'forceAudio' in changes:part['forceAudio']=changes['forceAudio']
             if part:
                 if result:time.sleep(0.75)
                 l=request('/api/edit',dict(p,changes=part))

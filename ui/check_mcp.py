@@ -61,7 +61,7 @@ def test():
                 if sid:headers['Mcp-Session-Id']=sid
                 body=dict(jsonrpc='2.0',method=method,params=params)
                 if not method.startswith('notifications/'):body['id']=1
-                conn.request(verb,'/mcp',json.dumps(body),headers)
+                conn.request(verb,'/mcp',json.dumps(body) if verb=='POST' else None,headers)
                 res=conn.getresponse()
                 data=res.read()
                 conn.close()
@@ -111,6 +111,8 @@ def test():
                 assert call('tabs')
                 assert ui(dict(op='list',search='settings'))[0]['count']
                 assert call('ui',**ref(),steps=[dict(op='wait',ms=1) for _ in range(45)])['completed']==45
+                failed=rpc('tools/call',name='tela_ui',arguments=dict(**ref(),steps=[click('#nonexistentTestButton')]))
+                assert failed['isError'] and json.loads(failed['content'][0]['text'])['completed']==0
                 initial=page.evaluate('getComputedStyle(document.body).fontSize')
                 font=17 if initial!='17px' else 14
                 ui(click('#settings'),click('[data-page="界面"]'),dict(op='set',target='#fontSize',value=font),click('#opApply'))

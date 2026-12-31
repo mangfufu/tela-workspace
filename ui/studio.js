@@ -157,24 +157,127 @@ function activate(page){
  $$('.studioNav button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.page===page)))
  $('#opAlert').hidden=true;$('#opBody').scrollTop=0
 }
+// Ranges follow their LoRA when an additional row is promoted to the main slot.
+function gateForLoad(row,mode){
+ const gate={...row.gate}
+ if(mode!=='branch')delete gate.sigma
+ if(mode==='ref')delete gate.blocks
+ return gate
+}
+function assignGate(obj,key,gate){
+ if(gate?.sigma||gate?.blocks)obj[key]=gate
+ else delete obj[key]
+}
+function videoLoraRows(){
+ return [...(d.lora?[{id:d.lora,load:d.loraMode,strength:d.strength,gate:d.pro?.loraGate}]:[]),...(d.pro?.extraLoras||[])]
+}
+function setLoraRange(picture,index,gate,split=false,editing=false){
+ const rows=structuredClone(picture?pictureLoraRows():videoLoraRows())
+ const row=rows[index]
+ if(!row)return
+ if(gate.sigma)row.load='branch'
+ assignGate(row,'gate',gate)
+ if(split)rows.splice(index+1,0,{...row,gate:{...gate,sigma:'0..0.75'}})
+ if(picture){
+  savePictureRows(rows,!editing)
+  if(editing){
+   $('#pictureStack').signature=pictureStackKey()
+   $('#pictureLoad'+(index||'')).value=row.load
+  }
+ }else{
+  const pro={...d.pro},first=d.lora?rows.shift():null
+  if(first)assignGate(pro,'loraGate',first.gate)
+  if(rows.length)pro.extraLoras=rows
+  else delete pro.extraLoras
+  set({pro,loraMode:first?.load||d.loraMode},!editing)
+  if(editing){
+   loraSig=videoStackKey()
+   const offset=index-Number(!!d.lora)
+   const mode=offset<0?$('#loraLoad select'):$('#loraStack .stackRow[data-idx="'+offset+'"] [data-val=load]')
+   mode.value=row.load
+  }
+ }
+}
+function appendLoraRange(box,picture,index,rows,expanded){
+ const row=rows[index]
+ if(!row||row.load==='ref'||!cfg.studio.loraGates)return
+ let gate=row.gate||{}
+ const panel=document.createElement('details')
+ panel.className='loraRange'
+ panel.dataset.row=index
+ panel.open=expanded.has(index)
+ let [lo,hi]=(gate.sigma||'').split('..')
+ const limit=(value,placeholder,label)=>'<input type="number" step="any" min="0" max="1" placeholder="'+placeholder+'" aria-label="'+label+'" value="'+esc(value)+'">'
+ panel.innerHTML='<summary>'+uiText('生效范围')+'<span></span></summary>'+
+  '<div class="rangeControls"><label>Sigma<span>'+limit(lo,0,uiText('Sigma 下限'))+' – '+limit(hi,1,uiText('Sigma 上限'))+'</span></label>'+
+  '<label>'+uiText('层号')+'<span><input type="text" maxlength="1024" placeholder="0,5..12" aria-label="'+uiText('层号')+'" value="'+esc(gate.blocks)+'"></span></label>'+
+  '<div class="rangeActions"><button type="button" data-split>＋ '+uiText('分两阶段')+'</button><button type="button" data-clear>'+uiText('重置')+'</button></div></div>'
+ const [low,high,blocks]=panel.querySelectorAll('input')
+ const split=panel.querySelector('[data-split]')
+ function refresh(){
+  const summary=[gate.sigma&&'σ '+gate.sigma.replace('..','–'),gate.blocks&&uiText('层号')+' '+gate.blocks.replaceAll('..','–')].filter(Boolean).join(' · ')
+  panel.querySelector('summary span').textContent=summary||uiText('全部')
+  split.hidden=!!gate.sigma||rows.some((r,i)=>i!==index&&r.id===row.id)
+  panel.querySelector('[data-clear]').hidden=!summary
+ }
+ refresh()
+ split.title='σ 0.76–1 / 0–0.75'
+ panel.querySelector('[data-clear]').onclick=()=>setLoraRange(picture,index,{})
+ split.onclick=()=>setLoraRange(picture,index,{...gate,sigma:'0.76..1'},true)
+ panel.onchange=e=>{
+  const a=low.value===''?0:low.valueAsNumber,b=high.value===''?1:high.valueAsNumber
+  const layers=blocks.value.replace(/\s/g,'').replaceAll('，',',').replace(/(\d)-(?=\d)/g,'$1..')
+  const bad=layers&&layers.split(',').some(v=>{
+   const [start,end=start]=v.split('..').map(Number)
+   return !/^[0-9]{1,3}(?:\.\.[0-9]{1,3})?$/.test(v)||start>end||end>255
+  })
+  if(!low.validity.valid||!high.validity.valid||a>b||bad){
+   say(bad?uiText('层号格式无效，请使用 0,5..12'):uiText('Sigma 需满足 0 ≤ 下限 ≤ 上限 ≤ 1'))
+   low.value=lo||'';high.value=hi||'';blocks.value=gate.blocks||''
+   return
+  }
+  const next={}
+  if(low.value||high.value)next.sigma=String(a)+'..'+String(b)
+  if(layers)next.blocks=layers
+  // The native change fires during Tab or a mouse click into the next field.
+  // Update in place so both inputs and their selection survive the save.
+  gate=next
+  lo=low.value;hi=high.value;blocks.value=layers
+  refresh()
+  setLoraRange(picture,index,next,false,true)
+ }
+ box.append(panel)
+}
+function expandedRanges(box){
+ return new Set([...box.querySelectorAll('details.loraRange[open]')].map(el=>Number(el.dataset.row)))
+}
 let loraSig=''
+const otherLoras=()=>Object.values(cfg.files).filter(f=>f.kind==='lora'&&f.installed&&f.id!==d.lora)
+const videoStackKey=(choices=otherLoras())=>JSON.stringify([live.pid,d.lora,d.loraMode,d.pro?.loraGate,cfg.studio.loraGates,h3Family(),canFold(),d.pro?.extraLoras||[],choices.map(f=>[f.id,f.title,f.code])])
 function drawLoras(){
  const box=$('#loraStack'),rows=d.pro?.extraLoras||[]
- const mode=h3Family()
- const choices=Object.values(cfg.files).filter(f=>f.kind==='lora'&&f.installed&&f.id!==d.lora)
- const key=JSON.stringify([live.pid,d.lora,mode,canFold(),rows,choices.map(f=>[f.id,f.title,f.code])])
+ const choices=otherLoras(),key=videoStackKey(choices)
  if(key===loraSig)return
  loraSig=key
+ const expanded=expandedRanges($('#loraGroup'))
+ $('#loraGroup > .loraRange')?.remove()
+ const adapters=videoLoraRows()
+ if(d.lora){
+  const slot=document.createDocumentFragment()
+  appendLoraRange(slot,false,0,adapters,expanded)
+  box.before(slot)
+ }
  const available=i=>choices.filter(f=>!rows.some((v,j)=>j!==i&&v.id===f.id)).map(f=>[f.id,f.title+' '+f.code])
  box.innerHTML=rows.map((r,i)=>{
   const items=available(i)
-  if(!items.some(([id])=>id===r.id))items.unshift([r.id,'⚠ '+(cfg.files[r.id]?.title||r.id)])
+  if(!items.some(([id])=>id===r.id))items.unshift([r.id,cfg.files[r.id]?.installed?cfg.files[r.id].title:'⚠ '+(cfg.files[r.id]?.title||r.id)])
   return '<div class="stackRow" data-idx="'+i+'">'+
    '<label>LoRA '+(i+2)+studioSelect(items,r.id,'data-val="id" aria-label="选择 LoRA"','无')+'</label>'+
    '<label>强度<input type="range" min="-2" max="2" step="0.05" data-val="strength" aria-label="强度" value="'+esc(r.strength)+'">'+
    '<input type="number" step="any" data-val="strength" aria-label="强度" value="'+esc(r.strength)+'"></label>'+
    '<label>加载方式'+studioSelect([['branch','Branch'],['fold','Fold'],['ref','Ref']],r.load,'data-val="load" aria-label="加载方式"')+'</label></div>'
  }).join('')
+ box.querySelectorAll('.stackRow').forEach((el,i)=>appendLoraRange(el,false,i+Number(!!d.lora),adapters,expanded))
  for(const fold of box.querySelectorAll('[data-val=load] option[value=fold]'))fold.disabled=!canFold()&&!fold.selected
  for(const slider of box.querySelectorAll('input[type=range]'))range(slider)
  const items=available(-1)
@@ -205,7 +308,11 @@ function initLoras(){
    else if(el.dataset.val==='strength'){
     if(el.value===''||!el.checkValidity()){el.value=rows[i].strength;return}
     rows[i].strength=el.valueAsNumber
-   }else rows[i][el.dataset.val]=el.value
+   }else{
+    if(el.dataset.val==='id')delete rows[i].gate
+    if(el.dataset.val==='load')assignGate(rows[i],'gate',gateForLoad(rows[i],el.value))
+    rows[i][el.dataset.val]=el.value
+   }
   }
   const pro={...d.pro}
   if(rows.length)pro.extraLoras=rows
@@ -693,9 +800,11 @@ async function importSource(file){
 
   if(k==='lora'){
    if(v==='none'||v==='off'){adapters.length=0;continue}
-   const a=v.match(/^(.+\.safetensors)(?::([-+0-9.eE]+))?(?::(branch|fold|ref))?$/i)
+   const [spec,...mods]=v.split(/:(?=(?:sigma|blocks)=)/i)
+   const a=spec.match(/^(.+\.safetensors)(?::([-+0-9.eE]+))?(?::(branch|fold|ref))?$/i)
    if(!a){unresolved.add(k);continue}
-   adapters.push({path:a[1],strength:a[2]||'1',load:a[3]||'branch'})
+   const gate=Object.fromEntries(mods.map(m=>m.split('=')))
+   adapters.push({path:a[1],strength:a[2]||'1',load:a[3]||'branch',...(mods.length?{gate}:{})})
   }
  }
  if(patch.mode!=='dub'&&(patch.refs.length||x.control||x.refmod||x.canvas||x.latentCanvas||x.shots)){
@@ -713,13 +822,17 @@ async function importSource(file){
   if(['image','ideogram'].includes(x.tool)){
    const id=weight(a.path,'pictureLora')
    if(!id)continue
-   if(!x.pictureLora)Object.assign(x,{pictureLora:id,pictureStrength:a.strength,pictureLoad:a.load})
-   else (x.pictureLoras??=[]).push({id,strength:a.strength,load:a.load})
+   if(!x.pictureLora){
+    Object.assign(x,{pictureLora:id,pictureStrength:a.strength,pictureLoad:a.load})
+    assignGate(x,'pictureGate',a.gate)
+   }else (x.pictureLoras??=[]).push({id,strength:a.strength,load:a.load,...(a.gate?{gate:a.gate}:{})})
   }else{
    const f=model(a.path,'lora')
    if(!f)continue
-   if(!patch.lora)Object.assign(patch,{lora:f.id,strength:+a.strength,loraMode:a.load})
-   else (x.extraLoras??=[]).push({id:f.id,strength:+a.strength,load:a.load})
+   if(!patch.lora){
+    Object.assign(patch,{lora:f.id,strength:+a.strength,loraMode:a.load})
+    assignGate(x,'loraGate',a.gate)
+   }else (x.extraLoras??=[]).push({id:f.id,strength:+a.strength,load:a.load,...(a.gate?{gate:a.gate}:{})})
   }
  }
  if(unresolved.size)throw Error((englishUI?'Missing or ambiguous files: ':'文件缺失或重名，请核对后再导入\n')+[...unresolved].join(', '))

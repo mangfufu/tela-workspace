@@ -250,6 +250,131 @@ class ProjectTests(unittest.TestCase):
         self.assertFalse(self.d.history())
         self.assertEqual(s.clip_path('H3_123.mp4').read_bytes(),b'clip')
 
+    def test_cleared_segment_versions_on_another_install(self):
+        import segments as seg
+        from check_latents import sample
+        d=self.d
+        g=d.project['segments']=seg.plan('',96,[48,48],dict(carry='latent',overlap=22),[])
+        g.update(audio='none',status='done',textOnly=True)
+        first,second=g['parts']
+        first.update(selected=0,versions=[dict(id='H3_11',prompt='first',images=['H3_44.png']),
+                                          dict(id='H3_12',prompt='second')])
+        second.update(selected=0,versions=[dict(id='H3_13',parent='H3_11',prompt='third')])
+        dest=d.outputs_dir()/'分段'/g['id']
+        dest.mkdir(parents=True)
+        for key in ('H3_11','H3_12','H3_13','H3_44','H3_55'):
+            image=key=='H3_44'
+            name=key+('.png' if image else '.mp4')
+            (dest/name).write_bytes(b'file')
+            if not image:(dest/name).with_suffix('.safetensors').write_bytes(sample(7))
+            params=dict(mode='ref',prompt='private',video='v8',audio='a32',vram='auto',pro={'tool':'still'} if image else {})
+            s.persist(dict(id=key,pid='local',status='done',outputName=name,params=params,
+                           outputDir=str(dest),outputSubdir='分段/'+g['id'],segment=dict(latent=not image)))
+        d.project['segmentArchive']=[d.project.pop('segments')]
+        with patch('recycle.recycle_outputs') as trash:
+            result=d.clear_history(dict(pid='local',ids=['H3_44'],recycleIds=['H3_44']),'Test')
+            self.assertEqual(result['clearResult']['protected'],1)
+            trash.assert_not_called()
+        d.clear_history(dict(pid='local',ids=list(d.documents.jobs['local'])),'Test')
+        base=d.project_dir()
+        self.install('second')
+        self.open(base)
+        pid=self.d.db['current']
+        records=self.d.documents.jobs[pid]
+        self.assertFalse(self.d.history())
+        self.assertEqual(set(records),{'H3_11','H3_12','H3_13','H3_44'})
+        self.assertNotIn('prompt',records['H3_11']['params'])
+        self.assertEqual(records['H3_11']['params']['vram'],'auto')
+        self.assertEqual(seg.path_for(self.d,pid,'H3_12'),dest/'H3_12.mp4')
+        self.assertTrue(seg.latent_chain.checked(seg.path_for(self.d,pid,'H3_11')).is_file())
+        self.assertEqual(s.clip_path('H3_44.png'),dest/'H3_44.png')
+
+    def test_latent_queue_and_archive(self):
+        from check_latents import sample
+        import latent_chain as lc
+        d=self.d
+        key='H3_123'
+        name=key+'.safetensors'
+        (d.outputs_dir()/name).write_bytes(sample(7))
+        s.persist(dict(id=key,pid='local',status='done',params=dict(mode='ref',pro=dict(latentOutput='safetensors')),
+                       outputName=name,outputDir=str(d.outputs_dir())))
+        d.db['paused']=True
+        with patch.object(s,'VERSION','0.6.1'),patch('recycle.recycle_outputs') as trash:
+            files=s.scan()
+            for file in files.values():
+                if not file['installed']:file.update(installed=True,path=file['name'])
+            with patch.object(s,'scan',return_value=files):
+                j=lc.decode_job(d,dict(pid='local',rev=0,format='mp4',inputs=[dict(file=name)]),'Test',False)
+            result=d.clear_history(dict(pid='local',ids=[key],recycleIds=[key]),'Test')
+            self.assertEqual(result['clearResult']['protected'],1)
+            trash.assert_not_called()
+            d.action('cancel',dict(pid='local',id=j['id']),'Test')
+            d.action('edit',dict(pid='local',rev=d.project['rev'],changes=dict(mode='extend',source=name,anchor=22,frames=90)),'Test')
+            d.clear_history(dict(pid='local',ids=[key]),'Test')
+            d.documents.read(d.project_dir())
+            package=Path(s.pro.archive(d,'Test'))
+            s.pro.archive(d,'Test',package.name)
+            path,info=lc.resolve(s,d.project['draft']['source'])
+            self.assertEqual(info['frames'],22)
+            self.assertEqual(path.read_bytes(),sample(7))
+
+    def test_parallel_uploads(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        barrier=threading.Barrier(3,timeout=8)
+        d=self.d
+        def upload(data):
+            def write(fp):
+                fp.write(data)
+                fp.flush()
+                barrier.wait()
+                barrier.wait()
+            return d.save_upload('local','','同名.wav','.wav',write,'Test')
+        with ThreadPoolExecutor(2) as pool:
+            pending=[pool.submit(upload,b) for b in (b'one',b'two')]
+            barrier.wait()
+            d.sync_project_folder(force=True)
+            during=len(d.project['media'])
+            barrier.wait()
+            assets=[req.result() for req in pending]
+        d.sync_project_folder(force=True)
+        self.assertEqual(during,0)
+        self.assertEqual(len(d.project['media']),2)
+        self.assertEqual([(d.assets_dir()/r['diskPath']).read_bytes() for r in assets],[b'one',b'two'])
+        def broken(fp):
+            fp.write(b'partial')
+            raise OSError('broken')
+        with self.assertRaises(OSError):
+            d.save_upload('local','','同名.wav','.wav',broken,'Test')
+        self.assertFalse(list(d.assets_dir().glob('.tela-upload-*')))
+
+    def test_incremental_tasks(self):
+        d=self.d
+        job=dict(pid='local',params={},status='error',start=1,end=2)
+        for key in ('H3_123','H3_222','H3_333'):s.persist(dict(job,id=key))
+        d.clear_history(dict(pid='local',ids=['H3_222','H3_333']),'Test')
+        with patch.object(s,'job_record',wraps=s.job_record) as reads:
+            page=d.task_page('local')
+            self.assertTrue(page['reset'])
+            self.assertEqual([j['id'] for j in page['items']],['H3_123'])
+            self.assertFalse(d.task_page('local',page['rev'])['items'])
+            reads.assert_called_once_with('H3_123')
+            legacy=d.history(True)
+            self.assertEqual(sum(bool(j.get('cleared')) for j in legacy),2)
+            self.assertEqual(reads.call_count,2)
+            reads.reset_mock()
+            s.persist(dict(job,id='H3_456',status='queued'))
+            s.persist(dict(job,id='H3_456',status='cancelled'))
+            delta=d.task_page('local',page['rev'])
+            self.assertFalse(delta['reset'])
+            self.assertEqual([j['status'] for j in delta['items']],['cancelled'])
+            reads.assert_called_once_with('H3_456')
+            d.clear_history(dict(pid='local',ids=['H3_123']),'Test')
+            reads.reset_mock()
+            self.assertEqual(d.task_page('local',delta['rev'])['removed'],['H3_123'])
+            reads.assert_not_called()
+            self.assertTrue(d.task_page('local',0)['reset'])
+
     def test_subfolder(self):
         base=self.sample()
         dest=base/'成片'/'Test'

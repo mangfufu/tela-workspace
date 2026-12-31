@@ -72,6 +72,10 @@ def browser():
                 page.click('#segmentsToggle')
                 page.select_option('#sgCarry','latent')
                 assert page.locator('#sgNativeOverlap').is_visible() and not page.locator('#sgJoin').count()
+                page.click('#sgSplit')
+                page.click('#sgStrip article[data-index="1"] header')
+                page.check('#sgHardCut')
+                assert page.is_checked('#sgHardCut') and page.input_value('#sgCarry')=='latent'
                 page.select_option('#sgCarry','multi')
                 assert page.locator('#sgJoin').is_visible()
                 assert not errors,errors
@@ -84,9 +88,25 @@ def browser():
 def check():
     with tempfile.TemporaryDirectory() as root,patch.object(Desk,'monitor',lambda self:None):
         s.DATA=Path(root)
-        s.IN=s.DATA/'inputs'
+        if sys.platform=='win32':
+            import io
+            target=s.DATA/'测试 项目'/'成片'/'分段'/'01-V01.safetensors'
+            target.parent.mkdir(parents=True)
+            args=['tela','render','--ref',str(s.DATA/'参考.png'),'-o',str(target)]
+            def ansi_writer(job,cmd,log,preview,cwd):
+                assert cmd[:-1]==args[:-1] and cmd[-1].isascii() and not Path(cmd[-1]).is_absolute()
+                file=cwd/cmd[-1]
+                file.write_bytes(sample())
+                file.with_suffix('.json').write_bytes(b'{}')
+                return 0
+            with patch.object(s,'_run_cli',ansi_writer):
+                assert s.run_cli({},args,io.BytesIO())==0
+            assert lc.checked(target).read_bytes()==sample() and target.with_suffix('.json').is_file()
+            assert not list(target.parent.glob('.tela-*'))
+            print('PASS Windows Unicode output, sidecar and working directory cleanup')
+        s.IN=s.DATA/'参考 素材'
         s.JOBS=s.DATA/'jobs'
-        s.OUT=s.DATA/'output'
+        s.OUT=s.DATA/'中文 项目'
         for folder in (s.IN,s.JOBS,s.OUT):folder.mkdir()
         s.VERSION='0.6.1'
         s.GPU='Demo'
@@ -117,7 +137,7 @@ def check():
             variant=dict(desk.project['draft'],pro=dict(latentOutput='safetensors',extendEnd='tail',
                          extendSources=[dict(file=b,frames=5,end='head',at=44,silent=True)]))
             cmd=desk.submit(dict(pid='local'),'Test',prepared=variant,dry=True)['cmd']
-            assert '--decode off' in cmd and ':tail' in cmd and ':head:no-audio' in cmd and cmd.endswith('.safetensors'),cmd
+            assert '--decode off' in cmd and ':tail' in cmd and ':head:no-audio' in cmd and cmd.rstrip("'\"").endswith('.safetensors'),cmd
             wrong=s.DATA/'wrong.safetensors'
             wrong.write_bytes(b'weights')
             try:lc.inspect_file(wrong)
